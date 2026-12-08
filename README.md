@@ -24,17 +24,18 @@
 
 ## Features
 - **Structural Deletion**: Delete matrices, fractions, radicals, scripts, brackets, and functions as complete units along the **parse tree hierarchy**
-- **Smart Cursor Jumping**: Jump the cursor intelligently along the **parse tree hierarchy**
+- **Smart Cursor Jumping**: Jump along the **parse tree hierarchy** in both **left and right** directions, supporting single-object and contiguous multi-object jumps
 - **Smart Input**: Supports **JavaScript API, regex, and plain text replacement**
-- **Real-time rendering of inline math**: The display position can also be adjusted.
+- **Rainbow Brackets**: Parse-tree-based nested bracket coloring (including `\left...\right` and multi-slot commands) with customizable palette, live preview, and inline HSV color picker
+- **Adaptive Brackets**: Automatically scales parentheses and vertical bars to `\left...\right` when containing tall expressions
+- **Real-time Inline Math Preview**: Live floating preview for inline math with configurable display position
 
 ## Highlights
 - **Parse Tree Engine**: Say goodbye to rule conflicts and depth limits of hundreds of nested regexes, achieving **infinite nesting depth**
-- **Mobile Ready**: Supports Obsidian 1.4.0 and above
+- **Desktop & Mobile Ready**: Native-feeling hierarchical settings UI for both desktop and mobile; supports Obsidian 1.4.0 and above
 - **Comprehensive Built-in Rules**: Covers nearly all common mathematical input workflows
 - **JavaScript API**: Enables highly extensible, complex editing behaviors
 - **Lightweight & Fast**: Locally parses only the active math block with sub-0.1 ms response time
-- **Adaptive brackets**: Supports automatically detecting bracket content and converting it to curly braces.
 
 ## Screenshots
 
