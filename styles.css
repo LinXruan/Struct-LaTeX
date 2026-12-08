@@ -3,6 +3,11 @@
   color: var(--text-error);
 }
 
+.markdown-source-view.mod-cm6 .cm-editor .cm-line .struct-latex-rb,
+.markdown-source-view.mod-cm6 .cm-editor .cm-line .struct-latex-rb * {
+  color: var(--struct-latex-rb-color);
+}
+
 .cm-tooltip.struct-latex-inline-preview-tooltip {
   pointer-events: none;
   display: inline-flex;
@@ -837,9 +842,364 @@ body.struct-latex-is-dragging * {
   font-size: 12.5px;
 }
 
+/* ==========================================================================
+   Rainbow Brackets: Colorized Hex Editor, Live Preview & Inline HSV Picker
+   ========================================================================== */
+
+.struct-latex-rainbow-config {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.struct-latex-rainbow-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.struct-latex-rainbow-header-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.struct-latex-rainbow-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.struct-latex-rainbow-icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+}
+
+.struct-latex-rainbow-icon-btn.is-active {
+  color: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+}
+
+.struct-latex-hex-editor {
+  display: grid;
+  position: relative;
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-form-field);
+  border: 1px solid var(--background-modifier-border);
+  transition: border-color 120ms ease;
+}
+
+.struct-latex-hex-editor:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.struct-latex-hex-backdrop,
+.struct-latex-hex-editor > textarea.struct-latex-hex-input {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  font-family: var(--font-monospace);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.struct-latex-hex-backdrop {
+  pointer-events: none;
+  user-select: none;
+  min-height: 36px;
+}
+
+.struct-latex-hex-editor > textarea.struct-latex-hex-input {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  resize: none;
+  overflow: hidden;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text-normal);
+}
+
+.struct-latex-hex-editor > textarea.struct-latex-hex-input::selection {
+  background: var(--text-selection);
+}
+
+.struct-latex-hex-token,
+.struct-latex-rb-preview-tok {
+  color: var(--struct-latex-token-color);
+}
+
+.theme-light .struct-latex-hex-token.is-bright,
+.theme-light .struct-latex-rb-preview-tok.is-bright {
+  text-shadow:
+    0 0 1px rgba(0, 0, 0, 0.72),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.38);
+}
+
+.theme-dark .struct-latex-hex-token.is-dark,
+.theme-dark .struct-latex-rb-preview-tok.is-dark {
+  text-shadow: 0 0 1.5px rgba(255, 255, 255, 0.55);
+}
+
+.struct-latex-hex-invalid {
+  color: var(--text-normal);
+  text-decoration: underline wavy var(--text-error);
+  text-underline-offset: 2px;
+}
+
+.struct-latex-hex-sep {
+  color: var(--text-muted);
+}
+
+.struct-latex-rainbow-error {
+  margin-top: -2px;
+}
+
+.struct-latex-rainbow-preview {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.struct-latex-rainbow-preview-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.struct-latex-rainbow-preview-code {
+  font-family: var(--font-monospace);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+
+.struct-latex-cp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: var(--radius-m, 8px);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.struct-latex-cp-sv {
+  position: relative;
+  width: 100%;
+  height: 156px;
+  border-radius: var(--radius-s);
+  background-color: var(--cp-hue-color, #d98a16);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.25);
+}
+
+.struct-latex-cp-sv::before,
+.struct-latex-cp-sv::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.struct-latex-cp-sv::before {
+  background: linear-gradient(to right, #ffffff, rgba(255, 255, 255, 0));
+}
+
+.struct-latex-cp-sv::after {
+  background: linear-gradient(to top, #000000, rgba(0, 0, 0, 0));
+}
+
+.struct-latex-cp-cursor {
+  position: absolute;
+  z-index: 1;
+  left: var(--cp-x, 100%);
+  top: var(--cp-y, 0%);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--cp-hex, #d98a16);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 2px 5px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.struct-latex-cp-hue {
+  position: relative;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.25);
+}
+
+.struct-latex-cp-hue-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--cp-hue-x, 0%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--cp-hue-color, #ff0000);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 1px 4px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.struct-latex-cp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.struct-latex-cp-swatch {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--radius-s);
+  background: var(--cp-hex, #d98a16);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.struct-latex-cp-hex-wrap {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-form-field);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.struct-latex-cp-hex-wrap:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.struct-latex-cp-hash {
+  color: var(--text-faint);
+  font-family: var(--font-monospace);
+  font-size: 13px;
+  margin-right: 4px;
+  user-select: none;
+}
+
+.struct-latex-cp-hex-wrap > input.struct-latex-cp-hex-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-family: var(--font-monospace);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-normal);
+}
+
+.struct-latex-cp-icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+
+.struct-latex-cp-icon-btn.is-copied {
+  color: var(--color-green);
+  border-color: var(--color-green);
+}
+
 @media (max-width: 640px) {
   .struct-latex-card > .setting-item {
     padding: 12px;
+  }
+  .struct-latex-rainbow-config {
+    padding: 12px;
+  }
+  .struct-latex-rainbow-icon-btn,
+  .struct-latex-cp-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .struct-latex-cp-swatch,
+  .struct-latex-cp-hex-wrap {
+    height: 34px;
+  }
+  .struct-latex-cp-swatch {
+    width: 34px;
+  }
+  .struct-latex-cp-sv {
+    height: 176px;
+  }
+  .struct-latex-cp-hue {
+    height: 18px;
+  }
+  .struct-latex-cp-hue-thumb {
+    width: 22px;
+    height: 22px;
   }
   .struct-latex-keybind-setting .setting-item-control {
     width: 100%;

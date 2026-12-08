@@ -1,11 +1,12 @@
 import { PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
 import { InlineMathPreviewPosition } from "../input/types";
+import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "125";
+export const BUILD_TAG = "126";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" fill="none" aria-label="Struct LaTeX">
@@ -60,6 +61,8 @@ export function renderSpecialSettingsPage(parent: HTMLElement, host: GeneralSett
           host.onSpecialSettingsChanged?.();
         })
     );
+
+  renderRainbowBracketsSection(parent, host);
 }
 
 /**

@@ -1,4 +1,5 @@
 import { LanguageSetting } from "../i18n/types";
+import { DEFAULT_RAINBOW_BRACKET_COLORS } from "../parser/rainbowResolver";
 import { LatexObject, MathTree, Slot } from "../parser/types";
 
 export type RuleType = "text" | "regex" | "js";
@@ -76,6 +77,8 @@ export interface PluginSettings {
   parseAmbiguousBars: boolean;
   autoSizeParens: boolean;
   inlineMathPreview: InlineMathPreviewPosition;
+  rainbowBracketsEnabled: boolean;
+  rainbowBracketColors: string;
   mobileToolbarInitialized: boolean;
 }
 
@@ -96,6 +99,8 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   parseAmbiguousBars: true,
   autoSizeParens: true,
   inlineMathPreview: "below",
+  rainbowBracketsEnabled: true,
+  rainbowBracketColors: DEFAULT_RAINBOW_BRACKET_COLORS,
   mobileToolbarInitialized: false,
 };
 

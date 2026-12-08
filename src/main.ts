@@ -8,12 +8,17 @@ import {
   refreshInlineMathPreviewEffect,
 } from "./editor/inlineMathPreview";
 import { createOddBarHighlightExtension, refreshOddBarsEffect } from "./editor/oddBarHighlight";
+import {
+  createRainbowBracketsExtension,
+  refreshRainbowBracketsEffect,
+} from "./editor/rainbowBrackets";
 import { createSmartBackspaceExtension, executeSmartBackspace } from "./editor/smartBackspace";
 import { createSmartInputExtension } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump } from "./editor/smartJump";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
 import { resolveFeatureKeybind } from "./input/keybindUtils";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
+import { normalizeRainbowColors } from "./parser/rainbowResolver";
 import {
   addCommandToMobileToolbar,
   SMART_BACKSPACE_COMMAND_ID,
@@ -159,6 +164,11 @@ export default class StructLatexPlugin extends Plugin {
       createOddBarHighlightExtension({
         isEnabled: () => this.settings.parseAmbiguousBars,
       }),
+      createRainbowBracketsExtension({
+        isEnabled: () => this.settings.rainbowBracketsEnabled,
+        getColors: () => this.settings.rainbowBracketColors,
+        getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+      }),
       createInlineMathPreviewExtension({
         getPosition: () => this.settings.inlineMathPreview,
       })
@@ -206,7 +216,11 @@ export default class StructLatexPlugin extends Plugin {
       if (!(leaf.view instanceof MarkdownView)) return;
       const cm = (leaf.view.editor as unknown as { cm?: EditorView })?.cm;
       cm?.dispatch({
-        effects: [refreshOddBarsEffect.of(null), refreshInlineMathPreviewEffect.of(null)],
+        effects: [
+          refreshOddBarsEffect.of(null),
+          refreshRainbowBracketsEffect.of(null),
+          refreshInlineMathPreviewEffect.of(null),
+        ],
       });
     });
   }
@@ -260,6 +274,14 @@ export default class StructLatexPlugin extends Plugin {
       loaded?.inlineMathPreview === "off"
         ? loaded.inlineMathPreview
         : DEFAULT_PLUGIN_SETTINGS.inlineMathPreview;
+    this.settings.rainbowBracketsEnabled =
+      typeof loaded?.rainbowBracketsEnabled === "boolean"
+        ? loaded.rainbowBracketsEnabled
+        : DEFAULT_PLUGIN_SETTINGS.rainbowBracketsEnabled;
+    this.settings.rainbowBracketColors =
+      typeof loaded?.rainbowBracketColors === "string"
+        ? normalizeRainbowColors(loaded.rainbowBracketColors)
+        : DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors;
     this.settings.mobileToolbarInitialized =
       typeof loaded?.mobileToolbarInitialized === "boolean"
         ? loaded.mobileToolbarInitialized

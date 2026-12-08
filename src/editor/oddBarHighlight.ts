@@ -1,17 +1,6 @@
-import { syntaxTree } from "@codemirror/language";
-import { EditorState, Extension, RangeSetBuilder, StateEffect } from "@codemirror/state";
+import { Extension, RangeSetBuilder, StateEffect } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
-import {
-  analyzeMathRegion,
-  finalizeMathRegion,
-  findMathRegion,
-  isMathBeginName,
-  isMathEndName,
-  isMathTokenName,
-  MathRegion,
-  MAX_MATH_BLOCK_CHARS,
-  MAX_MATH_BLOCK_LINES,
-} from "./mathRegion";
+import { analyzeMathRegion, collectVisibleMathRegions } from "./mathRegion";
 
 export const refreshOddBarsEffect = StateEffect.define<null>();
 
@@ -20,81 +9,6 @@ export interface OddBarHighlightOptions {
 }
 
 const oddBarMark = Decoration.mark({ class: "struct-latex-odd-bar" });
-
-/**
- * Collects all complete math regions overlapping CM6 `visibleRanges`, expanding across
- * block boundaries up to the char/line fuse so partial scrolling never skews parity counts.
- */
-function collectVisibleMathRegions(
-  state: EditorState,
-  visibleRanges: readonly { from: number; to: number }[]
-): MathRegion[] {
-  const doc = state.doc;
-  const docLen = doc.length;
-  const tree = syntaxTree(state);
-  const seenContentFrom = new Set<number>();
-  const regions: MathRegion[] = [];
-
-  const pushRegion = (region: MathRegion | null): void => {
-    if (!region || seenContentFrom.has(region.contentFrom)) return;
-    seenContentFrom.add(region.contentFrom);
-    regions.push(region);
-  };
-
-  for (const range of visibleRanges) {
-    let scanFrom = range.from;
-    const enclosingStart = findMathRegion(state, range.from);
-    if (enclosingStart) {
-      pushRegion(enclosingStart);
-      if (!enclosingStart.isClosed) continue;
-      scanFrom = Math.max(scanFrom, enclosingStart.blockTo);
-    }
-    if (scanFrom > range.to) continue;
-
-    const endLineNum = Math.min(doc.lines, doc.lineAt(range.to).number + MAX_MATH_BLOCK_LINES);
-    const scanLimit = Math.min(docLen, Math.min(range.to + MAX_MATH_BLOCK_CHARS, doc.line(endLineNum).to));
-
-    let beginFrom = -1;
-    let beginTo = -1;
-
-    tree.iterate({
-      from: scanFrom,
-      to: scanLimit,
-      enter(node) {
-        if (node.name === "Document") return;
-        const name = node.name;
-        if (isMathBeginName(name)) {
-          if (node.from > range.to) return false;
-          beginFrom = node.from;
-          beginTo = node.to;
-          return;
-        }
-        if (beginFrom !== -1 && isMathEndName(name)) {
-          pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, node.from, node.to, scanLimit));
-          beginFrom = -1;
-          beginTo = -1;
-          if (node.to > range.to) return false;
-          return;
-        }
-        if (beginFrom !== -1 && !isMathTokenName(name)) {
-          pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, node.from));
-          beginFrom = -1;
-          beginTo = -1;
-          if (node.from > range.to) return false;
-          return;
-        }
-        if (beginFrom === -1 && node.from > range.to) return false;
-      },
-    });
-
-    if (beginFrom !== -1) {
-      pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, scanLimit));
-    }
-  }
-
-  regions.sort((a, b) => a.contentFrom - b.contentFrom);
-  return regions;
-}
 
 function buildOddBarDecorations(view: EditorView, enabled: boolean): DecorationSet {
   if (!enabled) return Decoration.none;
