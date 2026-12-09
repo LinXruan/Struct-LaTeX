@@ -149,7 +149,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
     renderWithClose: (hostEl: HTMLElement, closeSelf: () => void) => () => void
   ): void {
     if (Platform.isMobile) {
-      this.mobileStack.push(title, (bodyEl, modal) => renderWithClose(bodyEl, () => modal.close()));
+      this.mobileStack.push(title, (bodyEl, page) => renderWithClose(bodyEl, () => page.close()));
       return;
     }
     if (!this.subPageEl || !this.editorViewEl) return;
@@ -217,7 +217,10 @@ export class StructLatexSettingTab extends PluginSettingTab {
     this.ruleList.render();
   }
 
-  private renderInputSubPage(container: HTMLElement): () => void {
+  private renderInputSubPage(
+    container: HTMLElement,
+    deferAfterEnter?: (cb: () => void) => void
+  ): () => void {
     renderSmartInputSettings(container, this.host, () => {
       this.ruleList.clearCache();
       this.ruleList.render();
@@ -256,7 +259,17 @@ export class StructLatexSettingTab extends PluginSettingTab {
     });
 
     this.ruleList.setContainer(container.createDiv({ cls: "struct-latex-rule-list" }));
-    this.ruleList.render();
+    if (deferAfterEnter) {
+      this.ruleList.setPreviewsPaused(true);
+      this.ruleList.render({ initialSyncLimit: 12, deferRest: true });
+      deferAfterEnter(() => {
+        this.ruleList.flushDeferredRender();
+        this.ruleList.setPreviewsPaused(false);
+      });
+    } else {
+      this.ruleList.setPreviewsPaused(false);
+      this.ruleList.render();
+    }
     return () => {
       this.ruleList.destroy();
       this.toolbarHandle = null;
@@ -285,8 +298,8 @@ export class StructLatexSettingTab extends PluginSettingTab {
         });
         return;
       }
-      this.mobileStack.push(title, (bodyEl) => {
-        if (page === "input") return this.renderInputSubPage(bodyEl);
+      this.mobileStack.push(title, (bodyEl, pageHandle) => {
+        if (page === "input") return this.renderInputSubPage(bodyEl, (cb) => pageHandle.afterEnter(cb));
         if (page === "delete") return renderFeatureCategoryPage(bodyEl, "delete", this.host, openTrig);
         if (page === "special") renderSpecialSettingsPage(bodyEl, this.host);
         else renderAboutPage(bodyEl, this.host.manifest);

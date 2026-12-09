@@ -90,6 +90,7 @@
   padding: 12px 14px;
   cursor: pointer;
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
   border-top: 1px solid var(--background-modifier-border);
   transition: background-color 120ms ease;
 }
@@ -236,7 +237,15 @@
   font-weight: 600;
 }
 
-.modal.struct-latex-page-modal {
+.modal-container.struct-latex-page-modal-container {
+  overflow: hidden;
+}
+
+.modal-container.struct-latex-page-modal-container > .modal-bg {
+  display: none;
+}
+
+.modal-container.struct-latex-page-modal-container .modal.struct-latex-page-modal {
   width: 100vw;
   max-width: 100vw;
   height: 100%;
@@ -245,12 +254,19 @@
   border-radius: 0;
   border: none;
   padding: 0;
+  box-shadow: none;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--background-primary);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
+  contain: layout style paint;
 }
 
 .modal.struct-latex-page-modal > .modal-close-button,
+.modal.struct-latex-page-modal > .modal-header-button,
 .modal.struct-latex-page-modal > .modal-header {
   display: none;
 }
@@ -265,12 +281,60 @@
   overflow: hidden;
 }
 
+.struct-latex-mobile-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.struct-latex-mobile-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
+  contain: layout style paint;
+}
+
+.modal-container.struct-latex-page-modal-container .modal.struct-latex-page-modal.is-entering,
+.modal-container.struct-latex-page-modal-container .modal.struct-latex-page-modal.is-exiting,
+.struct-latex-mobile-page.is-entering,
+.struct-latex-mobile-page.is-exiting {
+  transform: translate3d(100%, 0, 0);
+}
+
+.struct-latex-mobile-page.is-under {
+  transform: translate3d(-18%, 0, 0);
+}
+
+.modal-container.struct-latex-page-modal-container .modal.struct-latex-page-modal.is-animating-enter,
+.struct-latex-mobile-page.is-animating-enter {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-container.struct-latex-page-modal-container .modal.struct-latex-page-modal.is-animating-exit,
+.struct-latex-mobile-page.is-animating-exit {
+  transition: transform 180ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.struct-latex-mobile-page.is-covered {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .struct-latex-mobile-appbar {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: calc(env(safe-area-inset-top, 0px) + 6px) 12px 6px;
+  padding: calc(max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px)) + 6px)
+    max(12px, var(--safe-area-inset-right, 0px)) 6px max(12px, var(--safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
   flex-shrink: 0;
@@ -298,7 +362,9 @@
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 14px 16px calc(env(safe-area-inset-bottom, 0px) + 28px);
+  padding: 14px max(16px, var(--safe-area-inset-right, 0px))
+    calc(max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)) + 28px)
+    max(16px, var(--safe-area-inset-left, 0px));
 }
 
 /* ==========================================================================

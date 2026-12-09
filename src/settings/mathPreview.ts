@@ -72,6 +72,7 @@ export class LazyMathPreviewManager {
   private readonly queue: HTMLElement[] = [];
   private readonly win: Window;
   private rafId: number | null = null;
+  private paused = false;
   private destroyed = false;
 
   constructor(containerEl?: HTMLElement) {
@@ -102,8 +103,15 @@ export class LazyMathPreviewManager {
     this.scheduleDrain();
   }
 
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused && !this.destroyed && this.queue.length > 0) {
+      this.scheduleDrain();
+    }
+  }
+
   private scheduleDrain(): void {
-    if (this.rafId !== null || this.destroyed) return;
+    if (this.paused || this.rafId !== null || this.destroyed) return;
     this.rafId = this.win.requestAnimationFrame(() => {
       this.rafId = null;
       void this.drainQueue();

@@ -5,6 +5,13 @@ import { createDefaultFilterState, createDraftRule, filterRules, FilterState } f
 import { renderRuleRow, RuleRowCallbacks } from "./ruleRowRenderer";
 import { RuleStore } from "./ruleStore";
 
+const PROGRESSIVE_CHUNK_SIZE = 24;
+
+export interface RuleListRenderOptions {
+  initialSyncLimit?: number;
+  deferRest?: boolean;
+}
+
 export interface RuleListControllerHost {
   ruleStore: RuleStore;
   getDialect: () => OutputDialect;
@@ -19,20 +26,42 @@ export class RuleListController {
   private previewManager: LazyMathPreviewManager | null = null;
   private container: HTMLElement | null = null;
   private readonly rowCache = new Map<string, { sig: string; el: HTMLElement }>();
+  private previewsPaused = false;
+  private renderToken = 0;
+  private chunkRafId: number | null = null;
+  private deferredItems: Array<{ rule: InputRule; isDraft: boolean }> | null = null;
 
   constructor(private readonly host: RuleListControllerHost) {}
 
   setContainer(el: HTMLElement | null): void {
+    this.cancelPendingChunks();
     this.container = el;
   }
 
+  setPreviewsPaused(paused: boolean): void {
+    this.previewsPaused = paused;
+    this.previewManager?.setPaused(paused);
+  }
+
+  private cancelPendingChunks(): void {
+    this.renderToken++;
+    if (this.chunkRafId !== null) {
+      const win = this.container?.ownerDocument.defaultView ?? window;
+      win.cancelAnimationFrame(this.chunkRafId);
+      this.chunkRafId = null;
+    }
+    this.deferredItems = null;
+  }
+
   clearCache(): void {
+    this.cancelPendingChunks();
     this.previewManager?.destroy();
     this.previewManager = null;
     this.rowCache.clear();
   }
 
   destroy(): void {
+    this.previewsPaused = false;
     this.clearCache();
     this.container = null;
   }
@@ -122,13 +151,69 @@ export class RuleListController {
     };
   }
 
-  render(): void {
+  private buildRowsFragment(
+    items: ReadonlyArray<{ rule: InputRule; isDraft: boolean }>,
+    callbacks: RuleRowCallbacks
+  ): DocumentFragment {
+    const fragment = createFragment();
+    const scratch = createDiv();
+    for (const item of items) {
+      const sig = this.getRowSignature(item.rule, item.isDraft);
+      const cached = this.rowCache.get(item.rule.id);
+      if (cached && cached.sig === sig) {
+        fragment.appendChild(cached.el);
+      } else {
+        const rowEl = renderRuleRow(scratch, item.rule, item.isDraft, callbacks);
+        this.rowCache.set(item.rule.id, { sig, el: rowEl });
+        fragment.appendChild(rowEl);
+      }
+    }
+    return fragment;
+  }
+
+  flushDeferredRender(): void {
+    const container = this.container;
+    if (!container || !this.deferredItems || this.deferredItems.length === 0) return;
+    if (this.chunkRafId !== null) return;
+
+    const token = this.renderToken;
+    const win = container.ownerDocument.defaultView ?? window;
+    const drainChunk = () => {
+      this.chunkRafId = null;
+      if (token !== this.renderToken || !this.container?.isConnected || !this.deferredItems) return;
+      if (!this.previewManager) return;
+
+      const batch = this.deferredItems.splice(0, PROGRESSIVE_CHUNK_SIZE);
+      if (batch.length > 0) {
+        const callbacks = this.buildCallbacks(this.previewManager);
+        this.container.appendChild(this.buildRowsFragment(batch, callbacks));
+      }
+
+      if (this.deferredItems.length > 0) {
+        this.chunkRafId = win.requestAnimationFrame(drainChunk);
+      } else {
+        this.deferredItems = null;
+      }
+    };
+
+    if (typeof win.requestAnimationFrame === "function") {
+      this.chunkRafId = win.requestAnimationFrame(drainChunk);
+    } else {
+      while (this.deferredItems && this.deferredItems.length > 0) drainChunk();
+    }
+  }
+
+  render(options?: RuleListRenderOptions): void {
     const container = this.container;
     if (!container) return;
+
+    this.cancelPendingChunks();
 
     if (!this.previewManager) {
       this.previewManager = new LazyMathPreviewManager(container);
     }
+    this.previewManager.setPaused(this.previewsPaused);
+
     const filtered = filterRules(this.host.ruleStore.getRules(), this.filter);
     const items = [
       ...(this.pendingNewTextDraft ? [{ rule: this.pendingNewTextDraft, isDraft: true }] : []),
@@ -142,20 +227,15 @@ export class RuleListController {
     }
 
     const callbacks = this.buildCallbacks(this.previewManager);
-    const fragment = createFragment();
-    const scratch = container.createDiv();
-
-    for (const item of items) {
-      const sig = this.getRowSignature(item.rule, item.isDraft);
-      const cached = this.rowCache.get(item.rule.id);
-      if (cached && cached.sig === sig) {
-        fragment.appendChild(cached.el);
-      } else {
-        const rowEl = renderRuleRow(scratch, item.rule, item.isDraft, callbacks);
-        this.rowCache.set(item.rule.id, { sig, el: rowEl });
-        fragment.appendChild(rowEl);
-      }
+    const syncLimit = options?.initialSyncLimit;
+    if (syncLimit !== undefined && syncLimit > 0 && items.length > syncLimit) {
+      const initial = items.slice(0, syncLimit);
+      this.deferredItems = items.slice(syncLimit);
+      container.replaceChildren(this.buildRowsFragment(initial, callbacks));
+      if (!options?.deferRest) this.flushDeferredRender();
+      return;
     }
-    container.replaceChildren(fragment);
+
+    container.replaceChildren(this.buildRowsFragment(items, callbacks));
   }
 }
