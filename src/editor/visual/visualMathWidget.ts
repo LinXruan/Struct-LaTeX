@@ -14,14 +14,19 @@ import {
   measureVisualGeometry,
 } from "./geometryMap";
 import {
+  classifyProxyBeforeInput,
+  classifyProxyInput,
   executeVisualBackspace,
+  executeVisualEnter,
   handleVisualKeydown,
   handleVisualTextInput,
+  ProxyActionKind,
   resetProxyTextarea,
   stripProxySentinel,
   VisualActiveContext,
   VisualBridgeConfig,
 } from "./visualInputBridge";
+import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
 
 export interface PendingClickCoords {
   clientX: number;
@@ -31,6 +36,7 @@ export interface PendingClickCoords {
 
 export interface VisualWidgetRuntime {
   bridgeConfig: VisualBridgeConfig;
+  ensureFocusBridge: (view: EditorView) => void;
   getPendingClick: (view: EditorView) => PendingClickCoords | null;
   clearPendingClick: (view: EditorView) => void;
   setWantsFocus: (view: EditorView, wants: boolean) => void;
@@ -62,6 +68,7 @@ interface WidgetDomState {
   renderedDisplay: boolean | null;
   geom: MeasuredGeometry | null;
   composing: boolean;
+  suppressNextInputKind: ProxyActionKind | null;
   resizeObserver: ResizeObserver | null;
   renderSeq: number;
 }
@@ -176,20 +183,26 @@ function renderWidgetMath(state: WidgetDomState): void {
   });
 }
 
-function focusProxyIfWanted(state: WidgetDomState): void {
+function focusProxyElement(state: WidgetDomState): void {
   const { widget, view, proxyEl, root } = state;
+  if (!proxyEl.isConnected) return;
+  widget.data.runtime.ensureFocusBridge(view);
+  if (root.ownerDocument.activeElement !== proxyEl) {
+    proxyEl.focus({ preventScroll: true });
+  }
+  if (!state.composing) {
+    resetProxyTextarea(proxyEl);
+  }
+  root.classList.add("is-focused");
+}
+
+function focusProxyIfWanted(state: WidgetDomState): void {
+  const { widget, view } = state;
   const shouldFocus = view.hasFocus || widget.data.runtime.getWantsFocus(view);
   if (!shouldFocus) return;
 
   queueMicrotask(() => {
-    if (!proxyEl.isConnected) return;
-    if (root.ownerDocument.activeElement !== proxyEl) {
-      proxyEl.focus({ preventScroll: true });
-    }
-    if (!state.composing) {
-      resetProxyTextarea(proxyEl);
-    }
-    root.classList.add("is-focused");
+    focusProxyElement(state);
   });
 }
 
@@ -226,21 +239,30 @@ function bindWidgetEvents(state: WidgetDomState): void {
     }
 
     state.widget.data.runtime.setWantsFocus(view, true);
-    proxyEl.focus({ preventScroll: true });
-    if (!state.composing) resetProxyTextarea(proxyEl);
-    root.classList.add("is-focused");
+    focusProxyElement(state);
+  });
+
+  // Fallback for mobile WebViews (e.g. iOS WKWebView) that only honor `.focus()` during `click`
+  root.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (root.ownerDocument.activeElement !== proxyEl) {
+      state.widget.data.runtime.setWantsFocus(view, true);
+      focusProxyElement(state);
+    }
   });
 
   proxyEl.addEventListener("focus", () => {
+    state.widget.data.runtime.ensureFocusBridge(view);
     root.classList.add("is-focused");
     state.widget.data.runtime.setWantsFocus(view, true);
     if (!state.composing) resetProxyTextarea(proxyEl);
   });
 
   proxyEl.addEventListener("blur", (event) => {
-    root.classList.remove("is-focused");
-    const next = event.relatedTarget as Node | null;
+    const next = event.relatedTarget as (Node & { closest?: (sel: string) => Element | null }) | null;
     if (next && root.contains(next)) return;
+    if (next && typeof next.closest === "function" && next.closest(".mobile-toolbar")) return;
+    root.classList.remove("is-focused");
     if (next === view.contentDOM) return;
     state.widget.data.runtime.setWantsFocus(view, false);
   });
@@ -276,28 +298,52 @@ function bindWidgetEvents(state: WidgetDomState): void {
   });
 
   proxyEl.addEventListener("beforeinput", (event) => {
-    if (state.composing) return;
-    if (event.inputType === "deleteContentBackward") {
-      event.preventDefault();
-      resetProxyTextarea(proxyEl);
+    const decision = classifyProxyBeforeInput(
+      event.inputType ?? "",
+      event.cancelable,
+      state.composing
+    );
+    if (decision.kind !== "handle") return;
+
+    event.preventDefault();
+    state.suppressNextInputKind = decision.suppressInput;
+    queueMicrotask(() => {
+      if (state.suppressNextInputKind === decision.suppressInput) {
+        state.suppressNextInputKind = null;
+      }
+    });
+    resetProxyTextarea(proxyEl);
+    if (decision.action === "backspace") {
       executeVisualBackspace(view, state.widget.data.runtime.bridgeConfig);
+    } else {
+      executeVisualEnter(view, activeContextOf(state.widget));
     }
   });
 
-  proxyEl.addEventListener("input", () => {
-    if (state.composing) return;
-    const raw = proxyEl.value;
-    if (raw.length === 0) {
-      resetProxyTextarea(proxyEl);
-      executeVisualBackspace(view, state.widget.data.runtime.bridgeConfig);
+  proxyEl.addEventListener("input", (event) => {
+    const inputType = (event as InputEvent).inputType ?? "";
+    const decision = classifyProxyInput(
+      proxyEl.value,
+      inputType,
+      state.composing,
+      state.suppressNextInputKind
+    );
+    state.suppressNextInputKind = null;
+
+    if (decision.kind === "ignore") {
+      if (!state.composing) resetProxyTextarea(proxyEl);
       return;
     }
-    const text = stripProxySentinel(raw);
+
     resetProxyTextarea(proxyEl);
-    if (text) {
+    if (decision.kind === "backspace") {
+      executeVisualBackspace(view, state.widget.data.runtime.bridgeConfig);
+    } else if (decision.kind === "enter") {
+      executeVisualEnter(view, activeContextOf(state.widget));
+    } else {
       handleVisualTextInput(
         view,
-        text,
+        decision.text,
         activeContextOf(state.widget),
         state.widget.data.runtime.bridgeConfig,
         false
@@ -355,12 +401,14 @@ export class VisualMathWidget extends WidgetType {
     root.appendChild(caretEl);
 
     const proxyEl = doc.createElement("textarea");
-    proxyEl.className = "sl-visual-proxy";
+    proxyEl.className = VISUAL_PROXY_CLASS;
     proxyEl.rows = 1;
     proxyEl.setAttribute("autocapitalize", "off");
     proxyEl.setAttribute("autocomplete", "off");
     proxyEl.setAttribute("autocorrect", "off");
     proxyEl.setAttribute("spellcheck", "false");
+    proxyEl.setAttribute("enterkeyhint", "enter");
+    proxyEl.setAttribute("inputmode", "text");
     proxyEl.setAttribute("aria-label", "Math input");
     resetProxyTextarea(proxyEl);
     root.appendChild(proxyEl);
@@ -377,6 +425,7 @@ export class VisualMathWidget extends WidgetType {
       renderedDisplay: null,
       geom: null,
       composing: false,
+      suppressNextInputKind: null,
       resizeObserver: null,
       renderSeq: 0,
     };

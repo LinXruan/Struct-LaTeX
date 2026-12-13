@@ -259,12 +259,12 @@ describe("Structural Delete — Unified Whitespace & Text Mode Boundary", () => 
     expectDelete("a▮\n_{2}", "▮");
   });
 
-  it("does not absorb trailing newlines at the end of root math blocks", () => {
+  it("protects only the final closing newline at the end of root math blocks", () => {
     expectNative("\n123456▮\n");
     expectNative("\n123456▮\r\n");
     expectNative("\n123456▮\n  ");
     expectNative("\n123456\n▮");
-    expectNative("\n123456\n▮\n");
+    expectDelete("\n123456\n▮\n", "\n12345▮\n");
     expectDelete("\n123456   ▮\n", "\n12345▮\n");
     expectDelete("\n123456▮   \n", "\n12345▮\n");
     expectNative("\n123456   \n▮");
@@ -274,6 +274,14 @@ describe("Structural Delete — Unified Whitespace & Text Mode Boundary", () => 
     expectDelete("\n\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}▮\n", "\n▮\n");
     expectDelete("\na_{2}▮\n", "\na▮\n");
     expectDelete("\na▮\n_{2}\n", "\n▮\n");
+    // Interior newlines before the closing delimiter's final newline mount onto the predecessor (`\\`)
+    expectDelete("\n\\sin\\\\\n▮\n", "\n\\sin▮\n");
+    expectDelete("\n\\sin \\\\\n▮\n", "\n\\sin▮\n");
+    expectDelete("\n\\sin\\\\▮\n\n", "\n\\sin▮\n");
+    expectDelete("\n\\sin\\\\\r\n▮\r\n", "\n\\sin▮\r\n");
+    expectDelete("\n\\sin\\\\\n  ▮\n", "\n\\sin▮\n");
+    expectDelete("\n\\sin\\\\\n  ▮\n  ", "\n\\sin▮\n  ");
+    expectNative("\n\\sin\\\\\n\n▮");
   });
 
   it("absorbs the predecessor's dangling separator when deleting the last entities of a container", () => {

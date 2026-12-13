@@ -1,7 +1,7 @@
 import { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
-import { MarkdownView, Notice, Platform, Plugin, moment } from "obsidian";
+import { editorInfoField, MarkdownView, Notice, Platform, Plugin, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
 import {
   createInlineMathPreviewExtension,
@@ -19,6 +19,7 @@ import {
 } from "./editor/smartBackspace";
 import { createSmartInputExtension, SmartInputProvider } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
+import { VisualEditorFocusBridge } from "./editor/visual/visualEditorFocusBridge";
 import {
   createVisualMathExtension,
   refreshVisualMathEffect,
@@ -54,6 +55,7 @@ export default class StructLatexPlugin extends Plugin {
   ruleStore!: RuleStore;
   triggerStore!: TriggerStore;
   private editorExtensions: Extension[] = [];
+  private visualFocusBridge = new VisualEditorFocusBridge();
   private lastJsErrorAt = 0;
 
   syncLocale(): Locale {
@@ -171,6 +173,10 @@ export default class StructLatexPlugin extends Plugin {
       createSmartInputExtension(smartInputProvider),
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,
+        ensureFocusBridge: (view) => {
+          const editor = view.state.field(editorInfoField, false)?.editor;
+          this.visualFocusBridge.attachToEditor(editor);
+        },
         bridgeConfig: {
           getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
           isMac: Platform.isMacOS,
@@ -222,7 +228,25 @@ export default class StructLatexPlugin extends Plugin {
       },
     });
 
+    const attachFocusBridge = (): void => {
+      if (this.visualFocusBridge.attachToEditor(this.app.workspace.activeEditor?.editor)) return;
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf.view instanceof MarkdownView) {
+          this.visualFocusBridge.attachToEditor(leaf.view.editor);
+        }
+      });
+    };
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (leaf?.view instanceof MarkdownView) {
+          this.visualFocusBridge.attachToEditor(leaf.view.editor);
+        }
+      })
+    );
+
     this.app.workspace.onLayoutReady(() => {
+      attachFocusBridge();
       if (!this.settings.mobileToolbarInitialized) {
         addCommandToMobileToolbar(this.app, SMART_JUMP_FULL_CMD_ID);
         this.settings.mobileToolbarInitialized = true;
@@ -320,6 +344,7 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.visualFocusBridge.uninstall();
     this.editorExtensions.length = 0;
   }
 }

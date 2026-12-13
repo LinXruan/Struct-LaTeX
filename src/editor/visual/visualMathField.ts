@@ -16,6 +16,7 @@ import {
   isMathEndName,
   MathRegion,
 } from "../mathRegion";
+import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
 import { VisualBridgeConfig } from "./visualInputBridge";
 import {
   PassiveMathWidget,
@@ -30,6 +31,7 @@ const visualMathFallbackEffect = StateEffect.define<string>();
 export interface VisualMathExtensionOptions {
   isEnabled: () => boolean;
   bridgeConfig: VisualBridgeConfig;
+  ensureFocusBridge?: (view: EditorView) => void;
 }
 
 interface VisualFieldValue {
@@ -290,6 +292,9 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const runtime: VisualWidgetRuntime = {
     bridgeConfig: options.bridgeConfig,
+    ensureFocusBridge: (view) => {
+      options.ensureFocusBridge?.(view);
+    },
     getPendingClick: (view) => pendingClicks.get(view) ?? null,
     clearPendingClick: (view) => {
       pendingClicks.delete(view);
@@ -344,7 +349,8 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
   const enterRegionAtBoundary = (
     view: EditorView,
     region: MathRegion,
-    preferEnd: boolean
+    preferEnd: boolean,
+    focusSync = false
   ): boolean => {
     const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
     const tree = analyzeMathRegion(view.state, region, { parseAmbiguousBars }).tree;
@@ -357,6 +363,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
       ? planBracelessScriptNormalization(tree, initialRelPos)
       : null;
 
+    runtime.ensureFocusBridge(view);
     wantsFocusMap.set(view, true);
     if (norm) {
       view.dispatch({
@@ -376,6 +383,12 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         scrollIntoView: true,
         userEvent: "select.struct-latex",
       });
+    }
+    if (focusSync) {
+      const proxy = view.contentDOM.querySelector<HTMLTextAreaElement>(`.${VISUAL_PROXY_CLASS}`);
+      if (proxy && proxy.isConnected && view.dom.ownerDocument.activeElement !== proxy) {
+        proxy.focus({ preventScroll: true });
+      }
     }
     return true;
   };
@@ -450,7 +463,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
             clientY: event.clientY,
             at: Date.now(),
           });
-          enterRegionAtBoundary(view, region, false);
+          enterRegionAtBoundary(view, region, false, true);
         };
 
         this.onMouseDownCapture = (e) => interceptMathPointer(e, false);

@@ -42,6 +42,18 @@ export interface VisualBridgeConfig {
 
 export const PROXY_SENTINEL = "\u200B";
 
+export type ProxyActionKind = "backspace" | "enter";
+
+export type ProxyBeforeInputDecision =
+  | { kind: "none" }
+  | { kind: "handle"; action: ProxyActionKind; suppressInput: ProxyActionKind };
+
+export type ProxyInputDecision =
+  | { kind: "ignore" }
+  | { kind: "backspace" }
+  | { kind: "enter" }
+  | { kind: "text"; text: string };
+
 export function resetProxyTextarea(textarea: HTMLTextAreaElement): void {
   textarea.value = PROXY_SENTINEL;
   try {
@@ -53,6 +65,56 @@ export function resetProxyTextarea(textarea: HTMLTextAreaElement): void {
 
 export function stripProxySentinel(raw: string): string {
   return raw.replace(/\u200B/g, "");
+}
+
+/**
+ * Decides whether a proxy `beforeinput` event should be handled immediately.
+ * Only cancelable events are handled here; non-cancelable events (common on Android IME)
+ * defer to the ensuing `input` event to prevent double-backspace / double-enter.
+ */
+export function classifyProxyBeforeInput(
+  inputType: string,
+  cancelable: boolean,
+  composing: boolean
+): ProxyBeforeInputDecision {
+  if (composing || !cancelable) return { kind: "none" };
+  if (inputType === "deleteContentBackward") {
+    return { kind: "handle", action: "backspace", suppressInput: "backspace" };
+  }
+  if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
+    return { kind: "handle", action: "enter", suppressInput: "enter" };
+  }
+  return { kind: "none" };
+}
+
+/**
+ * Classifies a proxy `input` event after sentinel stripping, deduplicating against
+ * any action already executed during the corresponding `beforeinput` event.
+ */
+export function classifyProxyInput(
+  rawValue: string,
+  inputType: string,
+  composing: boolean,
+  suppressedKind: ProxyActionKind | null
+): ProxyInputDecision {
+  if (composing) return { kind: "ignore" };
+
+  if (rawValue.length === 0 || inputType === "deleteContentBackward") {
+    return suppressedKind === "backspace" ? { kind: "ignore" } : { kind: "backspace" };
+  }
+
+  const text = stripProxySentinel(rawValue);
+  if (
+    inputType === "insertLineBreak" ||
+    inputType === "insertParagraph" ||
+    text === "\n" ||
+    text === "\r\n" ||
+    text === "\r"
+  ) {
+    return suppressedKind === "enter" ? { kind: "ignore" } : { kind: "enter" };
+  }
+
+  return text ? { kind: "text", text } : { kind: "ignore" };
 }
 
 function dispatchCursor(view: EditorView, pos: number): void {
@@ -75,6 +137,15 @@ function dispatchPlainInsert(
     scrollIntoView: true,
     userEvent,
   });
+}
+
+export function executeVisualEnter(view: EditorView, active: VisualActiveContext): void {
+  const { state } = view;
+  if (state.readOnly || state.selection.ranges.length > 1) return;
+  const sel = state.selection.main;
+  if (!sel.empty) return;
+  const insert = active.region.isBlock ? "\\\\\n" : "\\\\";
+  dispatchPlainInsert(view, sel.head, insert);
 }
 
 export function executeVisualBackspace(view: EditorView, config: VisualBridgeConfig): void {
@@ -356,8 +427,7 @@ export function handleVisualKeydown(
   if (event.key === "Enter") {
     event.preventDefault();
     event.stopPropagation();
-    const insert = active.region.isBlock ? "\\\\\n" : "\\\\";
-    dispatchPlainInsert(view, sel.head, insert);
+    executeVisualEnter(view, active);
     return;
   }
 

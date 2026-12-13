@@ -249,3 +249,18 @@ test("partially filled cases and trailing \\hline arrays emit placeholders only 
     false
   );
 });
+
+test("display math trailing align break mounts interior newline so line-2 placeholder aligns with Enter offset", () => {
+  const src = "\n\\sin\\\\\n\n";
+  const tree = buildMathTree(src);
+  const segs = collectJumpSegments(tree);
+  const stops = collectCaretStops(tree);
+
+  assert.deepEqual(
+    stops.map((s) => s.offset),
+    [1, 5, 8]
+  );
+  assert.equal(stops[2].placeholderMarker, "mjx-sl-ph-root-c1");
+  assert.equal(resolveStructuralJump(tree, 5, segs, "rightSingle"), 8);
+  assert.equal(resolveStructuralJump(tree, 8, segs, "leftSingle"), 5);
+});

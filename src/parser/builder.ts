@@ -35,13 +35,18 @@ const DELIMITER_TOKEN_KINDS: ReadonlySet<TokenKind> = new Set([
 
 /**
  * Prevents the final root-level object before a closing math delimiter (`$$` / `\]`)
- * from absorbing a trailing newline (while still absorbing same-line spaces before it).
+ * from absorbing the closing delimiter's own line break (the last `\r\n` / `\n` / `\r`
+ * and any trailing indentation on that closing line), while still absorbing earlier
+ * same-line spaces and interior newlines (e.g. `\\` followed by `\n` before `\n$$`).
  */
-function resolveTrailingSpaceEnd(tok: Token, stopAtNewline: boolean): number {
-  if (!stopAtNewline) return tok.to;
-  for (let idx = 0; idx < tok.text.length; idx++) {
+function resolveTrailingSpaceEnd(tok: Token, protectFinalNewline: boolean): number {
+  if (!protectFinalNewline) return tok.to;
+  for (let idx = tok.text.length - 1; idx >= 0; idx--) {
     const ch = tok.text[idx];
-    if (ch === "\r" || ch === "\n") {
+    if (ch === "\n") {
+      return idx > 0 && tok.text[idx - 1] === "\r" ? tok.from + idx - 1 : tok.from + idx;
+    }
+    if (ch === "\r") {
       return tok.from + idx;
     }
   }
@@ -64,8 +69,8 @@ function buildRange(
 
     if (tok.kind === "whitespace") {
       if (!textMode && lastSibling) {
-        const stopAtNewline = parent === undefined && i + 1 === endIdx;
-        const absorbEnd = resolveTrailingSpaceEnd(tok, stopAtNewline);
+        const protectFinalNewline = parent === undefined && i + 1 === endIdx;
+        const absorbEnd = resolveTrailingSpaceEnd(tok, protectFinalNewline);
         if (absorbEnd > tok.from) absorbTrailingSpace(lastSibling, absorbEnd);
       }
       i++;

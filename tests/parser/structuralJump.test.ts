@@ -228,6 +228,9 @@ describe("Structural Jump — Unified Newlines, Multiline Envs & Block Exit", ()
     expectJump("\n  a + ▮b  \n", "\n  a + b  ▮\n");
     expectJump("\n  \\frac{a}{b▮}\n", "\n  \\frac{a}{b}▮\n");
     expectExit("\n  \\frac{a}{b}▮\n");
+    expectJump("\n\\sin▮\\\\\n\n", "\n\\sin\\\\\n▮\n");
+    expectExit("\n\\sin\\\\\n▮\n");
+    expectJump("\n\\sin\\\\\n▮\n", "\n\\sin▮\\\\\n\n", "leftSingle");
   });
 
   it("signals math-block exit when cursor is at or past the last entity core", () => {
