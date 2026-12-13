@@ -1,20 +1,18 @@
 import { EditorView } from "@codemirror/view";
 import { CaretStop } from "../../visual/caretModel";
 import {
-  isFullFormulaSelection,
   resolveObjectSelectionAtOffset,
   resolveStructuralSelection,
   resolveVisualSelectAll,
 } from "../../visual/selectionModel";
-import { collectSelectedVisualRuns, extractSelectionLatex } from "../../visual/selectionOps";
+import { collectSelectedVisualRuns } from "../../visual/selectionOps";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { CaretRect, hitTestCaretStop, MeasuredGeometry } from "./geometryMap";
-import { computeSelectionOverlay, SelectionOverlayGeometry } from "./selectionGeometry";
 import {
-  buildProxyMirrorPlan,
-  isProxySystemSelectAll,
-  ProxyMirrorPlan,
-} from "./visualInputBridge";
+  ActionPillAnchor,
+  computeSelectionOverlay,
+  SelectionOverlayGeometry,
+} from "./selectionGeometry";
 
 export interface OverlayHostContext {
   getView: () => EditorView;
@@ -24,44 +22,47 @@ export interface OverlayHostContext {
   getParseAmbiguousBars: () => boolean;
   isMobile: () => boolean;
   ensureGeometry: () => MeasuredGeometry | null;
-  isComposing: () => boolean;
   focusProxy: () => void;
   markWantsFocus: () => void;
-  onSelectAll: () => void;
+  openContextMenu: (event: MouseEvent, hasSelection: boolean) => void;
+  showActionPill: (anchor: ActionPillAnchor, hasSelection: boolean) => void;
+  repositionActionPill: (anchor: ActionPillAnchor, hasSelection: boolean) => void;
+  hideActionPill: () => void;
+  isActionPillVisible: () => boolean;
 }
 
 const DRAG_THRESHOLD_PX = 4;
 const TOUCH_MOVE_CANCEL_PX = 8;
-const LONG_PRESS_MS = 420;
+const CARET_HANDLE_DRAG_PX = 5;
+const LONG_PRESS_MS = 400;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_DIST_PX = 24;
+const CARET_LONG_PRESS_RADIUS_PX = 24;
 const SYNTHETIC_MOUSE_GUARD_MS = 700;
-const CARET_HITBOX_WIDTH_PX = 28;
-const CARET_HITBOX_MIN_H_PX = 30;
-const HANDLE_TOUCH_Y_OFFSET_PX = 18;
+const TOUCH_CONTEXTMENU_GUARD_MS = 900;
+const HANDLE_TOUCH_Y_OFFSET_PX = 20;
 
 export class VisualSelectionOverlay {
   readonly layerEl: HTMLElement;
+  readonly caretHandleEl: HTMLElement;
   readonly startHandleEl: HTMLElement;
   readonly endHandleEl: HTMLElement;
   private rectEls: HTMLElement[] = [];
-  private mirrorPlan: ProxyMirrorPlan = buildProxyMirrorPlan(null, false);
-  private syncingProxy = false;
-  private proxyTouchActive = false;
-  private draggingHandle: "start" | "end" | null = null;
+  private lastCaretRect: CaretRect | null = null;
+  private lastOverlay: SelectionOverlayGeometry | null = null;
+  private showCaretHandle = false;
   private showTouchHandles: boolean;
+  private pendingPillOnSync = false;
+  private draggingHandle = false;
   private lastTouchAt = 0;
   private lastTapAt = 0;
   private lastTapX = 0;
   private lastTapY = 0;
   private longPressTimer: number | null = null;
-  private suppressNextContextMenu = false;
   private activeWindowCleanup: (() => void) | null = null;
-  private readonly onDocSelectionChange: () => void;
 
   constructor(
     private readonly root: HTMLElement,
-    private readonly proxyEl: HTMLTextAreaElement,
     private readonly host: OverlayHostContext
   ) {
     this.showTouchHandles = host.isMobile();
@@ -70,21 +71,18 @@ export class VisualSelectionOverlay {
     this.layerEl.className = "sl-visual-selection-layer";
     this.layerEl.setAttribute("aria-hidden", "true");
 
+    this.caretHandleEl = this.createHandleEl(doc, "caret");
     this.startHandleEl = this.createHandleEl(doc, "start");
     this.endHandleEl = this.createHandleEl(doc, "end");
-
-    this.onDocSelectionChange = () => {
-      if (doc.activeElement === this.proxyEl) {
-        this.checkSystemSelectAll();
-      }
-    };
-
-    this.bindPointerAndMenuEvents();
+    this.bindPointerEvents();
   }
 
-  private createHandleEl(doc: Document, side: "start" | "end"): HTMLElement {
+  private createHandleEl(doc: Document, kind: "caret" | "start" | "end"): HTMLElement {
     const el = doc.createElement("span");
-    el.className = `sl-visual-handle sl-visual-handle-${side}`;
+    el.className =
+      kind === "caret"
+        ? "sl-visual-handle sl-visual-caret-handle"
+        : `sl-visual-handle sl-visual-handle-${kind}`;
     el.setAttribute("aria-hidden", "true");
     const pin = doc.createElement("span");
     pin.className = "sl-visual-handle-pin";
@@ -92,66 +90,62 @@ export class VisualSelectionOverlay {
     return el;
   }
 
-  hasSelectionMirror(): boolean {
-    return this.mirrorPlan.hasSelection;
+  isHandleNode(node: Node | null): boolean {
+    if (!node) return false;
+    return (
+      this.caretHandleEl.contains(node) ||
+      this.startHandleEl.contains(node) ||
+      this.endHandleEl.contains(node)
+    );
   }
 
   /**
-   * Executes `fn` while suppressing OS "Select All" detection (e.g. during programmatic
-   * `.focus()` calls where some WebViews briefly fire `selectionchange`).
+   * Hides transient mobile handles and floating action pill when typing, scrolling, or blurring.
    */
-  runSuppressed(fn: () => void): void {
-    const prev = this.syncingProxy;
-    this.syncingProxy = true;
-    try {
-      fn();
-    } finally {
-      this.syncingProxy = prev;
+  hideTransientUi(): void {
+    this.showCaretHandle = false;
+    this.pendingPillOnSync = false;
+    this.root.classList.remove("is-caret-handle");
+    this.host.hideActionPill();
+  }
+
+  /**
+   * Called when touch enters an active formula via tap or when mobile Select All fires.
+   */
+  revealTouchCaretHandle(): void {
+    if (!this.host.isMobile() && Date.now() - this.lastTouchAt > 3000) return;
+    this.showCaretHandle = true;
+    this.root.classList.add("is-caret-handle");
+  }
+
+  /**
+   * Requests the mobile floating action pill to refresh/open after the next selection sync.
+   */
+  requestActionPillRefresh(): void {
+    if (this.host.isMobile() || this.showTouchHandles || this.host.isActionPillVisible()) {
+      this.showTouchHandles = true;
+      this.pendingPillOnSync = true;
     }
   }
 
   /**
-   * Re-applies the active proxy mirror (sentinel for caret, mirrored LaTeX for selection)
-   * without breaking OS native menu state or Android Backspace compatibility.
+   * Re-renders selection highlights and custom handles (zero MathJax re-render).
    */
-  syncProxyMirrorOnly(): void {
-    if (this.host.isComposing()) return;
-    if (this.draggingHandle) {
-      this.applyProxyMirror(buildProxyMirrorPlan(null, false));
-      return;
-    }
+  syncVisual(caretRect: CaretRect, geom: MeasuredGeometry): void {
+    this.lastCaretRect = caretRect;
+    this.caretHandleEl.style.transform = `translate3d(${caretRect.left}px, ${caretRect.top + caretRect.height}px, 0)`;
+
     const sel = this.host.getSelectionRange();
     if (!sel || sel.to <= sel.from) {
-      this.applyProxyMirror(buildProxyMirrorPlan(null, false));
-      return;
-    }
-    const view = this.host.getView();
-    const region = this.host.getRegion();
-    const tree = analyzeMathRegion(view.state, region, {
-      parseAmbiguousBars: this.host.getParseAmbiguousBars(),
-    }).tree;
-    const latex = extractSelectionLatex(tree, sel.from, sel.to);
-    this.applyProxyMirror(buildProxyMirrorPlan(latex, isFullFormulaSelection(tree, sel.from, sel.to)));
-  }
-
-  /**
-   * Resets `proxyEl` back to the bare sentinel immediately after consuming an input/paste/cut.
-   */
-  resetProxyToSentinel(): void {
-    this.applyProxyMirror(buildProxyMirrorPlan(null, false));
-  }
-
-  /**
-   * Re-renders selection highlights, custom mobile handles, and anchors `proxyEl` for
-   * both collapsed caret (mobile long-press Paste/Select All) and selected ranges.
-   */
-  syncVisualAndProxy(caretRect: CaretRect, geom: MeasuredGeometry): void {
-    const sel = this.host.getSelectionRange();
-    if (!sel || sel.to <= sel.from) {
+      this.lastOverlay = null;
       this.clearSelectionDom();
-      this.positionProxyForCaret(caretRect);
-      if (!this.host.isComposing()) {
-        this.applyProxyMirror(buildProxyMirrorPlan(null, false));
+      this.root.classList.toggle("is-caret-handle", this.showCaretHandle);
+      if (this.pendingPillOnSync) {
+        this.pendingPillOnSync = false;
+        this.openPillAtCurrentAnchor(false);
+      } else if (this.host.isActionPillVisible() && !this.draggingHandle) {
+        const anchor = this.computeViewportAnchor(false);
+        if (anchor) this.host.repositionActionPill(anchor, false);
       }
       return;
     }
@@ -165,28 +159,25 @@ export class VisualSelectionOverlay {
     const runs = collectSelectedVisualRuns(tree, sel.from, sel.to);
     const overlay = computeSelectionOverlay(runs, this.host.getStops(), sel.from, sel.to, geom);
     if (!overlay) {
+      this.lastOverlay = null;
       this.clearSelectionDom();
-      this.positionProxyForCaret(caretRect);
-      if (!this.host.isComposing()) {
-        this.applyProxyMirror(buildProxyMirrorPlan(null, false));
-      }
+      this.root.classList.toggle("is-caret-handle", this.showCaretHandle);
       return;
     }
 
+    this.lastOverlay = overlay;
     this.renderSelectionRects(overlay);
-    this.positionHandles(overlay);
+    this.positionSelectionHandles(overlay);
     this.root.classList.add("has-selection");
+    this.root.classList.remove("is-caret-handle");
     this.root.classList.toggle("is-touch-handles", this.showTouchHandles);
-    this.positionProxyForSelection(overlay);
 
-    if (!this.host.isComposing()) {
-      if (this.draggingHandle) {
-        this.applyProxyMirror(buildProxyMirrorPlan(null, false));
-      } else {
-        const latex = extractSelectionLatex(tree, sel.from, sel.to);
-        const full = isFullFormulaSelection(tree, sel.from, sel.to);
-        this.applyProxyMirror(buildProxyMirrorPlan(latex, full));
-      }
+    if (this.pendingPillOnSync && !this.draggingHandle) {
+      this.pendingPillOnSync = false;
+      this.openPillAtCurrentAnchor(true);
+    } else if (this.host.isActionPillVisible() && !this.draggingHandle) {
+      const anchor = this.computeViewportAnchor(true);
+      if (anchor) this.host.repositionActionPill(anchor, true);
     }
   }
 
@@ -202,8 +193,10 @@ export class VisualSelectionOverlay {
     currentY?: number
   ): void {
     this.stopActiveWindowDrag();
+    this.showCaretHandle = false;
     this.showTouchHandles = false;
-    this.root.classList.remove("is-touch-handles");
+    this.root.classList.remove("is-caret-handle", "is-touch-handles");
+    this.host.hideActionPill();
 
     const win = this.root.ownerDocument.defaultView ?? window;
     let dragging = false;
@@ -244,7 +237,7 @@ export class VisualSelectionOverlay {
   destroy(): void {
     this.cancelLongPress();
     this.stopActiveWindowDrag();
-    this.root.ownerDocument.removeEventListener("selectionchange", this.onDocSelectionChange);
+    this.host.hideActionPill();
   }
 
   private clearSelectionDom(): void {
@@ -275,58 +268,69 @@ export class VisualSelectionOverlay {
     }
   }
 
-  private positionHandles(overlay: SelectionOverlayGeometry): void {
+  private positionSelectionHandles(overlay: SelectionOverlayGeometry): void {
     const s = overlay.startCaret;
     const e = overlay.endCaret;
     this.startHandleEl.style.transform = `translate3d(${s.left}px, ${s.top + s.height}px, 0)`;
     this.endHandleEl.style.transform = `translate3d(${e.left}px, ${e.top + e.height}px, 0)`;
   }
 
-  private positionProxyForCaret(caret: CaretRect): void {
-    const mobile = this.host.isMobile();
-    const w = mobile ? CARET_HITBOX_WIDTH_PX : 14;
-    const h = mobile ? Math.max(CARET_HITBOX_MIN_H_PX, caret.height) : Math.max(16, caret.height);
-    const x = caret.left - w / 2;
-    const y = caret.top + (caret.height - h) / 2;
-    this.proxyEl.style.setProperty("--sl-proxy-x", `${x}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-y", `${y}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-w", `${w}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-h", `${h}px`);
-    this.proxyEl.classList.remove("is-selection-mirror");
-  }
-
-  private positionProxyForSelection(overlay: SelectionOverlayGeometry): void {
-    const b = overlay.bounds;
-    const mobile = this.host.isMobile();
-    const w = Math.max(mobile ? CARET_HITBOX_WIDTH_PX : 12, b.width);
-    const h = Math.max(mobile ? CARET_HITBOX_MIN_H_PX : 16, b.height);
-    const x = b.left + (b.width - w) / 2;
-    const y = b.top + (b.height - h) / 2;
-    this.proxyEl.style.setProperty("--sl-proxy-x", `${x}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-y", `${y}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-w", `${w}px`);
-    this.proxyEl.style.setProperty("--sl-proxy-h", `${h}px`);
-    this.proxyEl.classList.add("is-selection-mirror");
-  }
-
-  private applyProxyMirror(plan: ProxyMirrorPlan): void {
-    this.mirrorPlan = plan;
-    this.syncingProxy = true;
-    try {
-      if (this.proxyEl.value !== plan.value) {
-        this.proxyEl.value = plan.value;
-      }
-      if (
-        this.proxyEl.selectionStart !== plan.selectionStart ||
-        this.proxyEl.selectionEnd !== plan.selectionEnd
-      ) {
-        this.proxyEl.setSelectionRange(plan.selectionStart, plan.selectionEnd);
-      }
-    } catch {
-      // Ignore selection range errors when detached
-    } finally {
-      this.syncingProxy = false;
+  private computeViewportAnchor(hasSelection: boolean): ActionPillAnchor | null {
+    if (!this.root.isConnected) return null;
+    const rootRect = this.root.getBoundingClientRect();
+    if (hasSelection && this.lastOverlay) {
+      const b = this.lastOverlay.bounds;
+      return {
+        left: rootRect.left + b.left,
+        right: rootRect.left + b.left + b.width,
+        top: rootRect.top + b.top,
+        bottom: rootRect.top + b.top + b.height,
+      };
     }
+    if (this.lastCaretRect) {
+      const c = this.lastCaretRect;
+      return {
+        left: rootRect.left + c.left - 8,
+        right: rootRect.left + c.left + 8,
+        top: rootRect.top + c.top,
+        bottom: rootRect.top + c.top + c.height,
+      };
+    }
+    return {
+      left: rootRect.left,
+      right: rootRect.right,
+      top: rootRect.top,
+      bottom: rootRect.bottom,
+    };
+  }
+
+  private openPillAtCurrentAnchor(hasSelection: boolean): void {
+    const anchor = this.computeViewportAnchor(hasSelection);
+    if (anchor) this.host.showActionPill(anchor, hasSelection);
+  }
+
+  private isNearCurrentCaret(clientX: number, clientY: number): boolean {
+    if (!this.lastCaretRect || !this.root.isConnected) return false;
+    const rootRect = this.root.getBoundingClientRect();
+    const cx = rootRect.left + this.lastCaretRect.left;
+    const top = rootRect.top + this.lastCaretRect.top;
+    const bottom = top + this.lastCaretRect.height;
+    const dx = Math.abs(clientX - cx);
+    const dy = clientY < top ? top - clientY : clientY > bottom ? clientY - bottom : 0;
+    return Math.hypot(dx, dy) <= CARET_LONG_PRESS_RADIUS_PX;
+  }
+
+  private isInsideCurrentSelection(clientX: number, clientY: number): boolean {
+    if (!this.lastOverlay || !this.root.isConnected) return false;
+    const rootRect = this.root.getBoundingClientRect();
+    const b = this.lastOverlay.bounds;
+    const pad = 6;
+    return (
+      clientX >= rootRect.left + b.left - pad &&
+      clientX <= rootRect.left + b.left + b.width + pad &&
+      clientY >= rootRect.top + b.top - pad &&
+      clientY <= rootRect.top + b.top + b.height + pad
+    );
   }
 
   private dispatchCursorOffset(relOffset: number): void {
@@ -389,58 +393,48 @@ export class VisualSelectionOverlay {
     if (hitOffset === null) return false;
     const view = this.host.getView();
     const region = this.host.getRegion();
+    if (region.contentFrom === region.contentTo) return false;
     const tree = analyzeMathRegion(view.state, region, {
       parseAmbiguousBars: this.host.getParseAmbiguousBars(),
     }).tree;
     const objSel = resolveObjectSelectionAtOffset(tree, hitOffset);
     if (!objSel) return false;
+    this.showCaretHandle = false;
     this.showTouchHandles = fromTouch || this.host.isMobile();
+    this.pendingPillOnSync = fromTouch;
     this.dispatchRange(objSel.anchor, objSel.head);
     return true;
   }
 
-  private checkSystemSelectAll(): void {
-    if (this.syncingProxy || this.proxyTouchActive || this.host.isComposing()) return;
-    const start = this.proxyEl.selectionStart ?? 0;
-    const end = this.proxyEl.selectionEnd ?? 0;
-    if (isProxySystemSelectAll(this.mirrorPlan, start, end, this.proxyEl.value.length)) {
-      this.showTouchHandles = this.host.isMobile() || Date.now() - this.lastTouchAt < 3000;
-      this.host.onSelectAll();
+  private vibrateSubtle(): void {
+    const win = this.root.ownerDocument.defaultView ?? window;
+    try {
+      win.navigator?.vibrate?.(10);
+    } catch {
+      // Ignore unsupported vibration (e.g. iOS WKWebView)
     }
   }
 
-  private bindPointerAndMenuEvents(): void {
+  private bindPointerEvents(): void {
     this.bindDesktopMouseEvents();
-    this.bindTouchAndLongPressEvents();
-    this.bindHandleDragEvents(this.startHandleEl, "start");
-    this.bindHandleDragEvents(this.endHandleEl, "end");
-    this.proxyEl.addEventListener("select", () => this.checkSystemSelectAll());
-    this.root.ownerDocument.addEventListener("selectionchange", this.onDocSelectionChange);
+    this.bindTouchEvents();
+    this.bindCaretHandleEvents();
+    this.bindSelectionHandleEvents(this.startHandleEl, "start");
+    this.bindSelectionHandleEvents(this.endHandleEl, "end");
   }
 
   private bindDesktopMouseEvents(): void {
     this.root.addEventListener("mousedown", (event) => {
       if (Date.now() - this.lastTouchAt < SYNTHETIC_MOUSE_GUARD_MS) return;
-      const target = event.target as Node | null;
-      if (target && (this.startHandleEl.contains(target) || this.endHandleEl.contains(target))) {
-        return;
-      }
-
-      if (event.button === 2) {
-        if (!this.host.getSelectionRange()) {
-          const hit = this.hitStopOffset(event.clientX, event.clientY);
-          if (hit !== null) this.dispatchCursorOffset(hit);
-        }
-        this.host.markWantsFocus();
-        this.host.focusProxy();
-        return;
-      }
-
+      if (this.isHandleNode(event.target as Node | null)) return;
       if (event.button !== 0) return;
+
       event.preventDefault();
       event.stopPropagation();
 
+      this.showCaretHandle = false;
       this.showTouchHandles = false;
+      this.host.hideActionPill();
       this.host.markWantsFocus();
       this.host.focusProxy();
 
@@ -457,6 +451,7 @@ export class VisualSelectionOverlay {
       }
 
       if (event.detail >= 3) {
+        if (region.contentFrom === region.contentTo) return;
         const tree = analyzeMathRegion(view.state, region, {
           parseAmbiguousBars: this.host.getParseAmbiguousBars(),
         }).tree;
@@ -479,14 +474,29 @@ export class VisualSelectionOverlay {
         this.startMouseDrag(hit, event.clientX, event.clientY);
       }
     });
+
+    this.root.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (Date.now() - this.lastTouchAt < TOUCH_CONTEXTMENU_GUARD_MS) return;
+
+      const curSel = this.host.getSelectionRange();
+      const hasSel = curSel !== null && curSel.to > curSel.from;
+      if (!hasSel) {
+        const hit = this.hitStopOffset(event.clientX, event.clientY);
+        if (hit !== null) this.dispatchCursorOffset(hit);
+      }
+      this.host.markWantsFocus();
+      this.host.focusProxy();
+      this.host.openContextMenu(event, hasSel);
+    });
   }
 
-  private bindTouchAndLongPressEvents(): void {
+  private bindTouchEvents(): void {
     let startX = 0;
     let startY = 0;
     let startAt = 0;
     let moved = false;
-    let onProxy = false;
     let longPressed = false;
 
     this.root.addEventListener(
@@ -497,10 +507,7 @@ export class VisualSelectionOverlay {
           this.cancelLongPress();
           return;
         }
-        const target = event.target as Node | null;
-        if (target && (this.startHandleEl.contains(target) || this.endHandleEl.contains(target))) {
-          return;
-        }
+        if (this.isHandleNode(event.target as Node | null)) return;
 
         const touch = event.touches[0];
         startX = touch.clientX;
@@ -508,11 +515,6 @@ export class VisualSelectionOverlay {
         startAt = Date.now();
         moved = false;
         longPressed = false;
-        onProxy = target === this.proxyEl;
-        this.proxyTouchActive = onProxy;
-
-        // Touch on proxyEl: never preventDefault so Android/iOS native menu fires cleanly
-        if (onProxy) return;
 
         this.cancelLongPress();
         const win = this.root.ownerDocument.defaultView ?? window;
@@ -520,15 +522,30 @@ export class VisualSelectionOverlay {
           this.longPressTimer = null;
           if (moved) return;
           longPressed = true;
-          this.suppressNextContextMenu = true;
-          if (this.selectObjectAtPoint(startX, startY, true)) {
-            this.host.markWantsFocus();
-            this.host.focusProxy();
-            try {
-              win.navigator?.vibrate?.(10);
-            } catch {
-              // Ignore unsupported vibration (e.g. iOS WKWebView)
-            }
+          this.host.markWantsFocus();
+          this.host.focusProxy();
+          this.vibrateSubtle();
+
+          const curSel = this.host.getSelectionRange();
+          const hasSel = curSel !== null && curSel.to > curSel.from;
+          if (hasSel && this.isInsideCurrentSelection(startX, startY)) {
+            this.openPillAtCurrentAnchor(true);
+            return;
+          }
+
+          const isEmptyFormula =
+            this.host.getRegion().contentFrom === this.host.getRegion().contentTo;
+          if ((!hasSel && this.isNearCurrentCaret(startX, startY)) || isEmptyFormula) {
+            this.showCaretHandle = true;
+            this.root.classList.add("is-caret-handle");
+            this.openPillAtCurrentAnchor(false);
+            return;
+          }
+
+          if (!this.selectObjectAtPoint(startX, startY, true)) {
+            this.showCaretHandle = true;
+            this.root.classList.add("is-caret-handle");
+            this.openPillAtCurrentAnchor(false);
           }
         }, LONG_PRESS_MS);
       },
@@ -554,20 +571,16 @@ export class VisualSelectionOverlay {
 
     const onTouchEndOrCancel = (isCancel: boolean): void => {
       this.lastTouchAt = Date.now();
-      this.proxyTouchActive = false;
       this.cancelLongPress();
-      if (isCancel || moved || longPressed) return;
+      if (isCancel || moved || longPressed || Date.now() - startAt > 350) return;
 
-      if (Date.now() - startAt > 350) return;
-
-      if (onProxy) {
-        if (!this.host.getSelectionRange()) {
-          const hit = this.hitStopOffset(startX, startY);
-          const curRel =
-            this.host.getView().state.selection.main.head - this.host.getRegion().contentFrom;
-          if (hit !== null && hit !== curRel) {
-            this.dispatchCursorOffset(hit);
-          }
+      const curSel = this.host.getSelectionRange();
+      const hasSel = curSel !== null && curSel.to > curSel.from;
+      if (hasSel && this.isInsideCurrentSelection(startX, startY)) {
+        if (this.host.isActionPillVisible()) {
+          this.host.hideActionPill();
+        } else {
+          this.openPillAtCurrentAnchor(true);
         }
         return;
       }
@@ -586,6 +599,9 @@ export class VisualSelectionOverlay {
         return;
       }
 
+      this.host.hideActionPill();
+      this.showCaretHandle = true;
+      this.root.classList.add("is-caret-handle");
       const hit = this.hitStopOffset(startX, startY);
       if (hit !== null) {
         this.dispatchCursorOffset(hit);
@@ -595,17 +611,81 @@ export class VisualSelectionOverlay {
 
     this.root.addEventListener("touchend", () => onTouchEndOrCancel(false), { passive: true });
     this.root.addEventListener("touchcancel", () => onTouchEndOrCancel(true), { passive: true });
+  }
 
-    this.root.addEventListener("contextmenu", (event) => {
-      if (event.target === this.proxyEl) return;
-      if (this.suppressNextContextMenu) {
-        event.preventDefault();
-        this.suppressNextContextMenu = false;
+  private bindCaretHandleEvents(): void {
+    const startCaretDrag = (event: Event, startX: number, startY: number, isTouch: boolean): void => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.stopActiveWindowDrag();
+      this.draggingHandle = true;
+      this.showCaretHandle = true;
+
+      const win = this.root.ownerDocument.defaultView ?? window;
+      const yLift = isTouch ? HANDLE_TOUCH_Y_OFFSET_PX : 0;
+      let dragged = false;
+
+      const move = (clientX: number, clientY: number): void => {
+        if (!dragged) {
+          if (Math.hypot(clientX - startX, clientY - startY) < CARET_HANDLE_DRAG_PX) return;
+          dragged = true;
+          this.host.hideActionPill();
+        }
+        const hit = this.hitStopOffset(clientX, clientY - yLift);
+        if (hit !== null) this.dispatchCursorOffset(hit);
+      };
+
+      const finish = (): void => {
+        this.draggingHandle = false;
+        this.stopActiveWindowDrag();
+        if (!dragged) {
+          if (this.host.isActionPillVisible()) {
+            this.host.hideActionPill();
+          } else {
+            this.openPillAtCurrentAnchor(false);
+          }
+        }
+        this.host.focusProxy();
+      };
+
+      if (isTouch) {
+        const onMove = (ev: TouchEvent): void => {
+          if (ev.touches.length === 0) return;
+          ev.preventDefault();
+          move(ev.touches[0].clientX, ev.touches[0].clientY);
+        };
+        win.addEventListener("touchmove", onMove, { capture: true, passive: false });
+        win.addEventListener("touchend", finish, true);
+        win.addEventListener("touchcancel", finish, true);
+        this.activeWindowCleanup = () => {
+          win.removeEventListener("touchmove", onMove, true);
+          win.removeEventListener("touchend", finish, true);
+          win.removeEventListener("touchcancel", finish, true);
+        };
+      } else {
+        const onMove = (ev: MouseEvent): void => move(ev.clientX, ev.clientY);
+        win.addEventListener("mousemove", onMove, true);
+        win.addEventListener("mouseup", finish, true);
+        this.activeWindowCleanup = () => {
+          win.removeEventListener("mousemove", onMove, true);
+          win.removeEventListener("mouseup", finish, true);
+        };
       }
+    };
+
+    this.caretHandleEl.addEventListener("touchstart", (ev) => {
+      this.lastTouchAt = Date.now();
+      if (ev.touches.length > 0) {
+        startCaretDrag(ev, ev.touches[0].clientX, ev.touches[0].clientY, true);
+      }
+    });
+    this.caretHandleEl.addEventListener("mousedown", (ev) => {
+      if (Date.now() - this.lastTouchAt < SYNTHETIC_MOUSE_GUARD_MS || ev.button !== 0) return;
+      startCaretDrag(ev, ev.clientX, ev.clientY, false);
     });
   }
 
-  private bindHandleDragEvents(handleEl: HTMLElement, side: "start" | "end"): void {
+  private bindSelectionHandleEvents(handleEl: HTMLElement, side: "start" | "end"): void {
     const beginHandleDrag = (event: Event, isTouch: boolean): void => {
       event.preventDefault();
       event.stopPropagation();
@@ -613,10 +693,9 @@ export class VisualSelectionOverlay {
       if (!curSel) return;
 
       this.stopActiveWindowDrag();
-      this.draggingHandle = side;
+      this.draggingHandle = true;
       this.showTouchHandles = true;
-      this.root.classList.add("is-dragging-handle");
-      this.applyProxyMirror(buildProxyMirrorPlan(null, false));
+      this.host.hideActionPill();
 
       const fixedAnchor = side === "start" ? curSel.to : curSel.from;
       const win = this.root.ownerDocument.defaultView ?? window;
@@ -627,10 +706,12 @@ export class VisualSelectionOverlay {
       };
 
       const finish = (): void => {
-        this.draggingHandle = null;
-        this.root.classList.remove("is-dragging-handle");
+        this.draggingHandle = false;
         this.stopActiveWindowDrag();
-        this.syncProxyMirrorOnly();
+        const sel = this.host.getSelectionRange();
+        if (sel && sel.to > sel.from) {
+          this.openPillAtCurrentAnchor(true);
+        }
         this.host.focusProxy();
       };
 

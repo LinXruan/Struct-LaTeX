@@ -292,4 +292,8 @@ Return value:
   "trigger.preview.matched": "Example \"{sample}\" matched: deletes {count} char(s) and triggers",
   "trigger.preview.noMatch": "Example \"{sample}\" did not match",
   "trigger.row.editGuardsTitle": "Context Guards & Advanced Options",
+  "visual.action.cut": "Cut",
+  "visual.action.copy": "Copy",
+  "visual.action.paste": "Paste",
+  "visual.action.selectAll": "Select all",
 };

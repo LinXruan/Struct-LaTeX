@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeCaretRect, MeasuredGeometry, RelativeRect } from "../../src/editor/visual/geometryMap";
-import { computeSelectionOverlay } from "../../src/editor/visual/selectionGeometry";
+import {
+  computeActionPillPosition,
+  computeSelectionOverlay,
+  resolveNonOverlappingRowRects,
+} from "../../src/editor/visual/selectionGeometry";
 import { CaretStop } from "../../src/visual/caretModel";
 
 function mkRect(
@@ -173,4 +177,50 @@ test("computeSelectionOverlay builds per-row highlight rects, handle anchors, an
   assert.ok(fallback);
   assert.equal(fallback.rects.length, 1);
   assert.ok(fallback.rects[0].width >= 6);
+});
+
+test("resolveNonOverlappingRowRects eliminates vertical double-alpha overlap seams", () => {
+  const clamped = resolveNonOverlappingRowRects([
+    { left: 0, top: 0, width: 100, height: 22 },
+    { left: 0, top: 18, width: 100, height: 22 },
+    { left: 0, top: 38, width: 100, height: 20 },
+  ]);
+  assert.equal(clamped.length, 3);
+  assert.equal(clamped[0].top + clamped[0].height, clamped[1].top);
+  assert.equal(clamped[1].top + clamped[1].height, clamped[2].top);
+});
+
+test("computeActionPillPosition prefers above, flips below near top edge, and clamps horizontally", () => {
+  const above = computeActionPillPosition(
+    { left: 100, right: 200, top: 120, bottom: 150 },
+    160,
+    38,
+    390,
+    844
+  );
+  assert.equal(above.placement, "above");
+  assert.equal(above.left, 70);
+  assert.equal(above.top, 72);
+
+  // Near top edge -> flips below anchor clearing handles
+  const below = computeActionPillPosition(
+    { left: 5, right: 30, top: 10, bottom: 32 },
+    180,
+    38,
+    390,
+    844
+  );
+  assert.equal(below.placement, "below");
+  assert.equal(below.left, 8);
+  assert.equal(below.top, 56);
+
+  // Near right edge -> clamps within viewport
+  const rightClamped = computeActionPillPosition(
+    { left: 360, right: 385, top: 200, bottom: 224 },
+    180,
+    38,
+    390,
+    844
+  );
+  assert.equal(rightClamped.left, 202);
 });

@@ -1443,13 +1443,15 @@ body.struct-latex-is-dragging * {
   opacity: 1;
 }
 
-.sl-visual-math.has-selection .sl-visual-caret {
-  opacity: 0;
-  animation: none;
-}
-
 .sl-visual-math.is-focused .sl-visual-caret.sl-caret-blink {
   animation: sl-visual-caret-blink 1.05s steps(1, end) infinite;
+}
+
+.sl-visual-math.has-selection .sl-visual-caret,
+.sl-visual-math.is-focused.has-selection .sl-visual-caret,
+.sl-visual-math.is-focused.has-selection .sl-visual-caret.sl-caret-blink {
+  opacity: 0;
+  animation: none;
 }
 
 @keyframes sl-visual-caret-blink {
@@ -1461,62 +1463,39 @@ body.struct-latex-is-dragging * {
   }
 }
 
-textarea.sl-visual-proxy,
-textarea.sl-visual-proxy:hover,
-textarea.sl-visual-proxy:focus,
-textarea.sl-visual-proxy:active {
+.sl-visual-proxy {
   position: absolute;
   left: 0;
   top: 0;
-  width: var(--sl-proxy-w, 28px);
-  height: var(--sl-proxy-h, 30px);
-  min-width: 0;
-  min-height: 0;
-  transform: translate3d(var(--sl-proxy-x, 0px), var(--sl-proxy-y, 0px), 0);
+  width: 1px;
+  height: var(--sl-caret-h, 16px);
+  transform: translate3d(var(--sl-caret-x, 0px), var(--sl-caret-y, 0px), 0);
   padding: 0;
   margin: 0;
   border: 0;
-  border-radius: 0;
   outline: none;
   box-shadow: none;
   resize: none;
   overflow: hidden;
-  white-space: nowrap;
-  opacity: 1;
+  opacity: 0;
   color: transparent;
   background: transparent;
   caret-color: transparent;
-  text-shadow: none;
-  font-size: 16px;
-  line-height: 1;
-  cursor: text;
-  pointer-events: auto;
-  appearance: none;
-  -webkit-appearance: none;
-  user-select: text;
-  -webkit-user-select: text;
-  -webkit-touch-callout: default;
-  -webkit-tap-highlight-color: transparent;
-  z-index: 3;
-}
-
-textarea.sl-visual-proxy::selection {
-  background: transparent;
-  color: transparent;
-}
-
-.sl-visual-math.is-dragging-handle textarea.sl-visual-proxy {
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  z-index: 1;
 }
 
 .sl-visual-handle {
   position: absolute;
   left: 0;
   top: 0;
-  width: 34px;
-  height: 34px;
-  margin-left: -17px;
-  margin-top: -4px;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  margin-top: -2px;
   display: none;
   align-items: flex-start;
   justify-content: center;
@@ -1530,7 +1509,13 @@ textarea.sl-visual-proxy::selection {
   z-index: 4;
 }
 
-.sl-visual-math.has-selection.is-touch-handles .sl-visual-handle {
+.sl-visual-math.is-focused.is-caret-handle:not(.has-selection) .sl-visual-caret-handle {
+  display: flex;
+  cursor: grab;
+}
+
+.sl-visual-math.has-selection.is-touch-handles .sl-visual-handle-start,
+.sl-visual-math.has-selection.is-touch-handles .sl-visual-handle-end {
   display: flex;
 }
 
@@ -1538,8 +1523,13 @@ textarea.sl-visual-proxy::selection {
   width: 14px;
   height: 14px;
   background: var(--interactive-accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
   pointer-events: none;
+}
+
+.sl-visual-caret-handle .sl-visual-handle-pin {
+  border-radius: 0 50% 50% 50%;
+  transform: translateY(2px) rotate(45deg);
 }
 
 .sl-visual-handle-start .sl-visual-handle-pin {
@@ -1550,4 +1540,57 @@ textarea.sl-visual-proxy::selection {
 .sl-visual-handle-end .sl-visual-handle-pin {
   border-radius: 0 50% 50% 50%;
   transform: translateX(7px);
+}
+
+.sl-visual-action-pill {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: var(--radius-m, 8px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s, 0 4px 16px rgba(0, 0, 0, 0.22));
+  z-index: var(--layer-popover, 60);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: opacity 0.12s ease;
+}
+
+.sl-visual-action-pill.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sl-visual-action-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 8px 11px;
+  min-height: 32px;
+  border-radius: var(--radius-s, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sl-visual-action-btn:hover,
+.sl-visual-action-btn:active {
+  background: var(--background-modifier-hover);
+}
+
+.sl-visual-action-btn.is-hidden {
+  display: none;
 }

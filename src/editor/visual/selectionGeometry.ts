@@ -112,9 +112,75 @@ function computeRunRect(
   };
 }
 
+export interface ActionPillAnchor {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface ActionPillPosition {
+  left: number;
+  top: number;
+  placement: "above" | "below";
+}
+
 /**
- * Computes per-row visual highlight rectangles, start/end handle anchors, and overall
- * bounding box for a non-empty normalized visual selection.
+ * Prevents translucent multi-row selection rectangles from overlapping vertically
+ * (which would create darker double-alpha seams between adjacent equation rows).
+ */
+export function resolveNonOverlappingRowRects(
+  rects: readonly SelectionVisualRect[]
+): SelectionVisualRect[] {
+  if (rects.length <= 1) return rects.map((r) => ({ ...r }));
+  const sorted = rects.map((r) => ({ ...r })).sort((a, b) => a.top - b.top);
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const cur = sorted[i];
+    const next = sorted[i + 1];
+    const curBottom = cur.top + cur.height;
+    if (curBottom > next.top) {
+      const mid = (curBottom + next.top) / 2;
+      cur.height = Math.max(2, mid - cur.top);
+      const nextBottom = next.top + next.height;
+      next.top = mid;
+      next.height = Math.max(2, nextBottom - next.top);
+    }
+  }
+  return sorted;
+}
+
+/**
+ * Computes viewport-clamped `(left, top)` for the mobile floating action pill:
+ * prefers placing above the anchor rect, flips below (clearing handles) when near viewport top.
+ */
+export function computeActionPillPosition(
+  anchor: ActionPillAnchor,
+  pillWidth: number,
+  pillHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = 8,
+  aboveGap = 10,
+  belowGap = 24
+): ActionPillPosition {
+  const centerX = (anchor.left + anchor.right) / 2;
+  const maxLeft = Math.max(margin, viewportWidth - pillWidth - margin);
+  const left = Math.min(maxLeft, Math.max(margin, centerX - pillWidth / 2));
+
+  const aboveTop = anchor.top - pillHeight - aboveGap;
+  if (aboveTop >= margin) {
+    return { left, top: aboveTop, placement: "above" };
+  }
+
+  const belowTop = anchor.bottom + belowGap;
+  const clampedBelow = Math.min(Math.max(margin, viewportHeight - pillHeight - margin), belowTop);
+  return { left, top: clampedBelow, placement: "below" };
+}
+
+/**
+ * Computes per-row non-overlapping visual highlight rectangles, start/end handle anchors,
+ * and overall bounding box for a non-empty normalized visual selection.
  */
 export function computeSelectionOverlay(
   runs: readonly VisualSelectionRun[],
@@ -125,7 +191,7 @@ export function computeSelectionOverlay(
 ): SelectionOverlayGeometry | null {
   if (selTo <= selFrom || runs.length === 0) return null;
 
-  const rects = runs.map((run) => computeRunRect(run, stops, geom));
+  const rects = resolveNonOverlappingRowRects(runs.map((run) => computeRunRect(run, stops, geom)));
   const startCaret = caretAtOffset(stops, selFrom, geom);
   const endCaret = caretAtOffset(stops, selTo, geom);
   const bounds = unionSelectionRects(rects);

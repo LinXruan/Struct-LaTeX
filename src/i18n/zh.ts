@@ -292,4 +292,8 @@ export const ZH_MESSAGES: I18nMessages = {
   "trigger.preview.matched": "示例 \"{sample}\" 命中：删除末尾 {count} 个字符并触发",
   "trigger.preview.noMatch": "示例 \"{sample}\" 未命中",
   "trigger.row.editGuardsTitle": "上下文守卫与高级选项",
+  "visual.action.cut": "剪切",
+  "visual.action.copy": "复制",
+  "visual.action.paste": "粘贴",
+  "visual.action.selectAll": "全选",
 };

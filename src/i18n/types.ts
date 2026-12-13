@@ -263,6 +263,10 @@ export interface I18nMessages {
   "trigger.preview.matched": string;
   "trigger.preview.noMatch": string;
   "trigger.row.editGuardsTitle": string;
+  "visual.action.cut": string;
+  "visual.action.copy": string;
+  "visual.action.paste": string;
+  "visual.action.selectAll": string;
 }
 
 export type I18nKey = keyof I18nMessages;

@@ -66,63 +66,32 @@ export type ProxyInputDecision =
   | { kind: "enter" }
   | { kind: "text"; text: string };
 
-export interface ProxyMirrorPlan {
-  value: string;
-  selectionStart: number;
-  selectionEnd: number;
-  hasSelection: boolean;
-  canDetectSelectAll: boolean;
+/**
+ * Copies `text` to the system clipboard via the standard Clipboard API.
+ */
+export async function writeClipboardText(text: string): Promise<boolean> {
+  if (!text || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Computes the `<textarea>` mirror value and selection range so the OS native menu
- * displays the exact right items:
- * - Caret mode: `\u200B` with caret at `1` -> shows Paste / Clipboard / Select All, preserves Android Backspace.
- * - Partial selection: `\u200B<latex>\u200B` with `[1, 1+len]` selected -> shows Cut / Copy / Paste / Select All.
- * - Full formula selection: `<latex>` with `[0, len]` selected -> shows Cut / Copy / Paste.
+ * Reads plain text from the system clipboard (used by the mobile action pill and desktop
+ * right-click Paste action; `Ctrl/Cmd+V` uses the native DOM `paste` event directly).
  */
-export function buildProxyMirrorPlan(
-  selectedLatex: string | null,
-  isFullFormula: boolean
-): ProxyMirrorPlan {
-  if (!selectedLatex || selectedLatex.length === 0) {
-    return {
-      value: PROXY_SENTINEL,
-      selectionStart: 1,
-      selectionEnd: 1,
-      hasSelection: false,
-      canDetectSelectAll: true,
-    };
+export async function readClipboardText(): Promise<string> {
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) return "";
+  try {
+    return (await navigator.clipboard.readText()) ?? "";
+  } catch {
+    return "";
   }
-  if (isFullFormula) {
-    return {
-      value: selectedLatex,
-      selectionStart: 0,
-      selectionEnd: selectedLatex.length,
-      hasSelection: true,
-      canDetectSelectAll: false,
-    };
-  }
-  return {
-    value: `${PROXY_SENTINEL}${selectedLatex}${PROXY_SENTINEL}`,
-    selectionStart: 1,
-    selectionEnd: 1 + selectedLatex.length,
-    hasSelection: true,
-    canDetectSelectAll: true,
-  };
-}
-
-/**
- * Detects whether an OS/browser "Select All" action expanded the proxy textarea selection
- * across its entire sentinel-bounded value.
- */
-export function isProxySystemSelectAll(
-  plan: ProxyMirrorPlan,
-  curStart: number,
-  curEnd: number,
-  curValueLen: number
-): boolean {
-  return plan.canDetectSelectAll && curValueLen > 0 && curStart === 0 && curEnd === curValueLen;
 }
 
 export function resetProxyTextarea(textarea: HTMLTextAreaElement): void {
@@ -166,8 +135,7 @@ export function classifyProxyInput(
   rawValue: string,
   inputType: string,
   composing: boolean,
-  suppressedKind: ProxyActionKind | null,
-  hadSelectionMirror = false
+  suppressedKind: ProxyActionKind | null
 ): ProxyInputDecision {
   if (composing) return { kind: "ignore" };
 
@@ -176,10 +144,6 @@ export function classifyProxyInput(
   }
 
   const text = stripProxySentinel(rawValue);
-  if (hadSelectionMirror && text.length === 0) {
-    return suppressedKind === "backspace" ? { kind: "ignore" } : { kind: "backspace" };
-  }
-
   if (
     inputType === "insertLineBreak" ||
     inputType === "insertParagraph" ||
@@ -679,14 +643,28 @@ export function handleVisualKeydown(
     return;
   }
 
+  const sel = state.selection.main;
+
+  // Direct Copy / Cut (`Ctrl/Cmd+C`, `Ctrl/Cmd+X`) since proxyEl stays an invisible 1px sentinel
+  if (mod && !event.altKey && !event.shiftKey && !sel.empty && (keyLower === "c" || keyLower === "x")) {
+    event.preventDefault();
+    event.stopPropagation();
+    const copied =
+      keyLower === "x"
+        ? executeVisualCut(view, active, config)
+        : getVisualSelectionCopyText(view, active, config);
+    if (copied !== null) {
+      void writeClipboardText(copied);
+    }
+    return;
+  }
+
   const parseBars = config.getParseAmbiguousBars();
 
   // Shift + navigation keys (structural selection)
   if (handleShiftNavigationKey(event, view, active, geom, parseBars)) {
     return;
   }
-
-  const sel = state.selection.main;
 
   // Non-empty visual selection keyboard handling
   if (!sel.empty) {
