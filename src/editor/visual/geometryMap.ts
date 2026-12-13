@@ -7,12 +7,14 @@ export interface RelativeRect {
   bottom: number;
   width: number;
   height: number;
+  fontPx: number;
 }
 
 export interface CaretRect {
   left: number;
   top: number;
   height: number;
+  width: number;
 }
 
 export interface MeasuredGeometry {
@@ -21,7 +23,7 @@ export interface MeasuredGeometry {
   baseFontPx: number;
 }
 
-function toRelativeRect(raw: DOMRect, origin: DOMRect): RelativeRect {
+function toRelativeRect(raw: DOMRect, origin: DOMRect, fontPx: number): RelativeRect {
   const left = raw.left - origin.left;
   const top = raw.top - origin.top;
   const right = raw.right - origin.left;
@@ -33,6 +35,7 @@ function toRelativeRect(raw: DOMRect, origin: DOMRect): RelativeRect {
     bottom,
     width: Math.max(0, right - left),
     height: Math.max(0, bottom - top),
+    fontPx,
   };
 }
 
@@ -48,6 +51,7 @@ function unionRects(a: RelativeRect, b: RelativeRect): RelativeRect {
     bottom,
     width: Math.max(0, right - left),
     height: Math.max(0, bottom - top),
+    fontPx: Math.max(a.fontPx, b.fontPx),
   };
 }
 
@@ -60,9 +64,19 @@ function isMarkerToken(cls: string): boolean {
   );
 }
 
+function readElementFontPx(
+  win: Window | null,
+  el: Element,
+  fallbackPx: number
+): number {
+  if (!win) return fallbackPx;
+  const parsed = Number.parseFloat(win.getComputedStyle(el).fontSize);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackPx;
+}
+
 /**
  * Measures all MathJax-annotated object, script, space, and placeholder bounding boxes
- * relative to `widgetRoot`.
+ * and their MathJax-computed local font sizes relative to `widgetRoot`.
  */
 export function measureVisualGeometry(
   widgetRoot: HTMLElement,
@@ -70,19 +84,19 @@ export function measureVisualGeometry(
 ): MeasuredGeometry {
   const origin = widgetRoot.getBoundingClientRect();
   const mjxEl = mathHost.querySelector("mjx-container") ?? mathHost;
-  const contentRect = toRelativeRect(mjxEl.getBoundingClientRect(), origin);
-  const rects = new Map<string, RelativeRect>();
-
   const win = widgetRoot.ownerDocument.defaultView;
-  const parsedFont = win ? Number.parseFloat(win.getComputedStyle(widgetRoot).fontSize) : 16;
-  const baseFontPx = Number.isFinite(parsedFont) && parsedFont > 0 ? parsedFont : 16;
+  const rootFontPx = readElementFontPx(win, widgetRoot, 16);
+  const baseFontPx = readElementFontPx(win, mjxEl, rootFontPx);
+  const contentRect = toRelativeRect(mjxEl.getBoundingClientRect(), origin, baseFontPx);
+  const rects = new Map<string, RelativeRect>();
 
   const nodes = mathHost.querySelectorAll(".mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph");
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
     const domRect = el.getBoundingClientRect();
     if (domRect.width === 0 && domRect.height === 0) continue;
-    const rel = toRelativeRect(domRect, origin);
+    const fontPx = readElementFontPx(win, el, baseFontPx);
+    const rel = toRelativeRect(domRect, origin, fontPx);
     for (let c = 0; c < el.classList.length; c++) {
       const cls = el.classList[c];
       if (!isMarkerToken(cls)) continue;
@@ -94,27 +108,40 @@ export function measureVisualGeometry(
   return { rects, contentRect, baseFontPx };
 }
 
+function resolveCaretWidth(localFontPx: number, baseFontPx: number): number {
+  return localFontPx < baseFontPx * 0.85 ? 1.2 : 1.5;
+}
+
 function ensureReadableHeight(
-  top: number,
-  height: number,
+  refRect: RelativeRect,
   fallbackRect: RelativeRect | undefined,
   geom: MeasuredGeometry
-): { top: number; height: number } {
-  const minHeight = Math.max(10, Math.min(geom.baseFontPx * 1.0, geom.contentRect.height || 14));
-  if (height >= minHeight) {
-    return { top, height };
+): { top: number; height: number; width: number } {
+  const localFontPx = refRect.fontPx > 0 ? refRect.fontPx : geom.baseFontPx;
+  const width = resolveCaretWidth(localFontPx, geom.baseFontPx);
+  const minHeight = Math.max(6, localFontPx);
+  if (refRect.height >= minHeight) {
+    return { top: refRect.top, height: refRect.height, width };
   }
-  const maxAdoptHeight = geom.baseFontPx * 1.6;
-  if (fallbackRect && fallbackRect.height >= minHeight && fallbackRect.height <= maxAdoptHeight) {
-    const midY = top + height / 2;
+
+  const maxAdoptHeight = localFontPx * 1.6;
+  if (
+    fallbackRect &&
+    fallbackRect.height >= minHeight &&
+    fallbackRect.height <= maxAdoptHeight &&
+    Math.abs(fallbackRect.fontPx - localFontPx) <= localFontPx * 0.25
+  ) {
+    const midY = refRect.top + refRect.height / 2;
     if (midY >= fallbackRect.top - 4 && midY <= fallbackRect.bottom + 4) {
-      return { top: fallbackRect.top, height: fallbackRect.height };
+      return { top: fallbackRect.top, height: fallbackRect.height, width };
     }
   }
-  const centerY = top + height / 2;
+
+  const centerY = refRect.top + refRect.height / 2;
   return {
     top: centerY - minHeight / 2,
     height: minHeight,
+    width,
   };
 }
 
@@ -123,17 +150,18 @@ function verticallyOverlap(a: RelativeRect, b: RelativeRect): boolean {
 }
 
 /**
- * Resolves the visual `(left, top, height)` caret rectangle for `stop` within `geom`.
+ * Resolves the visual `(left, top, height, width)` caret rectangle for `stop` within `geom`.
  */
 export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): CaretRect {
   if (stop.placeholderMarker) {
     const ph = geom.rects.get(stop.placeholderMarker);
     if (ph) {
-      const sized = ensureReadableHeight(ph.top, ph.height, undefined, geom);
+      const sized = ensureReadableHeight(ph, undefined, geom);
       return {
         left: (ph.left + ph.right) / 2,
         top: sized.top,
         height: sized.height,
+        width: sized.width,
       };
     }
   }
@@ -162,22 +190,23 @@ export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): Caret
     }
 
     const vRef = hostRect ?? leftRects[leftRects.length - 1];
-    const sized = ensureReadableHeight(vRef.top, vRef.height, rightRect, geom);
-    return { left, top: sized.top, height: sized.height };
+    const sized = ensureReadableHeight(vRef, rightRect, geom);
+    return { left, top: sized.top, height: sized.height, width: sized.width };
   }
 
   if (rightRect) {
-    const sized = ensureReadableHeight(rightRect.top, rightRect.height, undefined, geom);
-    return { left: rightRect.left, top: sized.top, height: sized.height };
+    const sized = ensureReadableHeight(rightRect, undefined, geom);
+    return { left: rightRect.left, top: sized.top, height: sized.height, width: sized.width };
   }
 
   const fallback = geom.contentRect;
-  const h = Math.max(12, Math.min(geom.baseFontPx * 1.25, fallback.height || geom.baseFontPx));
+  const h = Math.max(10, Math.min(geom.baseFontPx * 1.25, fallback.height || geom.baseFontPx));
   const midY = fallback.top + fallback.height / 2;
   return {
     left: fallback.left + fallback.width / 2,
     top: midY - h / 2,
     height: h,
+    width: 1.5,
   };
 }
 

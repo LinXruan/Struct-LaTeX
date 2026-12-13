@@ -115,3 +115,32 @@ test("triggers block fallback on unsafe infix commands or macro definitions", ()
   assert.equal(buildAnnotatedRenderTex(buildMathTree("{a \\over b}")).ok, false);
   assert.equal(buildAnnotatedRenderTex(buildMathTree("\\def\\foo{1}")).ok, false);
 });
+
+test("renders dashed placeholders for every empty cell in matrices, cases, and trailing Enter lines", () => {
+  const mat22 = buildAnnotatedRenderTex(
+    buildMathTree("\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}")
+  );
+  assert.equal(mat22.ok, true);
+  assert.equal((mat22.tex.match(/mjx-sl-ph-1-0-c\d+/g) ?? []).length, 4);
+
+  const partialCases = buildAnnotatedRenderTex(
+    buildMathTree("\\begin{cases}\n  x & x > 0 \\\\\n   & \n\\end{cases}")
+  );
+  assert.equal(partialCases.ok, true);
+  assert.deepEqual(partialCases.tex.match(/mjx-sl-ph-1-0-c\d+/g), [
+    "mjx-sl-ph-1-0-c2",
+    "mjx-sl-ph-1-0-c3",
+  ]);
+
+  const enterEmptyLine = buildAnnotatedRenderTex(buildMathTree("a \\\\\n"));
+  assert.equal(enterEmptyLine.ok, true);
+  assert.ok(enterEmptyLine.tex.includes("mjx-sl-ph-root-c1"));
+});
+
+test("does not inject a ghost placeholder row after trailing \\hline or \\hdashline in arrays", () => {
+  const arr = buildAnnotatedRenderTex(
+    buildMathTree("\\begin{array}{cc}\n\\hline\na & b \\\\\n\\hline\n\\end{array}")
+  );
+  assert.equal(arr.ok, true);
+  assert.equal(arr.tex.includes("mjx-sl-ph"), false);
+});

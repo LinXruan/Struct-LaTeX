@@ -13,6 +13,7 @@ import {
   objectMarker,
   placeholderMarker,
   scriptMarker,
+  splitSeparatedCells,
   textSpaceMarker,
 } from "./caretModel";
 
@@ -263,25 +264,50 @@ function renderObject(obj: LatexObject, inEnv: boolean, source: string): string 
   return wrapClass(`mjx-sl-o ${idCls}`, converted);
 }
 
+function renderObjectList(
+  objects: readonly LatexObject[],
+  slotKey: string,
+  emptyOffset: number,
+  inEnv: boolean,
+  source: string
+): string {
+  if (objects.length === 0) {
+    return renderPlaceholder(slotKey);
+  }
+  if (objects.some((o) => isEnvSeparator(o, inEnv))) {
+    let out = "";
+    for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
+      for (const child of cell.objects) {
+        out += renderObject(child, inEnv, source);
+      }
+      if (cell.isVisuallyEmpty) {
+        out += renderPlaceholder(`${slotKey}-c${cell.index}`);
+      }
+      if (cell.separatorAfter) {
+        out += renderObject(cell.separatorAfter, inEnv, source);
+      }
+    }
+    return out;
+  }
+  let out = "";
+  for (const child of objects) {
+    out += renderObject(child, inEnv, source);
+  }
+  return out;
+}
+
 function renderSlotBody(
   slot: Slot,
   slotKey: string,
   inEnv: boolean,
   source: string
 ): string {
-  if (slot.children.length === 0) {
-    return renderPlaceholder(slotKey);
-  }
-  let out = "";
-  for (const child of slot.children) {
-    out += renderObject(child, inEnv, source);
-  }
-  return out;
+  return renderObjectList(slot.children, slotKey, slot.bodyFrom, inEnv, source);
 }
 
 /**
  * Transforms a parsed `MathTree` into MathJax 4 CHTML-annotated TeX with object markers,
- * empty-slot placeholders, and safe raw-text exposure for incomplete/degraded syntax.
+ * empty-slot/empty-cell placeholders, and safe raw-text exposure for incomplete/degraded syntax.
  */
 export function buildAnnotatedRenderTex(tree: MathTree): AnnotatedRenderTexResult {
   for (const obj of tree.allObjects) {
@@ -290,13 +316,8 @@ export function buildAnnotatedRenderTex(tree: MathTree): AnnotatedRenderTexResul
     }
   }
 
-  if (tree.roots.length === 0) {
-    return { ok: true, tex: renderPlaceholder("root") };
-  }
-
-  let out = "";
-  for (const root of tree.roots) {
-    out += renderObject(root, false, tree.source);
-  }
-  return { ok: true, tex: out };
+  return {
+    ok: true,
+    tex: renderObjectList(tree.roots, "root", 0, false, tree.source),
+  };
 }

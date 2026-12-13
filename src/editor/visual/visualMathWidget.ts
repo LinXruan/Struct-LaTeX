@@ -92,6 +92,7 @@ function positionCaretAndProxy(state: WidgetDomState): void {
   caretEl.style.setProperty("--sl-caret-x", `${rect.left}px`);
   caretEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
   caretEl.style.setProperty("--sl-caret-h", `${rect.height}px`);
+  caretEl.style.setProperty("--sl-caret-w", `${rect.width}px`);
   proxyEl.style.setProperty("--sl-caret-x", `${rect.left}px`);
   proxyEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
   proxyEl.style.setProperty("--sl-caret-h", `${rect.height}px`);

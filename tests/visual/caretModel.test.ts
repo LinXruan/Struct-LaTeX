@@ -192,3 +192,60 @@ test("\\textcolor skips raw color name slot 0 and enters visible body slot 1", (
     [0, 16, 17, 18]
   );
 });
+
+test("empty matrix and cases cells emit placeholder stops aligned with structural jumps", () => {
+  const src = "\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}";
+  const tree = buildMathTree(src);
+  const segs = collectJumpSegments(tree);
+  const stops = collectCaretStops(tree);
+
+  const placeholderStops = stops.filter((s) => s.placeholderMarker !== undefined);
+  assert.equal(placeholderStops.length, 4);
+  assert.deepEqual(
+    placeholderStops.map((s) => s.placeholderMarker),
+    ["mjx-sl-ph-1-0-c0", "mjx-sl-ph-1-0-c1", "mjx-sl-ph-1-0-c2", "mjx-sl-ph-1-0-c3"]
+  );
+
+  // Structural rightSingle & leftSingle traverse every empty cell stop symmetrically
+  const rightOffsets: number[] = [0];
+  let cur = 0;
+  while (true) {
+    const next = resolveStructuralJump(tree, cur, segs, "rightSingle");
+    if (next === null) break;
+    rightOffsets.push(next);
+    cur = next;
+  }
+  const leftOffsets: number[] = [src.length];
+  cur = src.length;
+  while (true) {
+    const prev = resolveStructuralJump(tree, cur, segs, "leftSingle");
+    if (prev === null) break;
+    leftOffsets.push(prev);
+    cur = prev;
+  }
+  leftOffsets.reverse();
+
+  assert.deepEqual(rightOffsets, leftOffsets);
+  assert.deepEqual(
+    stops.map((s) => s.offset),
+    rightOffsets
+  );
+});
+
+test("partially filled cases and trailing \\hline arrays emit placeholders only for true empty cells", () => {
+  const casesStops = collectCaretStops(
+    buildMathTree("\\begin{cases}\n  x & x > 0 \\\\\n   & \n\\end{cases}")
+  );
+  assert.deepEqual(
+    casesStops.filter((s) => s.placeholderMarker).map((s) => s.placeholderMarker),
+    ["mjx-sl-ph-1-0-c2", "mjx-sl-ph-1-0-c3"]
+  );
+
+  const arrayStops = collectCaretStops(
+    buildMathTree("\\begin{array}{cc}\n\\hline\na & b \\\\\n\\hline\n\\end{array}")
+  );
+  assert.equal(
+    arrayStops.some((s) => s.placeholderMarker !== undefined),
+    false
+  );
+});

@@ -1408,7 +1408,7 @@ body.struct-latex-is-dragging * {
   position: absolute;
   left: 0;
   top: 0;
-  width: 1.5px;
+  width: var(--sl-caret-w, 1.5px);
   height: var(--sl-caret-h, 16px);
   transform: translate3d(var(--sl-caret-x, 0px), var(--sl-caret-y, 0px), 0);
   background-color: var(--caret-color, var(--interactive-accent));

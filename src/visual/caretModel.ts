@@ -52,6 +52,15 @@ export function textSpaceMarker(slotKey: string, offset: number): string {
   return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
 }
 
+export interface EnvCell {
+  index: number;
+  objects: LatexObject[];
+  startOffset: number;
+  separatorAfter?: LatexObject;
+  isTrailingTableRule: boolean;
+  isVisuallyEmpty: boolean;
+}
+
 export function isAlignBreakWord(obj: LatexObject): obj is WordObject {
   return obj.kind === "word" && obj.text.startsWith("\\\\");
 }
@@ -63,6 +72,54 @@ export function isEnvSeparator(obj: LatexObject, inEnv: boolean): boolean {
 
 export function isInvisibleModifier(obj: LatexObject): boolean {
   return obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text);
+}
+
+function isTableRuleModifier(obj: LatexObject): boolean {
+  return obj.kind === "word" && (obj.text === "\\hline" || obj.text === "\\hdashline");
+}
+
+/**
+ * Splits a list containing `&` / `\\` separators into logical cells, flagging visually empty
+ * cells that require a placeholder while excluding trailing `\hline`/`\hdashline`-only rows.
+ */
+export function splitSeparatedCells(
+  objects: readonly LatexObject[],
+  slotBodyFrom: number,
+  inEnv: boolean
+): EnvCell[] {
+  const cells: EnvCell[] = [];
+  let curObjects: LatexObject[] = [];
+  let curStart = slotBodyFrom;
+  let index = 0;
+
+  const pushCell = (separatorAfter?: LatexObject): void => {
+    const hasVisible = curObjects.some((o) => !isInvisibleModifier(o));
+    const isTrailingTableRule =
+      separatorAfter === undefined &&
+      curObjects.length > 0 &&
+      curObjects.every(isTableRuleModifier);
+    cells.push({
+      index: index++,
+      objects: curObjects,
+      startOffset: curStart,
+      separatorAfter,
+      isTrailingTableRule,
+      isVisuallyEmpty: !hasVisible && !isTrailingTableRule,
+    });
+  };
+
+  for (const obj of objects) {
+    if (isEnvSeparator(obj, inEnv)) {
+      pushCell(obj);
+      curObjects = [];
+      curStart = obj.to;
+    } else {
+      curObjects.push(obj);
+    }
+  }
+  pushCell(undefined);
+
+  return cells;
 }
 
 function getObjectPrimaryMarker(obj: LatexObject, inEnv: boolean): string | undefined {
@@ -189,6 +246,28 @@ function collectListStops(
     return;
   }
 
+  if (objects.some((o) => isEnvSeparator(o, inEnv))) {
+    for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
+      if (cell.isTrailingTableRule) continue;
+      const cellSlotKey = `${slotKey}-c${cell.index}`;
+      if (cell.isVisuallyEmpty) {
+        const offset =
+          cell.objects.length > 0
+            ? cell.objects[cell.objects.length - 1].to
+            : cell.startOffset;
+        out.push({
+          offset,
+          slotKey: cellSlotKey,
+          leftMarkers: [],
+          placeholderMarker: placeholderMarker(cellSlotKey),
+        });
+        continue;
+      }
+      collectListStops(cell.objects, cellSlotKey, cell.startOffset, false, out);
+    }
+    return;
+  }
+
   let clusterHost: LatexObject | undefined;
   let clusterMarkers: string[] = [];
 
@@ -201,19 +280,6 @@ function collectListStops(
 
   for (let i = 0; i < objects.length; i++) {
     const obj = objects[i];
-
-    // Environment separators (`&`, `\\`) bridge adjacent cells without emitting inner stops
-    if (isEnvSeparator(obj, inEnv)) {
-      clusterHost = undefined;
-      clusterMarkers = [];
-      out.push({
-        offset: obj.to,
-        slotKey,
-        leftMarkers: [],
-        rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
-      });
-      continue;
-    }
 
     // Invisible modifiers (`\limits`, `\displaystyle`, ...) advance the previous stop offset cleanly
     if (isInvisibleModifier(obj)) {
