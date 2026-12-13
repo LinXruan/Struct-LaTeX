@@ -11,7 +11,7 @@
      2. 在 `updateDOM` 同步执行期间，`renderWidgetMath` 命中 `root.isConnected === true` 并同步触发了 `consumePendingClickIfAny` → `view.dispatch(...)`，在 CM6 `TileUpdate` 中途发起**重入事务**，打断了 DOM 移位，使已覆写成公式 2 内容与点击事件的 `DOM_1` 滞留在公式 1 原位，而新事务又在公式 2 创建了 `DOM_2`。
 2. **渲染排版与 Obsidian 原生存在细微差异**：
    - **普通成对定界符（`(...)`、`[...]`、`\{...\}`、`|...|` 等）**：之前把整个括号及内部内容包在同一个 `\class{...}{[...]}` 里，强制 MathJax 生成外层 `<mjx-mrow>`，导致 `[x_1^{(k)}, x_2^{(k)}, x_3^{(k)}]^T` 的 `^T` 挂到了含 `(k)` 高度的整块 `mrow` 上而非单个 `]` 上，`^T` 被顶高且整行行高拉大。
-   - **块级 `$$...$$` 行距**：Obsidian 原生 `.markdown-source-view.mod-cm6 .math-block > mjx-container` 使用 `margin: 0; padding: 1em 0;`，而我们 `.sl-visual-block` 写了 `padding: 8px 12px; margin: 6px 0;`，进出块级公式时产生约 12px 垂直跳动。
+   - **块级 `$$...$$` 行距与伸缩**：Obsidian 原生 `.markdown-source-view.mod-cm6 .math-block > mjx-container` 使用 `margin: 0; padding: 1em 0; overflow-x: auto;`（覆盖了 MathJax 4 自带样式 `mjx-container[display] { margin: .7em 0; padding: .3em 2px; }`），外层 `.cm-embed-block` 为 `padding: 0; margin: 0; white-space: normal;`。此前我们把 `padding: 1em 0` 放在外层 `.sl-visual-block` 上却未覆写内部 `mjx-container[display]` 自带的 `padding: .3em 2px`，且内层 `<span class="sl-visual-content">` 为 `display: inline` 包裹块级 `mjx-container` 产生行盒撑高，导致进出块级公式时叠加了额外 `0.6em` 垂直伸缩。
    - **行内公式水平边距与巨型光标**：`.sl-visual-inline` 原有 `padding: 0 3px` 无负外边距导致进出时邻字微移；`geometryMap.ensureReadableHeight` 对 `=` 等矮符号兜底采用了相邻巨型矩阵的高度，导致 `b = |(...)` 处光标被拉成整个 3 行矩阵的高度。
 
 ---
@@ -25,10 +25,10 @@
    - `\left...\right` 保持整体包裹（TeX 原生即为单个 `mrow`）；
    - 普通定界符 `(...)`、`[...]`、`\{...\}`、`|...|`、`\langle...\rangle` 等改为仅在开界与闭界分别打上同一 `mjx-sl-id-<id>` 标注（如 `\class{mjx-sl-o mjx-sl-id-8}{[}<body>\class{mjx-sl-o mjx-sl-id-8}{]}`），不额外套外层 `mrow`，`^T` 精确附着在 `]` 上且 `measureVisualGeometry` 自动求开闭界并集保持左右边界准确。
 3. **对齐 Obsidian 原生行距、边距与光标高度（`styles.css`、`src/editor/visual/geometryMap.ts`）**：
-   - `.sl-visual-block` 对齐 Obsidian `.math-block` 的 `margin: 0; padding: 1em 0; overflow-x: auto;`；
+   - `.sl-visual-block` / `.sl-passive-block` 外层归零为 `margin: 0; padding: 0; white-space: normal;`，`.sl-visual-block > .sl-visual-content` 设为 `display: block;`，由高优先级选择器直接在内部 `mjx-container[display]` 上施加 `margin: 0; padding: 1em 0; overflow-x: auto;` 完整覆盖 MathJax 自带 `0.3em` 内边距，实现与 Obsidian 原生块级公式 0px 高度差；
    - `.sl-visual-inline` 使用 `padding: 0 2px; margin: 0 -2px; line-height: normal;`，`.sl-passive-inline` 使用 `display: inline;` 与 Obsidian 原生 `span.math` 一致，进出零位移；
    - `ensureReadableHeight` 限制采用相邻对象高度的上限（`<= baseFontPx * 1.6`），防止 `=` 紧邻多行矩阵/大分式时把光标异常拉高。
-4. **内部版本号递增**：`BUILD_TAG` 由 `"130"` 递增至 `"131"`。
+4. **内部版本号递增**：`BUILD_TAG` 递增至 `"132"`（131 修复主项，132 微调块级公式零伸缩盒模型）。
 
 ---
 
@@ -43,7 +43,7 @@
 - `src/editor/visual/geometryMap.ts`：限制矮符号兜底采用相邻对象高度的上限，避免紧邻多行矩阵时拉爆光标高度。
 - `styles.css`：对齐块级 `padding: 1em 0; margin: 0`、行内零位移负边距与被动行内 `display: inline`。
 - `tests/visual/renderTexBuilder.test.ts`：补充普通定界符开闭界独立标注与 `\left...\right` 整体标注单测。
-- `src/settings/settingAboutAndSpecial.ts`：`BUILD_TAG` 递增至 `"131"`。
+- `src/settings/settingAboutAndSpecial.ts`：`BUILD_TAG` 递增至 `"132"`。
 
 ---
 
