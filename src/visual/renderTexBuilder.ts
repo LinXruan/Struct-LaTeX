@@ -138,11 +138,11 @@ function wrapClass(classes: string, body: string): string {
 }
 
 function wrapRawLiteral(classes: string, raw: string): string {
-  return wrapClass(`${classes} sl-raw`, `\\text{\\texttt{${escapeLatexLiteralText(raw)}}}`);
+  return wrapClass(`${classes} mjx-sl-raw`, `\\text{\\texttt{${escapeLatexLiteralText(raw)}}}`);
 }
 
 function renderPlaceholder(slotKey: string): string {
-  return wrapClass(`sl-ph ${placeholderMarker(slotKey)}`, "\\phantom{x}");
+  return wrapClass(`mjx-sl-ph ${placeholderMarker(slotKey)}`, "\\phantom{x}");
 }
 
 function isIncompleteCommandWord(text: string): boolean {
@@ -161,7 +161,7 @@ function renderTextSlotBody(slot: Slot, slotKey: string, source: string): string
 
   const emitSpaces = (from: number, to: number): void => {
     for (let pos = from; pos < to; pos++) {
-      out += wrapClass(`sl-o ${textSpaceMarker(slotKey, pos)}`, "\\ ");
+      out += wrapClass(`mjx-sl-o ${textSpaceMarker(slotKey, pos)}`, "\\ ");
     }
   };
 
@@ -171,7 +171,7 @@ function renderTextSlotBody(slot: Slot, slotKey: string, source: string): string
       out += renderBracket(child, source);
     } else {
       const raw = source.slice(child.coreFrom, child.coreTo);
-      out += wrapClass(`sl-o ${objectMarker(child.id)}`, escapeLatexLiteralText(raw));
+      out += wrapClass(`mjx-sl-o ${objectMarker(child.id)}`, escapeLatexLiteralText(raw));
     }
     cursor = child.to;
   }
@@ -198,7 +198,7 @@ function renderBracket(node: BracketObject, source: string): string {
     const op = node.name ?? "_";
     const slot = node.slots[0];
     const body = renderSlotBody(slot, `${node.id}:0`, false, source);
-    return `${op}{${wrapClass(`sl-sc ${scriptMarker(node.id)}`, body)}}`;
+    return `${op}{${wrapClass(`mjx-sl-sc ${scriptMarker(node.id)}`, body)}}`;
   }
 
   if (node.subtype === "delim") {
@@ -206,13 +206,13 @@ function renderBracket(node: BracketObject, source: string): string {
     const openTex = renderDelimText(source.slice(slot.openFrom, slot.openCoreTo));
     const closeTex = renderDelimText(source.slice(slot.bodyTo, slot.closeTo));
     const body = renderSlotBody(slot, `${node.id}:0`, false, source);
-    return wrapClass(`sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
+    return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
   }
 
   if (node.subtype === "group") {
     const slot = node.slots[0];
     const body = renderSlotBody(slot, `${node.id}:0`, false, source);
-    return wrapClass(`sl-o ${idCls}`, `{${body}}`);
+    return wrapClass(`mjx-sl-o ${idCls}`, `{${body}}`);
   }
 
   if (node.subtype === "env") {
@@ -220,7 +220,7 @@ function renderBracket(node: BracketObject, source: string): string {
     const openTex = source.slice(slot.openFrom, slot.openCoreTo);
     const closeTex = source.slice(slot.bodyTo, slot.closeTo);
     const body = renderSlotBody(slot, `${node.id}:0`, true, source);
-    return wrapClass(`sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
+    return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
   }
 
   // subtype === "cmd"
@@ -244,7 +244,7 @@ function renderBracket(node: BracketObject, source: string): string {
     renderedSlots += `${openCh}${body}${closeCh}`;
   }
 
-  return wrapClass(`sl-o ${idCls}`, `${cmdName}${renderedSlots}`);
+  return wrapClass(`mjx-sl-o ${idCls}`, `${cmdName}${renderedSlots}`);
 }
 
 function renderSingleScriptBody(bodyText: string, classes: string): string {
@@ -277,16 +277,16 @@ function renderObject(obj: LatexObject, inEnv: boolean, source: string): string 
     const vscript = parseBracelessScript(obj);
     if (vscript) {
       const bodyText = source.slice(vscript.bodyFrom, vscript.bodyTo);
-      const cls = `sl-sc sl-o ${scriptMarker(obj.id)} ${idCls}`;
+      const cls = `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${idCls}`;
       return `${vscript.op}{${renderSingleScriptBody(bodyText, cls)}}`;
     }
 
     if (isIncompleteCommandWord(obj.text)) {
-      return wrapRawLiteral(`sl-o ${idCls}`, obj.text);
+      return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
     }
 
     const converted = convertTokenTextToLatex(obj.text);
-    return wrapClass(`sl-o ${idCls}`, converted);
+    return wrapClass(`mjx-sl-o ${idCls}`, converted);
   }
 
   // AtomObject
@@ -295,11 +295,11 @@ function renderObject(obj: LatexObject, inEnv: boolean, source: string): string 
   }
 
   if (DANGEROUS_BARE_ATOMS.has(obj.text) || (obj.text === "&" && !inEnv)) {
-    return wrapRawLiteral(`sl-o ${idCls}`, obj.text);
+    return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
   }
 
   const converted = convertTokenTextToLatex(obj.text);
-  return wrapClass(`sl-o ${idCls}`, converted);
+  return wrapClass(`mjx-sl-o ${idCls}`, converted);
 }
 
 function renderSlotBody(

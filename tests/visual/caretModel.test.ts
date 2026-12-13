@@ -13,12 +13,12 @@ test("empty inline and multiline block formulas produce a single root placeholde
   const emptyInline = collectCaretStops(buildMathTree(""));
   assert.equal(emptyInline.length, 1);
   assert.equal(emptyInline[0].offset, 0);
-  assert.equal(emptyInline[0].placeholderMarker, "sl-ph-root");
+  assert.equal(emptyInline[0].placeholderMarker, "mjx-sl-ph-root");
 
   const emptyBlock = collectCaretStops(buildMathTree("\n\n"));
   assert.equal(emptyBlock.length, 1);
   assert.equal(emptyBlock[0].offset, 1);
-  assert.equal(emptyBlock[0].placeholderMarker, "sl-ph-root");
+  assert.equal(emptyBlock[0].placeholderMarker, "mjx-sl-ph-root");
 });
 
 test("caret stops align with JumpSegment rightSingle sequence for nested fractions and brackets", () => {
@@ -49,8 +49,8 @@ test("empty slots inside commands receive placeholder stops", () => {
     stops.map((s) => s.offset),
     [0, 6, 8, 9]
   );
-  assert.ok(stops[1].placeholderMarker?.startsWith("sl-ph-"));
-  assert.ok(stops[2].placeholderMarker?.startsWith("sl-ph-"));
+  assert.ok(stops[1].placeholderMarker?.startsWith("mjx-sl-ph-"));
+  assert.ok(stops[2].placeholderMarker?.startsWith("mjx-sl-ph-"));
 });
 
 test("brace-less script x_2 distinguishes inner end (assoc=-1) from outer end (assoc=1)", () => {

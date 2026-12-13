@@ -62,19 +62,19 @@ export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 export function objectMarker(id: number): string {
-  return `sl-id-${id}`;
+  return `mjx-sl-id-${id}`;
 }
 
 export function scriptMarker(id: number): string {
-  return `sl-sc-${id}`;
+  return `mjx-sl-sc-${id}`;
 }
 
 export function placeholderMarker(slotKey: string): string {
-  return `sl-ph-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  return `mjx-sl-ph-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
 
 export function textSpaceMarker(slotKey: string, offset: number): string {
-  return `sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
+  return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
 }
 
 /**

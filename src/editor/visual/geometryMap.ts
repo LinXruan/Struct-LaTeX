@@ -53,10 +53,10 @@ function unionRects(a: RelativeRect, b: RelativeRect): RelativeRect {
 
 function isMarkerToken(cls: string): boolean {
   return (
-    cls.startsWith("sl-id-") ||
-    cls.startsWith("sl-sc-") ||
-    cls.startsWith("sl-ph-") ||
-    cls.startsWith("sl-sp-")
+    cls.startsWith("mjx-sl-id-") ||
+    cls.startsWith("mjx-sl-sc-") ||
+    cls.startsWith("mjx-sl-ph-") ||
+    cls.startsWith("mjx-sl-sp-")
   );
 }
 
@@ -77,7 +77,7 @@ export function measureVisualGeometry(
   const parsedFont = win ? Number.parseFloat(win.getComputedStyle(widgetRoot).fontSize) : 16;
   const baseFontPx = Number.isFinite(parsedFont) && parsedFont > 0 ? parsedFont : 16;
 
-  const nodes = mathHost.querySelectorAll(".sl-o, .sl-sc, .sl-ph");
+  const nodes = mathHost.querySelectorAll(".mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph");
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
     const domRect = el.getBoundingClientRect();

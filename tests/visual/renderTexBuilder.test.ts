@@ -6,20 +6,20 @@ import { buildAnnotatedRenderTex } from "../../src/visual/renderTexBuilder";
 test("renders empty block with root placeholder", () => {
   const res = buildAnnotatedRenderTex(buildMathTree(""));
   assert.equal(res.ok, true);
-  assert.equal(res.tex, "\\class{sl-ph sl-ph-root}{\\phantom{x}}");
+  assert.equal(res.tex, "\\class{mjx-sl-ph mjx-sl-ph-root}{\\phantom{x}}");
 });
 
 test("renders fraction with nested markers and empty-slot placeholders", () => {
   const res = buildAnnotatedRenderTex(buildMathTree("\\frac{a}{}"));
   assert.equal(res.ok, true);
-  assert.match(res.tex, /\\class\{sl-o sl-id-\d+\}\{\\frac\{\\class\{sl-o sl-id-\d+\}\{a\}\}\{\\class\{sl-ph sl-ph-\d+-1\}\{\\phantom\{x\}\}\}\}/);
+  assert.match(res.tex, /\\class\{mjx-sl-o mjx-sl-id-\d+\}\{\\frac\{\\class\{mjx-sl-o mjx-sl-id-\d+\}\{a\}\}\{\\class\{mjx-sl-ph mjx-sl-ph-\d+-1\}\{\\phantom\{x\}\}\}\}/);
 });
 
 test("attaches scripts and \\limits directly onto host without detaching nucleus", () => {
   const res = buildAnnotatedRenderTex(buildMathTree("\\sum\\limits_{i=1}^{n}"));
   assert.equal(res.ok, true);
-  assert.ok(res.tex.includes("\\class{sl-o sl-id-1}{\\sum}\\limits _{"));
-  assert.ok(res.tex.includes("}^{\\class{sl-sc sl-sc-"));
+  assert.ok(res.tex.includes("\\class{mjx-sl-o mjx-sl-id-1}{\\sum}\\limits _{"));
+  assert.ok(res.tex.includes("}^{\\class{mjx-sl-sc mjx-sl-sc-"));
 });
 
 test("renders brace-less script x_2 with combined script and object markers", () => {
@@ -27,14 +27,14 @@ test("renders brace-less script x_2 with combined script and object markers", ()
   assert.equal(res.ok, true);
   assert.equal(
     res.tex,
-    "\\class{sl-o sl-id-1}{x}_{\\class{sl-sc sl-o sl-sc-2 sl-id-2}{2}}"
+    "\\class{mjx-sl-o mjx-sl-id-1}{x}_{\\class{mjx-sl-sc mjx-sl-o mjx-sl-sc-2 mjx-sl-id-2}{2}}"
   );
 });
 
 test("exposes incomplete commands, \\frac12, and unmatched braces as safe literal text", () => {
   const frac12 = buildAnnotatedRenderTex(buildMathTree("\\frac12"));
   assert.equal(frac12.ok, true);
-  assert.ok(frac12.tex.includes("sl-raw"));
+  assert.ok(frac12.tex.includes("mjx-sl-raw"));
   assert.ok(frac12.tex.includes("\\textbackslash{}frac"));
 
   const bareSlash = buildAnnotatedRenderTex(buildMathTree("a + \\"));
@@ -43,7 +43,7 @@ test("exposes incomplete commands, \\frac12, and unmatched braces as safe litera
 
   const unmatched = buildAnnotatedRenderTex(buildMathTree("{a"));
   assert.equal(unmatched.ok, true);
-  assert.ok(unmatched.tex.includes("sl-raw"));
+  assert.ok(unmatched.tex.includes("mjx-sl-raw"));
   assert.ok(unmatched.tex.includes("\\{"));
 
   const danglingSub = buildAnnotatedRenderTex(buildMathTree("x_"));
@@ -63,12 +63,33 @@ test("passes environments and & / \\\\ through cleanly without wrapping separato
 test("preserves color name in \\textcolor and spaces inside \\text{a b}", () => {
   const colorRes = buildAnnotatedRenderTex(buildMathTree("\\textcolor{red}{x}"));
   assert.equal(colorRes.ok, true);
-  assert.ok(colorRes.tex.includes("\\textcolor{red}{\\class{sl-o sl-id-"));
+  assert.ok(colorRes.tex.includes("\\textcolor{red}{\\class{mjx-sl-o mjx-sl-id-"));
 
   const textRes = buildAnnotatedRenderTex(buildMathTree("\\text{a b}"));
   assert.equal(textRes.ok, true);
-  assert.ok(textRes.tex.includes("\\text{\\class{sl-o sl-id-"));
-  assert.ok(textRes.tex.includes("sl-sp-1-0-7}{\\ }"));
+  assert.ok(textRes.tex.includes("\\text{\\class{mjx-sl-o mjx-sl-id-"));
+  assert.ok(textRes.tex.includes("mjx-sl-sp-1-0-7}{\\ }"));
+});
+
+test("every injected \\class token strictly satisfies MathJax safe classPattern", () => {
+  const safeClassPattern = /^mjx-[-a-zA-Z0-9_.]+$/;
+  const samples = [
+    "",
+    "x^{(k)} = [x_1^{(k)}, x_2^{(k)}, x_3^{(k)}]^T",
+    "\\frac{a+b}{} + \\text{a b} + \\frac12 + {x",
+    "\\sum\\limits_{i=1}^{n} x_i",
+  ];
+  for (const s of samples) {
+    const res = buildAnnotatedRenderTex(buildMathTree(s));
+    assert.equal(res.ok, true);
+    const matches = [...res.tex.matchAll(/\\class\{([^}]+)\}/g)];
+    assert.ok(matches.length > 0);
+    for (const m of matches) {
+      for (const cls of m[1].trim().split(/\s+/)) {
+        assert.match(cls, safeClassPattern, `Class "${cls}" violates MathJax safe classPattern`);
+      }
+    }
+  }
 });
 
 test("converts Unicode math symbols to MathJax-compatible LaTeX", () => {

@@ -176,6 +176,22 @@ function exitMathHorizontally(
   dir: -1 | 1,
   returnFocus: () => void
 ): void {
+  const { doc } = view.state;
+  if (region.isBlock) {
+    const startLine = doc.lineAt(region.blockFrom);
+    const endLine = doc.lineAt(region.blockTo);
+    if (region.blockFrom === startLine.from && region.blockTo === endLine.to) {
+      if (dir === -1) {
+        const target = startLine.number > 1 ? doc.line(startLine.number - 1).to : 0;
+        dispatchCursor(view, target, 1);
+      } else {
+        const target = endLine.number < doc.lines ? doc.line(endLine.number + 1).from : doc.length;
+        dispatchCursor(view, target, 1);
+      }
+      returnFocus();
+      return;
+    }
+  }
   const target = dir === -1 ? region.blockFrom : region.blockTo;
   dispatchCursor(view, target, dir);
   returnFocus();
