@@ -99,6 +99,18 @@ test("converts Unicode math symbols to MathJax-compatible LaTeX", () => {
   assert.ok(res.tex.includes("\\mathbb{R}"));
 });
 
+test("tags plain delimiters individually so scripts attach to closing bracket, while wrapping \\left...\\right as one group", () => {
+  const plain = buildAnnotatedRenderTex(buildMathTree("[x_1^{(k)}]^T"));
+  assert.equal(plain.ok, true);
+  assert.ok(plain.tex.startsWith("\\class{mjx-sl-o mjx-sl-id-1}{[}"));
+  assert.ok(plain.tex.includes("\\class{mjx-sl-o mjx-sl-id-1}{]}^{\\class{"));
+
+  const lr = buildAnnotatedRenderTex(buildMathTree("\\left(x\\right)^2"));
+  assert.equal(lr.ok, true);
+  assert.ok(lr.tex.startsWith("\\class{mjx-sl-o mjx-sl-id-1}{\\left( "));
+  assert.ok(lr.tex.includes("\\right) }^{\\class{"));
+});
+
 test("triggers block fallback on unsafe infix commands or macro definitions", () => {
   assert.equal(buildAnnotatedRenderTex(buildMathTree("{a \\over b}")).ok, false);
   assert.equal(buildAnnotatedRenderTex(buildMathTree("\\def\\foo{1}")).ok, false);

@@ -1318,15 +1318,16 @@ body.struct-latex-is-dragging * {
 }
 
 .sl-passive-math.sl-passive-inline {
-  display: inline-block;
-  vertical-align: baseline;
+  display: inline;
 }
 
 .sl-passive-math.sl-passive-block {
   display: block;
   width: 100%;
   padding: 1em 0;
+  margin: 0;
   text-align: center;
+  overflow-x: auto;
 }
 
 .sl-passive-math mjx-container {
@@ -1345,17 +1346,20 @@ body.struct-latex-is-dragging * {
 
 .sl-visual-math.sl-visual-inline {
   display: inline-block;
-  padding: 0 3px;
+  padding: 0 2px;
+  margin: 0 -2px;
+  line-height: normal;
   vertical-align: baseline;
 }
 
 .sl-visual-math.sl-visual-block {
   display: block;
   width: 100%;
-  padding: 8px 12px;
-  margin: 6px 0;
+  padding: 1em 0;
+  margin: 0;
   text-align: center;
   box-sizing: border-box;
+  overflow-x: auto;
 }
 
 .sl-visual-math .sl-visual-content mjx-container {

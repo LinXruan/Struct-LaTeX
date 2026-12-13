@@ -100,11 +100,12 @@ function ensureReadableHeight(
   fallbackRect: RelativeRect | undefined,
   geom: MeasuredGeometry
 ): { top: number; height: number } {
-  const minHeight = Math.max(10, Math.min(geom.baseFontPx * 0.85, geom.contentRect.height || 14));
+  const minHeight = Math.max(10, Math.min(geom.baseFontPx * 1.0, geom.contentRect.height || 14));
   if (height >= minHeight) {
     return { top, height };
   }
-  if (fallbackRect && fallbackRect.height >= minHeight) {
+  const maxAdoptHeight = geom.baseFontPx * 1.6;
+  if (fallbackRect && fallbackRect.height >= minHeight && fallbackRect.height <= maxAdoptHeight) {
     const midY = top + height / 2;
     if (midY >= fallbackRect.top - 4 && midY <= fallbackRect.bottom + 4) {
       return { top: fallbackRect.top, height: fallbackRect.height };

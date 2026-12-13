@@ -203,10 +203,16 @@ function renderBracket(node: BracketObject, source: string): string {
 
   if (node.subtype === "delim") {
     const slot = node.slots[0];
-    const openTex = renderDelimText(source.slice(slot.openFrom, slot.openCoreTo));
-    const closeTex = renderDelimText(source.slice(slot.bodyTo, slot.closeTo));
+    const openRaw = source.slice(slot.openFrom, slot.openCoreTo);
+    const closeRaw = source.slice(slot.bodyTo, slot.closeTo);
+    const openTex = renderDelimText(openRaw);
+    const closeTex = renderDelimText(closeRaw);
     const body = renderSlotBody(slot, `${node.id}:0`, false, source);
-    return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
+
+    if (openRaw.startsWith("\\left") || closeRaw.startsWith("\\right")) {
+      return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
+    }
+    return `${wrapClass(`mjx-sl-o ${idCls}`, openTex.trim())}${body}${wrapClass(`mjx-sl-o ${idCls}`, closeTex.trim())}`;
   }
 
   if (node.subtype === "group") {

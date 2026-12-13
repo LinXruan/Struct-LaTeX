@@ -145,22 +145,24 @@ function renderWidgetMath(state: WidgetDomState): void {
     state.renderedDisplay = region.isBlock;
     state.geom = null;
 
-    const finalizeMeasure = (): void => {
+    const finalizeMeasure = (allowConsumeClick: boolean): void => {
       if (seq !== state.renderSeq || !root.isConnected) return;
       state.geom = measureVisualGeometry(root, contentEl);
       positionCaretAndProxy(state);
-      consumePendingClickIfAny(state);
+      if (allowConsumeClick) {
+        consumePendingClickIfAny(state);
+      }
     };
 
     if (root.isConnected) {
-      finalizeMeasure();
+      finalizeMeasure(false);
     }
     if (!res.cached) {
       void flushFinishRenderMath().then(() => {
-        window.requestAnimationFrame(finalizeMeasure);
+        window.requestAnimationFrame(() => finalizeMeasure(true));
       });
     } else {
-      window.requestAnimationFrame(finalizeMeasure);
+      window.requestAnimationFrame(() => finalizeMeasure(true));
     }
   };
 
@@ -399,9 +401,13 @@ export class VisualMathWidget extends WidgetType {
     return root;
   }
 
-  updateDOM(dom: HTMLElement, view: EditorView): boolean {
+  updateDOM(dom: HTMLElement, view: EditorView, from: VisualMathWidget): boolean {
     const state = widgetStates.get(dom);
-    if (!state || state.isBlockWidget !== this.data.isBlockWidget) {
+    if (
+      !state ||
+      state.isBlockWidget !== this.data.isBlockWidget ||
+      from.data.region.blockFrom !== this.data.region.blockFrom
+    ) {
       return false;
     }
 
