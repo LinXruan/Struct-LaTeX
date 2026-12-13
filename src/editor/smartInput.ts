@@ -78,118 +78,144 @@ function dispatchInputAction(
   });
 }
 
-export function createSmartInputExtension(provider: SmartInputProvider): Extension {
-  const pendingChords = new WeakMap<EditorView, PendingChord>();
+const sharedPendingChords = new WeakMap<EditorView, PendingChord>();
 
+/**
+ * Evaluates auto-trigger smart input rules at `pos` for incoming `text` and dispatches
+ * the matched atomic rewrite. Shared by CM6 `inputHandler` and visual math input proxy.
+ */
+export function tryExecuteSmartInputAuto(
+  view: EditorView,
+  pos: number,
+  text: string,
+  provider: SmartInputProvider
+): boolean {
+  if (!provider.isEnabled()) return false;
+  const { state } = view;
+  if (state.readOnly || view.composing) return false;
+  if (state.selection.ranges.length > 1) return false;
+  if (text.length === 0 || text.length > 2) return false;
+
+  const ctxPair = buildContextPair(state, pos, text, provider.getParseAmbiguousBars?.() ?? true);
+  const match = evaluateAutoInput(
+    provider.getCompiledRules(),
+    ctxPair,
+    provider.getDialect(),
+    provider.onJsError
+  );
+  if (!match) return false;
+
+  dispatchInputAction(view, pos, text.length, match.action);
+  return true;
+}
+
+/**
+ * Evaluates hotkey, confirm-key, and chord smart input rules for `event`.
+ * Shared by CM6 `domEventHandlers` and visual math input proxy.
+ */
+export function tryExecuteSmartInputKeydown(
+  event: KeyboardEvent,
+  view: EditorView,
+  provider: SmartInputProvider
+): boolean {
+  if (!provider.isEnabled()) return false;
+  const { state } = view;
+  if (state.readOnly || view.composing || event.isComposing) return false;
+  if (state.selection.ranges.length > 1) return false;
+
+  const sel = state.selection.main;
+  if (!sel.empty) return false;
+
+  const combo = keyboardEventToCombo(event, provider.isMac);
+  if (!combo) return false;
+
+  const compiled = provider.getCompiledRules();
+  const dialect = provider.getDialect();
+  const now = Date.now();
+  const pending = sharedPendingChords.get(view);
+
+  if (pending) {
+    sharedPendingChords.delete(view);
+    if (combo === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+    if (now <= pending.expiresAt) {
+      const chord = `${pending.prefix} ${combo}`;
+      const ctxPair = buildContextPair(
+        state,
+        sel.head,
+        "",
+        provider.getParseAmbiguousBars?.() ?? true
+      );
+      const chordMatch = evaluateHotkey(compiled, ctxPair, chord, dialect, provider.onJsError);
+      if (chordMatch) {
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchInputAction(view, sel.head, 0, chordMatch.action);
+        return true;
+      }
+    }
+  }
+
+  const hasSingleHotkey = compiled.hotkeyRules.has(combo);
+  const hasConfirmRule = compiled.confirmRulesByKey.has(combo);
+  const isChordPrefix = compiled.chordPrefixes.has(combo);
+
+  if (!hasSingleHotkey && !hasConfirmRule && !isChordPrefix) {
+    return false;
+  }
+
+  const ctxPair = buildContextPair(
+    state,
+    sel.head,
+    "",
+    provider.getParseAmbiguousBars?.() ?? true
+  );
+
+  if (hasSingleHotkey) {
+    const hotkeyMatch = evaluateHotkey(compiled, ctxPair, combo, dialect, provider.onJsError);
+    if (hotkeyMatch) {
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchInputAction(view, sel.head, 0, hotkeyMatch.action);
+      return true;
+    }
+  }
+
+  if (hasConfirmRule) {
+    const confirmMatch = evaluateConfirmKey(compiled, ctxPair, combo, dialect, provider.onJsError);
+    if (confirmMatch) {
+      event.preventDefault();
+      event.stopPropagation();
+      dispatchInputAction(view, sel.head, 0, confirmMatch.action);
+      return true;
+    }
+  }
+
+  if (isChordPrefix) {
+    sharedPendingChords.set(view, { prefix: combo, expiresAt: now + CHORD_TIMEOUT_MS });
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  return false;
+}
+
+export function createSmartInputExtension(provider: SmartInputProvider): Extension {
   const autoInputHandler = Prec.highest(
     EditorView.inputHandler.of((view, from, to, text) => {
-      if (!provider.isEnabled()) return false;
-      const { state } = view;
-      if (state.readOnly || view.composing) return false;
-      if (state.selection.ranges.length > 1) return false;
-      if (from !== to || text.length === 0 || text.length > 2) return false;
-
-      const ctxPair = buildContextPair(state, from, text, provider.getParseAmbiguousBars?.() ?? true);
-      const match = evaluateAutoInput(
-        provider.getCompiledRules(),
-        ctxPair,
-        provider.getDialect(),
-        provider.onJsError
-      );
-      if (!match) return false;
-
-      dispatchInputAction(view, from, text.length, match.action);
-      return true;
+      if (from !== to) return false;
+      return tryExecuteSmartInputAuto(view, from, text, provider);
     })
   );
 
   const keydownHandler = Prec.highest(
     EditorView.domEventHandlers({
       keydown(event, view) {
-        if (!provider.isEnabled()) return false;
-        const { state } = view;
-        if (state.readOnly || view.composing || event.isComposing) return false;
-        if (state.selection.ranges.length > 1) return false;
-
-        const sel = state.selection.main;
-        if (!sel.empty) return false;
-
-        const combo = keyboardEventToCombo(event, provider.isMac);
-        if (!combo) return false;
-
-        const compiled = provider.getCompiledRules();
-        const dialect = provider.getDialect();
-        const now = Date.now();
-        const pending = pendingChords.get(view);
-
-        if (pending) {
-          pendingChords.delete(view);
-          if (combo === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            return true;
-          }
-          if (now <= pending.expiresAt) {
-            const chord = `${pending.prefix} ${combo}`;
-            const ctxPair = buildContextPair(
-              state,
-              sel.head,
-              "",
-              provider.getParseAmbiguousBars?.() ?? true
-            );
-            const chordMatch = evaluateHotkey(compiled, ctxPair, chord, dialect, provider.onJsError);
-            if (chordMatch) {
-              event.preventDefault();
-              event.stopPropagation();
-              dispatchInputAction(view, sel.head, 0, chordMatch.action);
-              return true;
-            }
-          }
-        }
-
-        const hasSingleHotkey = compiled.hotkeyRules.has(combo);
-        const hasConfirmRule = compiled.confirmRulesByKey.has(combo);
-        const isChordPrefix = compiled.chordPrefixes.has(combo);
-
-        if (!hasSingleHotkey && !hasConfirmRule && !isChordPrefix) {
-          return false;
-        }
-
-        const ctxPair = buildContextPair(
-          state,
-          sel.head,
-          "",
-          provider.getParseAmbiguousBars?.() ?? true
-        );
-
-        if (hasSingleHotkey) {
-          const hotkeyMatch = evaluateHotkey(compiled, ctxPair, combo, dialect, provider.onJsError);
-          if (hotkeyMatch) {
-            event.preventDefault();
-            event.stopPropagation();
-            dispatchInputAction(view, sel.head, 0, hotkeyMatch.action);
-            return true;
-          }
-        }
-
-        if (hasConfirmRule) {
-          const confirmMatch = evaluateConfirmKey(compiled, ctxPair, combo, dialect, provider.onJsError);
-          if (confirmMatch) {
-            event.preventDefault();
-            event.stopPropagation();
-            dispatchInputAction(view, sel.head, 0, confirmMatch.action);
-            return true;
-          }
-        }
-
-        if (isChordPrefix) {
-          pendingChords.set(view, { prefix: combo, expiresAt: now + CHORD_TIMEOUT_MS });
-          event.preventDefault();
-          event.stopPropagation();
-          return true;
-        }
-
-        return false;
+        return tryExecuteSmartInputKeydown(event, view, provider);
       },
     })
   );

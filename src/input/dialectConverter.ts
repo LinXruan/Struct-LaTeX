@@ -280,3 +280,15 @@ export function convertOutputDialect(
   if (mappedCursor === -1) mappedCursor = out.length;
   return { insert: out, cursorOffset: mappedCursor };
 }
+
+/**
+ * Converts a single math token text (Unicode symbol, blackboard-bold char, or align-break relation)
+ * into MathJax-compatible LaTeX. Returns the original text unchanged if no mapping applies.
+ */
+export function convertTokenTextToLatex(text: string): string {
+  const bb = UNICODE_TO_BB_CHAR.get(text);
+  if (bb) return `\\mathbb{${bb}}`;
+  const cmd = UNICODE_TO_LATEX_CMD.get(text);
+  if (cmd) return cmd;
+  return convertAlignBreak(text, "latex");
+}

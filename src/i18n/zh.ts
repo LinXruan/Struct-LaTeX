@@ -57,6 +57,8 @@ export const ZH_MESSAGES: I18nMessages = {
   "settings.nav.specialDesc": "全局解析树附加行为",
   "settings.nav.about": "关于",
   "settings.nav.aboutDesc": "版本信息、项目地址与开源协议",
+  "settings.special.visualMath.name": "隐藏源码渲染编辑（所见即所得）",
+  "settings.special.visualMath.desc": "在实时预览模式下编辑公式时直接隐藏源码并保持渲染态，以类似 MathType 的方式原地移动光标与输入",
   "settings.special.parseAmbiguousBars.name": "双竖线括号解析",
   "settings.special.parseAmbiguousBars.desc": "将同层偶数个 | 或 ∥ 两两配对为括号对象，奇数个在源码中标红提示",
   "settings.special.autoSizeParens.name": "小括号自动伸缩",

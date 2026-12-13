@@ -57,6 +57,8 @@ export interface I18nMessages {
   "settings.nav.specialDesc": string;
   "settings.nav.about": string;
   "settings.nav.aboutDesc": string;
+  "settings.special.visualMath.name": string;
+  "settings.special.visualMath.desc": string;
   "settings.special.parseAmbiguousBars.name": string;
   "settings.special.parseAmbiguousBars.desc": string;
   "settings.special.autoSizeParens.name": string;

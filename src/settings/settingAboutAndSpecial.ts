@@ -6,7 +6,7 @@ import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "128";
+export const BUILD_TAG = "129";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" fill="none" aria-label="Struct LaTeX">
@@ -24,6 +24,17 @@ const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" f
  */
 export function renderSpecialSettingsPage(parent: HTMLElement, host: GeneralSettingsHost): void {
   const card = createSettingCard(parent);
+
+  new Setting(card)
+    .setName(t("settings.special.visualMath.name"))
+    .setDesc(t("settings.special.visualMath.desc"))
+    .addToggle((toggle) =>
+      toggle.setValue(host.settings.visualMathEnabled).onChange(async (v) => {
+        host.settings.visualMathEnabled = v;
+        await host.saveSettings();
+        host.onSpecialSettingsChanged?.();
+      })
+    );
 
   new Setting(card)
     .setName(t("settings.special.parseAmbiguousBars.name"))

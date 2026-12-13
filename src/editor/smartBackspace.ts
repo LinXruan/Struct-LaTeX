@@ -110,6 +110,62 @@ function tryDispatchTriggerDelete(
   );
 }
 
+/**
+ * Evaluates input-trigger delete rules at `pos` for incoming `text` and dispatches
+ * the matched atomic deletion. Shared by CM6 `inputHandler` and visual math input proxy.
+ */
+export function tryExecuteSmartBackspaceTrigger(
+  view: EditorView,
+  pos: number,
+  text: string,
+  options: SmartBackspaceOptions
+): boolean {
+  const isEnabled = options.isEnabled ?? (() => true);
+  if (!isEnabled()) return false;
+  const compiled = options.getTriggerRules?.() ?? [];
+  if (compiled.length === 0) return false;
+
+  const { state } = view;
+  if (state.readOnly || view.composing) return false;
+  if (state.selection.ranges.length > 1) return false;
+  if (text.length === 0 || text.length > 2) return false;
+  if (isInCodeOrFrontmatter(state, pos)) return false;
+
+  const parseAmbiguousBars = options.getParseAmbiguousBars?.() ?? true;
+  const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
+  if (!analyzed) return false;
+
+  const ctx = buildRuleContext({
+    key: text,
+    before: state.doc.sliceString(analyzed.region.contentFrom, pos),
+    after: state.doc.sliceString(pos, analyzed.region.contentTo),
+    inMath: true,
+    inBlockMath: analyzed.region.isBlock,
+    inCode: false,
+    tree: analyzed.tree,
+    relPos: pos - analyzed.region.contentFrom,
+  });
+
+  const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);
+  for (const match of matches) {
+    const docDeleteBefore = Math.max(0, match.action.replaceLength - text.length);
+    const docDeleteAfter = Math.max(0, match.action.deleteAfter);
+    if (
+      tryDispatchTriggerDelete(
+        view,
+        analyzed,
+        pos,
+        docDeleteBefore,
+        docDeleteAfter,
+        parseAmbiguousBars
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createSmartBackspaceExtension(options: SmartBackspaceOptions = {}): Extension {
   const isEnabled = options.isEnabled ?? (() => true);
   const getBars = () => options.getParseAmbiguousBars?.() ?? true;
@@ -124,49 +180,8 @@ export function createSmartBackspaceExtension(options: SmartBackspaceOptions = {
 
   const inputTriggerExt = Prec.highest(
     EditorView.inputHandler.of((view, from, to, text) => {
-      if (!isEnabled()) return false;
-      const compiled = options.getTriggerRules?.() ?? [];
-      if (compiled.length === 0) return false;
-
-      const { state } = view;
-      if (state.readOnly || view.composing) return false;
-      if (state.selection.ranges.length > 1) return false;
-      if (from !== to || text.length === 0 || text.length > 2) return false;
-      if (isInCodeOrFrontmatter(state, from)) return false;
-
-      const parseAmbiguousBars = getBars();
-      const analyzed = getAnalyzedMathBlock(state, from, { parseAmbiguousBars });
-      if (!analyzed) return false;
-
-      const ctx = buildRuleContext({
-        key: text,
-        before: state.doc.sliceString(analyzed.region.contentFrom, from),
-        after: state.doc.sliceString(from, analyzed.region.contentTo),
-        inMath: true,
-        inBlockMath: analyzed.region.isBlock,
-        inCode: false,
-        tree: analyzed.tree,
-        relPos: from - analyzed.region.contentFrom,
-      });
-
-      const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);
-      for (const match of matches) {
-        const docDeleteBefore = Math.max(0, match.action.replaceLength - text.length);
-        const docDeleteAfter = Math.max(0, match.action.deleteAfter);
-        if (
-          tryDispatchTriggerDelete(
-            view,
-            analyzed,
-            from,
-            docDeleteBefore,
-            docDeleteAfter,
-            parseAmbiguousBars
-          )
-        ) {
-          return true;
-        }
-      }
-      return false;
+      if (from !== to) return false;
+      return tryExecuteSmartBackspaceTrigger(view, from, text, options);
     })
   );
 

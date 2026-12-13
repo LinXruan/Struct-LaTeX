@@ -12,9 +12,17 @@ import {
   createRainbowBracketsExtension,
   refreshRainbowBracketsEffect,
 } from "./editor/rainbowBrackets";
-import { createSmartBackspaceExtension, executeSmartBackspace } from "./editor/smartBackspace";
-import { createSmartInputExtension } from "./editor/smartInput";
-import { createSmartJumpExtension, executeSmartJump } from "./editor/smartJump";
+import {
+  createSmartBackspaceExtension,
+  executeSmartBackspace,
+  SmartBackspaceOptions,
+} from "./editor/smartBackspace";
+import { createSmartInputExtension, SmartInputProvider } from "./editor/smartInput";
+import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
+import {
+  createVisualMathExtension,
+  refreshVisualMathEffect,
+} from "./editor/visual/visualMathField";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
 import { resolveFeatureKeybind } from "./input/keybindUtils";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
@@ -128,34 +136,48 @@ export default class StructLatexPlugin extends Plugin {
       },
     ];
 
+    const jumpOptionsList: SmartJumpOptions[] = jumpConfigs.map((cfg) => ({
+      mode: cfg.mode,
+      defaultKeybind: cfg.defaultKeybind,
+      isEnabled: cfg.isEnabled,
+      getKeybind: cfg.getKeybind,
+      getTriggerRules: () => this.triggerStore.getCompiled(cfg.category),
+      getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+      isMac: Platform.isMacOS,
+      onJsError: (rule, message) => this.notifyJsError(rule.name, message),
+    }));
+
+    const backspaceOptions: SmartBackspaceOptions = {
+      isEnabled: () => this.settings.smartBackspaceEnabled,
+      getKeybind: () => this.settings.smartBackspaceKey,
+      getTriggerRules: () => this.triggerStore.getCompiled("delete"),
+      getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+      isMac: Platform.isMacOS,
+      onJsError: (rule, message) => this.notifyJsError(rule.name, message),
+    };
+
+    const smartInputProvider: SmartInputProvider = {
+      isEnabled: () => this.settings.smartInputEnabled,
+      getCompiledRules: () => this.ruleStore.getCompiled(),
+      getDialect: () => this.settings.outputDialect,
+      getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+      isMac: Platform.isMacOS,
+      onJsError: (rule, message) => this.notifyJsError(rule.name, message),
+    };
+
     this.editorExtensions.push(
-      ...jumpConfigs.map((cfg) =>
-        createSmartJumpExtension({
-          mode: cfg.mode,
-          defaultKeybind: cfg.defaultKeybind,
-          isEnabled: cfg.isEnabled,
-          getKeybind: cfg.getKeybind,
-          getTriggerRules: () => this.triggerStore.getCompiled(cfg.category),
+      ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
+      createSmartBackspaceExtension(backspaceOptions),
+      createSmartInputExtension(smartInputProvider),
+      createVisualMathExtension({
+        isEnabled: () => this.settings.visualMathEnabled,
+        bridgeConfig: {
           getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
           isMac: Platform.isMacOS,
-          onJsError: (rule, message) => this.notifyJsError(rule.name, message),
-        })
-      ),
-      createSmartBackspaceExtension({
-        isEnabled: () => this.settings.smartBackspaceEnabled,
-        getKeybind: () => this.settings.smartBackspaceKey,
-        getTriggerRules: () => this.triggerStore.getCompiled("delete"),
-        getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
-        isMac: Platform.isMacOS,
-        onJsError: (rule, message) => this.notifyJsError(rule.name, message),
-      }),
-      createSmartInputExtension({
-        isEnabled: () => this.settings.smartInputEnabled,
-        getCompiledRules: () => this.ruleStore.getCompiled(),
-        getDialect: () => this.settings.outputDialect,
-        getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
-        isMac: Platform.isMacOS,
-        onJsError: (rule, message) => this.notifyJsError(rule.name, message),
+          smartInput: smartInputProvider,
+          smartJumps: jumpOptionsList,
+          smartBackspace: backspaceOptions,
+        },
       }),
       createAutoParenSizeExtension({
         isEnabled: () => this.settings.autoSizeParens,
@@ -220,6 +242,7 @@ export default class StructLatexPlugin extends Plugin {
           refreshOddBarsEffect.of(null),
           refreshRainbowBracketsEffect.of(null),
           refreshInlineMathPreviewEffect.of(null),
+          refreshVisualMathEffect.of(null),
         ],
       });
     });
@@ -274,6 +297,10 @@ export default class StructLatexPlugin extends Plugin {
       loaded?.inlineMathPreview === "off"
         ? loaded.inlineMathPreview
         : DEFAULT_PLUGIN_SETTINGS.inlineMathPreview;
+    this.settings.visualMathEnabled =
+      typeof loaded?.visualMathEnabled === "boolean"
+        ? loaded.visualMathEnabled
+        : DEFAULT_PLUGIN_SETTINGS.visualMathEnabled;
     this.settings.rainbowBracketsEnabled =
       typeof loaded?.rainbowBracketsEnabled === "boolean"
         ? loaded.rainbowBracketsEnabled

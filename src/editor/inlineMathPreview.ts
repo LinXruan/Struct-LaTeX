@@ -23,6 +23,7 @@ import {
   isMathJaxLoaded,
   renderTexToElement,
 } from "./mathJaxCache";
+import { isVisualMathActive } from "./visual/visualMathField";
 
 export const refreshInlineMathPreviewEffect = StateEffect.define<null>();
 
@@ -161,6 +162,7 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
   const computeTooltip = (state: EditorView["state"]): PreviewTooltip | null => {
     if (!state.field(editorFocusField, false)) return null;
     if (!state.field(editorLivePreviewField, false)) return null;
+    if (isVisualMathActive(state)) return null;
     const target = resolveInlineMathPreviewTarget(state, options.getPosition());
     return target ? createPreviewTooltip(target) : null;
   };
@@ -170,15 +172,23 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
     update(prev, tr) {
       const prevLivePreview = Boolean(tr.startState.field(editorLivePreviewField, false));
       const nextLivePreview = Boolean(tr.state.field(editorLivePreviewField, false));
+      const prevVisual = isVisualMathActive(tr.startState);
+      const nextVisual = isVisualMathActive(tr.state);
       const relevantEffect = tr.effects.some(
         (e) => e.is(refreshInlineMathPreviewEffect) || e.is(setEditorFocusEffect)
       );
 
-      if (!tr.docChanged && !tr.selection && !relevantEffect && prevLivePreview === nextLivePreview) {
+      if (
+        !tr.docChanged &&
+        !tr.selection &&
+        !relevantEffect &&
+        prevLivePreview === nextLivePreview &&
+        prevVisual === nextVisual
+      ) {
         return prev;
       }
 
-      if (!tr.state.field(editorFocusField, false) || !nextLivePreview) {
+      if (!tr.state.field(editorFocusField, false) || !nextLivePreview || nextVisual) {
         return null;
       }
 

@@ -57,6 +57,8 @@ export const EN_MESSAGES: I18nMessages = {
   "settings.nav.specialDesc": "Global parser behavior options",
   "settings.nav.about": "About",
   "settings.nav.aboutDesc": "Version, repository, and license",
+  "settings.special.visualMath.name": "Visual math editing (hide source)",
+  "settings.special.visualMath.desc": "Keep formulas rendered while editing in Live Preview with an in-place visual caret and MathType-like navigation",
   "settings.special.parseAmbiguousBars.name": "Ambiguous Bar Pairing",
   "settings.special.parseAmbiguousBars.desc": "Pair same-level even | or ∥ as flat brackets and highlight odd ones in red",
   "settings.special.autoSizeParens.name": "Auto-size Parentheses",

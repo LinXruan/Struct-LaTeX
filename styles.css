@@ -1298,3 +1298,109 @@ body.struct-latex-is-dragging * {
     min-height: 32px;
   }
 }
+
+/* ---------- Visual Math Editing (Hidden-Source WYSIWYG) ---------- */
+.cm-editor.sl-visual-active .cm-content {
+  caret-color: transparent;
+}
+
+.cm-editor.sl-visual-block-active .sl-visual-block + .math-block,
+.cm-editor.sl-visual-block-active .sl-visual-block + .cm-preview-code-block {
+  display: none;
+}
+
+.sl-visual-math {
+  position: relative;
+  border-radius: 4px;
+  cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
+}
+
+.sl-visual-math.sl-visual-inline {
+  display: inline-block;
+  padding: 0 3px;
+  vertical-align: baseline;
+}
+
+.sl-visual-math.sl-visual-block {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  margin: 6px 0;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.sl-visual-math .sl-visual-content mjx-container {
+  margin: 0;
+}
+
+.sl-visual-math .sl-ph {
+  display: inline-block;
+  border: 1px dashed color-mix(in srgb, var(--interactive-accent) 65%, var(--text-muted));
+  border-radius: 2px;
+  min-width: 0.55em;
+  background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+.sl-visual-math .sl-raw {
+  color: var(--text-error);
+  background: color-mix(in srgb, var(--text-error) 10%, transparent);
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.sl-visual-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1.5px;
+  height: var(--sl-caret-h, 16px);
+  transform: translate3d(var(--sl-caret-x, 0px), var(--sl-caret-y, 0px), 0);
+  background-color: var(--caret-color, var(--interactive-accent));
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  border-radius: 1px;
+}
+
+.sl-visual-math.is-focused .sl-visual-caret {
+  opacity: 1;
+}
+
+.sl-visual-math.is-focused .sl-visual-caret.sl-caret-blink {
+  animation: sl-visual-caret-blink 1.05s steps(1, end) infinite;
+}
+
+@keyframes sl-visual-caret-blink {
+  0%, 54% {
+    opacity: 1;
+  }
+  55%, 100% {
+    opacity: 0;
+  }
+}
+
+.sl-visual-proxy {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: var(--sl-caret-h, 16px);
+  transform: translate3d(var(--sl-caret-x, 0px), var(--sl-caret-y, 0px), 0);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  z-index: 1;
+}
