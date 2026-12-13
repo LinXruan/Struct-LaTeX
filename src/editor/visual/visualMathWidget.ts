@@ -1,4 +1,3 @@
-import { EditorSelection } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { CaretStop } from "../../visual/caretModel";
 import {
@@ -121,7 +120,7 @@ function consumePendingClickIfAny(state: WidgetDomState): void {
 
   const stop = widget.data.stops[idx];
   view.dispatch({
-    selection: EditorSelection.cursor(widget.data.region.contentFrom + stop.offset, stop.assoc),
+    selection: { anchor: widget.data.region.contentFrom + stop.offset },
     scrollIntoView: true,
     userEvent: "select.struct-latex",
   });
@@ -219,10 +218,7 @@ function bindWidgetEvents(state: WidgetDomState): void {
     if (idx >= 0) {
       const stop = state.widget.data.stops[idx];
       view.dispatch({
-        selection: EditorSelection.cursor(
-          state.widget.data.region.contentFrom + stop.offset,
-          stop.assoc
-        ),
+        selection: { anchor: state.widget.data.region.contentFrom + stop.offset },
         scrollIntoView: true,
         userEvent: "select.struct-latex",
       });

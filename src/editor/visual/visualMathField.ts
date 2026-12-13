@@ -1,9 +1,10 @@
 import { syntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, Extension, Prec, Range, StateEffect, StateField, Text } from "@codemirror/state";
+import { EditorState, Extension, Prec, Range, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { convertOutputDialect } from "../../input/dialectConverter";
 import { buildMathTree } from "../../parser/builder";
+import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { ensureMathJax } from "../mathJaxCache";
@@ -201,7 +202,7 @@ function computeVisualFieldValue(
 
   const stops = collectCaretStops(tree);
   const relPos = sel.head - region.contentFrom;
-  const caretStopIdx = findCaretStopIndex(stops, relPos, sel.assoc);
+  const caretStopIdx = findCaretStopIndex(stops, relPos);
   const isBlockWidget = shouldUseBlockReplace(state.doc, region);
 
   const widget = new VisualMathWidget({
@@ -351,17 +352,31 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
     const stops = collectCaretStops(tree);
     if (stops.length === 0) return false;
-    const targetStop = preferEnd ? stops[stops.length - 1] : stops[0];
+    const initialRelPos = preferEnd ? stops[stops.length - 1].offset : stops[0].offset;
+    const norm = !view.state.readOnly
+      ? planBracelessScriptNormalization(tree, initialRelPos)
+      : null;
 
     wantsFocusMap.set(view, true);
-    view.dispatch({
-      selection: EditorSelection.cursor(
-        region.contentFrom + targetStop.offset,
-        targetStop.assoc
-      ),
-      scrollIntoView: true,
-      userEvent: "select.struct-latex",
-    });
+    if (norm) {
+      view.dispatch({
+        changes: norm.edits.map((e) => ({
+          from: region.contentFrom + e.from,
+          to: region.contentFrom + e.to,
+          insert: e.insert,
+        })),
+        selection: { anchor: region.contentFrom + norm.mappedRelPos },
+        scrollIntoView: true,
+        annotations: [Transaction.addToHistory.of(false)],
+        userEvent: "select.struct-latex",
+      });
+    } else {
+      view.dispatch({
+        selection: { anchor: region.contentFrom + initialRelPos },
+        scrollIntoView: true,
+        userEvent: "select.struct-latex",
+      });
+    }
     return true;
   };
 
@@ -394,10 +409,12 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
     class {
       private readonly onMouseDownCapture: (event: MouseEvent) => void;
       private readonly onClickCapture: (event: MouseEvent) => void;
+      private normalizeScheduled = false;
 
       constructor(private readonly view: EditorView) {
         void ensureMathJax();
         this.syncClasses(view);
+        this.scheduleActiveNormalization(view, false);
 
         const interceptMathPointer = (event: MouseEvent, isClick: boolean): void => {
           if (!options.isEnabled() || event.button !== 0) return;
@@ -444,6 +461,12 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
       update(update: ViewUpdate): void {
         this.syncClasses(update.view);
+        const isHistoryNav = update.transactions.some(
+          (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
+        );
+        if (!isHistoryNav) {
+          this.scheduleActiveNormalization(update.view, update.docChanged);
+        }
       }
 
       destroy(): void {
@@ -455,6 +478,55 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         const val = view.state.field(visualField, false);
         view.dom.classList.toggle("sl-visual-active", Boolean(val?.active));
         view.dom.classList.toggle("sl-visual-block-active", Boolean(val?.hasBlockWidget));
+      }
+
+      private scheduleActiveNormalization(view: EditorView, fromDocChange: boolean): void {
+        if (this.normalizeScheduled) return;
+        const val = view.state.field(visualField, false);
+        if (!val?.active || !val.region || view.state.readOnly || view.composing) return;
+        if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
+        if (val.region.contentFrom === val.region.contentTo) return;
+
+        const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
+        const tree = analyzeMathRegion(view.state, val.region, { parseAmbiguousBars }).tree;
+        const relPos = view.state.selection.main.head - val.region.contentFrom;
+        if (
+          !planBracelessScriptNormalization(tree, relPos, {
+            deferUnknownCommandAtCursor: fromDocChange,
+          })
+        ) {
+          return;
+        }
+
+        this.normalizeScheduled = true;
+        queueMicrotask(() => {
+          this.normalizeScheduled = false;
+          if (!view.dom.isConnected || view.state.readOnly || view.composing) return;
+          const cur = view.state.field(visualField, false);
+          if (!cur?.active || !cur.region) return;
+          if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
+          if (cur.region.contentFrom === cur.region.contentTo) return;
+
+          const curTree = analyzeMathRegion(view.state, cur.region, { parseAmbiguousBars }).tree;
+          const curRelPos = view.state.selection.main.head - cur.region.contentFrom;
+          const plan = planBracelessScriptNormalization(curTree, curRelPos, {
+            deferUnknownCommandAtCursor: fromDocChange,
+          });
+          if (!plan) return;
+
+          const region = cur.region;
+          view.dispatch({
+            changes: plan.edits.map((e) => ({
+              from: region.contentFrom + e.from,
+              to: region.contentFrom + e.to,
+              insert: e.insert,
+            })),
+            selection: { anchor: region.contentFrom + plan.mappedRelPos },
+            scrollIntoView: true,
+            annotations: fromDocChange ? undefined : [Transaction.addToHistory.of(false)],
+            userEvent: fromDocChange ? "input.type" : "struct-latex.normalize",
+          });
+        });
       }
     }
   );

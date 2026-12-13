@@ -3,11 +3,22 @@ import test from "node:test";
 import { buildMathTree } from "../../src/parser/builder";
 import { collectJumpSegments, resolveStructuralJump } from "../../src/parser/jumpResolver";
 import {
-  collectCaretStops,
-  findCaretStopIndex,
-  planBracelessScriptUpgrade,
-  stepCaretStop,
-} from "../../src/visual/caretModel";
+  isPosInTextOrRawSlot,
+  normalizeBracelessScriptsInText,
+  planBracelessScriptNormalization,
+} from "../../src/visual/bracelessNormalizer";
+import { collectCaretStops, findCaretStopIndex } from "../../src/visual/caretModel";
+
+function applyEdits(source: string, edits: readonly { from: number; to: number; insert: string }[]): string {
+  let out = "";
+  let cursor = 0;
+  for (const e of edits) {
+    out += source.slice(cursor, e.from) + e.insert;
+    cursor = e.to;
+  }
+  out += source.slice(cursor);
+  return out;
+}
 
 test("empty inline and multiline block formulas produce a single root placeholder stop", () => {
   const emptyInline = collectCaretStops(buildMathTree(""));
@@ -21,24 +32,41 @@ test("empty inline and multiline block formulas produce a single root placeholde
   assert.equal(emptyBlock[0].placeholderMarker, "mjx-sl-ph-root");
 });
 
-test("caret stops align with JumpSegment rightSingle sequence for nested fractions and brackets", () => {
-  const src = "\\frac{a+b}{c} + \\left(x\\right)";
-  const tree = buildMathTree(src);
+test("caret stops align symmetrically with JumpSegment leftSingle/rightSingle after normalization", () => {
+  const raw = "x^{(k)} = [x_1^{(k)}, x_2^{(k)}, x_3^{(k)}]^T + \\frac{a+b}{c}";
+  const normalized = normalizeBracelessScriptsInText(raw);
+  assert.equal(
+    normalized,
+    "x^{(k)} = [x_{1}^{(k)}, x_{2}^{(k)}, x_{3}^{(k)}]^{T} + \\frac{a+b}{c}"
+  );
+
+  const tree = buildMathTree(normalized);
   const segs = collectJumpSegments(tree);
   const stops = collectCaretStops(tree);
 
-  const jumpOffsets: number[] = [0];
+  const rightOffsets: number[] = [0];
   let cur = 0;
   while (true) {
     const next = resolveStructuralJump(tree, cur, segs, "rightSingle");
     if (next === null) break;
-    jumpOffsets.push(next);
+    rightOffsets.push(next);
     cur = next;
   }
 
+  const leftOffsets: number[] = [normalized.length];
+  cur = normalized.length;
+  while (true) {
+    const prev = resolveStructuralJump(tree, cur, segs, "leftSingle");
+    if (prev === null) break;
+    leftOffsets.push(prev);
+    cur = prev;
+  }
+  leftOffsets.reverse();
+
+  assert.deepEqual(rightOffsets, leftOffsets);
   assert.deepEqual(
     stops.map((s) => s.offset),
-    jumpOffsets
+    rightOffsets
   );
 });
 
@@ -53,61 +81,90 @@ test("empty slots inside commands receive placeholder stops", () => {
   assert.ok(stops[2].placeholderMarker?.startsWith("mjx-sl-ph-"));
 });
 
-test("brace-less script x_2 distinguishes inner end (assoc=-1) from outer end (assoc=1)", () => {
-  const src = "x_2";
-  const stops = collectCaretStops(buildMathTree(src));
+test("planBracelessScriptNormalization maps cursor offsets precisely before, inside, and after scripts", () => {
+  const src = "x_1^2";
+  const tree = buildMathTree(src);
 
-  assert.deepEqual(
-    stops.map((s) => [s.offset, s.assoc, Boolean(s.virtualScript)]),
-    [
-      [0, 1, false], // |x_2
-      [1, 1, false], // x|_2
-      [2, 1, true],  // x_|2 (inside virtual slot start)
-      [3, -1, true], // x_2| (inside virtual slot end, short caret)
-      [3, 1, false], // x_2| (outside script, tall caret)
-    ]
+  const cases: Array<[number, number]> = [
+    [0, 0], // |x_1^2 -> |x_{1}^{2}
+    [1, 1], // x|_1^2 -> x|_{1}^{2}
+    [2, 3], // x_|1^2 -> x_{|1}^{2}
+    [3, 5], // x_1|^2 -> x_{1}|^{2}
+    [4, 7], // x_1^|2 -> x_{1}^{|2}
+    [5, 9], // x_1^2| -> x_{1}^{2}|
+  ];
+
+  for (const [relPos, expectedMapped] of cases) {
+    const plan = planBracelessScriptNormalization(tree, relPos);
+    assert.ok(plan);
+    assert.equal(applyEdits(src, plan.edits), "x_{1}^{2}");
+    assert.equal(plan.mappedRelPos, expectedMapped);
+  }
+});
+
+test("planBracelessScriptNormalization preserves trailing whitespace and handles commands, spaces, and nesting", () => {
+  const src = "\\frac{x_\\alpha + y_ 1}{z_3^T} + a_n";
+  const tree = buildMathTree(src);
+  const plan = planBracelessScriptNormalization(tree, src.length);
+  assert.ok(plan);
+  assert.equal(applyEdits(src, plan.edits), "\\frac{x_{\\alpha} + y_{1}}{z_{3}^{T}} + a_{n}");
+  assert.equal(plan.mappedRelPos, "\\frac{x_{\\alpha} + y_{1}}{z_{3}^{T}} + a_{n}".length);
+});
+
+test("planBracelessScriptNormalization skips text slots, raw color slots, dangerous bare tokens, and incomplete commands", () => {
+  assert.equal(planBracelessScriptNormalization(buildMathTree("\\text{a_1 + b^2}"), 0), null);
+  assert.equal(planBracelessScriptNormalization(buildMathTree("\\textcolor{my_1}{x}"), 0), null);
+  assert.equal(planBracelessScriptNormalization(buildMathTree("x_\\"), 3), null);
+  assert.equal(planBracelessScriptNormalization(buildMathTree("x_\\frac"), 7), null);
+  assert.equal(planBracelessScriptNormalization(buildMathTree("x_\\left"), 7), null);
+  assert.equal(planBracelessScriptNormalization(buildMathTree("x_{1}"), 5), null);
+});
+
+test("deferUnknownCommandAtCursor avoids wrapping half-typed command while still normalizing finished commands", () => {
+  const partial = buildMathTree("x_\\al");
+  assert.equal(
+    planBracelessScriptNormalization(partial, 5, { deferUnknownCommandAtCursor: true }),
+    null
   );
+  // Existing custom macro when entering (not actively typing) still normalizes
+  const enterPlan = planBracelessScriptNormalization(partial, 5, {
+    deferUnknownCommandAtCursor: false,
+  });
+  assert.ok(enterPlan);
+  assert.equal(applyEdits("x_\\al", enterPlan.edits), "x_{\\al}");
 
-  assert.equal(findCaretStopIndex(stops, 3, -1), 3);
-  assert.equal(findCaretStopIndex(stops, 3, 1), 4);
-
-  const steppedOut = stepCaretStop(stops, 3, -1, 1);
-  assert.deepEqual([steppedOut?.offset, steppedOut?.assoc], [3, 1]);
-
-  const steppedBackIn = stepCaretStop(stops, 3, 1, -1);
-  assert.deepEqual([steppedBackIn?.offset, steppedBackIn?.assoc], [3, -1]);
-
-  const exitRight = stepCaretStop(stops, 3, 1, 1);
-  assert.equal(exitRight, null);
+  // Known command normalizes even while typing at cursor
+  const finished = buildMathTree("x_\\alpha");
+  const finishedPlan = planBracelessScriptNormalization(finished, 8, {
+    deferUnknownCommandAtCursor: true,
+  });
+  assert.ok(finishedPlan);
+  assert.equal(applyEdits("x_\\alpha", finishedPlan.edits), "x_{\\alpha}");
 });
 
-test("planBracelessScriptUpgrade atomically wraps _2 into _{23} or _{a2}", () => {
-  const src = "x_2 + y";
-  const stops = collectCaretStops(buildMathTree(src));
-
-  const startInSub = stops.find((s) => s.virtualScript && s.offset === 2)!;
-  const insertBefore = planBracelessScriptUpgrade(src, startInSub, "a");
-  assert.deepEqual(insertBefore, {
-    from: 1,
-    to: 3,
-    insert: "_{a2}",
-    anchor: 4,
-  });
-
-  const endInSub = stops.find((s) => s.virtualScript && s.assoc === -1)!;
-  const insertAfter = planBracelessScriptUpgrade(src, endInSub, "3");
-  assert.deepEqual(insertAfter, {
-    from: 1,
-    to: 3,
-    insert: "_{23}",
-    anchor: 5,
-  });
+test("isPosInTextOrRawSlot distinguishes text/raw slots from normal math slots", () => {
+  const tree = buildMathTree("\\text{a b} + \\textcolor{red}{x}");
+  assert.equal(isPosInTextOrRawSlot(tree, 0), false);
+  assert.equal(isPosInTextOrRawSlot(tree, 7), true); // inside \text{a| b}
+  assert.equal(isPosInTextOrRawSlot(tree, 25), true); // inside \textcolor{r|ed}{x}
+  assert.equal(isPosInTextOrRawSlot(tree, 29), false); // inside \textcolor{red}{|x}
 });
 
-test("text mode slots preserve individual space stops inside \\text{hello world}", () => {
+test("findCaretStopIndex matches exact offset and snaps non-stop offsets to nearest stop", () => {
+  const stops = collectCaretStops(buildMathTree("x_{1}"));
+  assert.deepEqual(
+    stops.map((s) => s.offset),
+    [0, 1, 3, 4, 5]
+  );
+  assert.equal(findCaretStopIndex(stops, 3), 2);
+  assert.equal(findCaretStopIndex(stops, 4), 3);
+  assert.equal(findCaretStopIndex(stops, 5), 4);
+  assert.equal(findCaretStopIndex(stops, 2), 1);
+});
+
+test("text mode slots preserve individual space stops inside \\text{a b}", () => {
   const src = "\\text{a b}";
   const stops = collectCaretStops(buildMathTree(src));
-  // |\\text{a b}, \\text{|a b}, \\text{a| b}, \\text{a |b}, \\text{a b|}, \\text{a b}|
   assert.deepEqual(
     stops.map((s) => s.offset),
     [0, 6, 7, 8, 9, 10]
@@ -117,15 +174,14 @@ test("text mode slots preserve individual space stops inside \\text{hello world}
 test("invisible postfix \\limits does not create a ghost zero-width caret stop", () => {
   const src = "\\sum\\limits_{i}^{n}";
   const stops = collectCaretStops(buildMathTree(src));
-  // After \sum\limits is offset 11, directly before _{i}
   assert.equal(stops[0].offset, 0);
   assert.equal(stops[1].offset, 11);
-  assert.equal(stops[2].offset, 13); // inside _{|i}
-  assert.equal(stops[3].offset, 14); // inside _{i|}
-  assert.equal(stops[4].offset, 15); // after _{i}| before ^{n}
-  assert.equal(stops[5].offset, 17); // inside ^{|n}
-  assert.equal(stops[6].offset, 18); // inside ^{n|}
-  assert.equal(stops[7].offset, 19); // after ^{n}|
+  assert.equal(stops[2].offset, 13);
+  assert.equal(stops[3].offset, 14);
+  assert.equal(stops[4].offset, 15);
+  assert.equal(stops[5].offset, 17);
+  assert.equal(stops[6].offset, 18);
+  assert.equal(stops[7].offset, 19);
 });
 
 test("\\textcolor skips raw color name slot 0 and enters visible body slot 1", () => {

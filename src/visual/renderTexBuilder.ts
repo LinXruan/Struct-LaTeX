@@ -1,14 +1,17 @@
 import { convertTokenTextToLatex } from "../input/dialectConverter";
-import { COMMAND_SIGNATURES } from "../parser/commandTable";
 import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
+import {
+  DANGEROUS_BARE_ATOMS,
+  isIncompleteCommandWord,
+  parseBracelessScript,
+  RAW_FIRST_SLOT_COMMANDS,
+} from "./bracelessNormalizer";
 import {
   INVISIBLE_MODIFIER_COMMANDS,
   isAlignBreakWord,
   isEnvSeparator,
   objectMarker,
-  parseBracelessScript,
   placeholderMarker,
-  RAW_FIRST_SLOT_COMMANDS,
   scriptMarker,
   textSpaceMarker,
 } from "./caretModel";
@@ -40,48 +43,6 @@ const UNSAFE_BLOCK_COMMANDS: ReadonlySet<string> = new Set([
   "\\renewcommand",
   "\\newenvironment",
   "\\renewenvironment",
-]);
-
-/**
- * Commands that require a following delimiter/argument token and would throw a TeX
- * parse error if emitted standalone when incomplete.
- */
-const INCOMPLETE_PREFIX_COMMANDS: ReadonlySet<string> = new Set([
-  "\\",
-  "\\left",
-  "\\right",
-  "\\middle",
-  "\\begin",
-  "\\end",
-  "\\big",
-  "\\Big",
-  "\\bigg",
-  "\\Bigg",
-  "\\bigl",
-  "\\bigr",
-  "\\bigm",
-  "\\Bigl",
-  "\\Bigr",
-  "\\Bigm",
-  "\\biggl",
-  "\\biggr",
-  "\\biggm",
-  "\\Biggl",
-  "\\Biggr",
-  "\\Biggm",
-]);
-
-/** Bare characters that break TeX math mode when degraded/unmatched. */
-const DANGEROUS_BARE_ATOMS: ReadonlySet<string> = new Set([
-  "{",
-  "}",
-  "\\",
-  "_",
-  "^",
-  "%",
-  "#",
-  "$",
-  "~",
 ]);
 
 export function escapeLatexLiteralText(raw: string): string {
@@ -143,12 +104,6 @@ function wrapRawLiteral(classes: string, raw: string): string {
 
 function renderPlaceholder(slotKey: string): string {
   return wrapClass(`mjx-sl-ph ${placeholderMarker(slotKey)}`, "\\phantom{x}");
-}
-
-function isIncompleteCommandWord(text: string): boolean {
-  if (INCOMPLETE_PREFIX_COMMANDS.has(text)) return true;
-  const sig = COMMAND_SIGNATURES.get(text);
-  return sig !== undefined && sig.mandatory > 0;
 }
 
 function renderTextSlotBody(slot: Slot, slotKey: string, source: string): string {

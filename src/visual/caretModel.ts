@@ -1,20 +1,10 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
 import { BracketObject, LatexObject, MathTree, Slot, WordObject } from "../parser/types";
-
-export interface VirtualScriptInfo {
-  wordFrom: number;
-  wordTo: number;
-  op: "_" | "^";
-  bodyFrom: number;
-  bodyTo: number;
-  objId: number;
-}
+import { parseBracelessScript, RAW_FIRST_SLOT_COMMANDS } from "./bracelessNormalizer";
 
 export interface CaretStop {
   /** Source offset relative to math block content start */
   offset: number;
-  /** CM6 selection assoc: -1 inside brace-less script end, 1 normal/outside */
-  assoc: -1 | 1;
   /** Logical slot owner identifier */
   slotKey: string;
   /** DOM marker classes of objects immediately to the left (for host+dependent cluster right edge) */
@@ -25,15 +15,6 @@ export interface CaretStop {
   rightMarker?: string;
   /** DOM marker class of the empty-slot placeholder when this slot has no children */
   placeholderMarker?: string;
-  /** Present when standing inside a brace-less script (`_2`, `^n`, `_\alpha`) */
-  virtualScript?: VirtualScriptInfo;
-}
-
-export interface BracelessUpgradeEdit {
-  from: number;
-  to: number;
-  insert: string;
-  anchor: number;
 }
 
 /** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
@@ -55,12 +36,6 @@ export const INVISIBLE_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
   "\\hdashline",
 ]);
 
-/** Commands whose first mandatory slot is a raw argument (e.g. color name), not visual math. */
-export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
-  "\\textcolor",
-  "\\color",
-]);
-
 export function objectMarker(id: number): string {
   return `mjx-sl-id-${id}`;
 }
@@ -75,32 +50,6 @@ export function placeholderMarker(slotKey: string): string {
 
 export function textSpaceMarker(slotKey: string, offset: number): string {
   return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
-}
-
-/**
- * Parses a brace-less single-token script WordObject (`_2`, `^n`, `_\alpha`)
- * into its virtual slot coordinates.
- */
-export function parseBracelessScript(obj: LatexObject): VirtualScriptInfo | null {
-  if (obj.kind !== "word") return null;
-  if (obj.text.length < 2) return null;
-  const op = obj.text[0];
-  if (op !== "_" && op !== "^") return null;
-
-  let bodyOffset = 1;
-  while (bodyOffset < obj.text.length && /\s/.test(obj.text[bodyOffset])) {
-    bodyOffset++;
-  }
-  if (bodyOffset >= obj.text.length) return null;
-
-  return {
-    wordFrom: obj.coreFrom,
-    wordTo: obj.coreTo,
-    op,
-    bodyFrom: obj.coreFrom + bodyOffset,
-    bodyTo: obj.coreTo,
-    objId: obj.id,
-  };
 }
 
 export function isAlignBreakWord(obj: LatexObject): obj is WordObject {
@@ -144,16 +93,11 @@ function resolveEmptyRootOffset(source: string): number {
   return 0;
 }
 
-function collectTextModeStops(
-  slot: Slot,
-  slotKey: string,
-  out: CaretStop[]
-): void {
+function collectTextModeStops(slot: Slot, slotKey: string, out: CaretStop[]): void {
   const children = slot.children;
   if (slot.bodyFrom === slot.bodyTo) {
     out.push({
       offset: slot.bodyFrom,
-      assoc: 1,
       slotKey,
       leftMarkers: [],
       placeholderMarker: placeholderMarker(slotKey),
@@ -161,7 +105,6 @@ function collectTextModeStops(
     return;
   }
 
-  // Interleave child objects and individual whitespace characters inside text slots
   interface TextItem {
     from: number;
     to: number;
@@ -194,7 +137,6 @@ function collectTextModeStops(
     if (i === 0) {
       out.push({
         offset: item.from,
-        assoc: 1,
         slotKey,
         leftMarkers: [],
         rightMarker: item.marker,
@@ -206,7 +148,6 @@ function collectTextModeStops(
     const next = items[i + 1];
     out.push({
       offset: item.to,
-      assoc: 1,
       slotKey,
       leftMarkers: [item.marker],
       rightMarker: next?.marker,
@@ -215,7 +156,8 @@ function collectTextModeStops(
 }
 
 function collectBracketInnerStops(node: BracketObject, out: CaretStop[]): void {
-  const skipFirst = node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
+  const skipFirst =
+    node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
   const inEnv = node.subtype === "env";
 
   for (let s = 0; s < node.slots.length; s++) {
@@ -240,7 +182,6 @@ function collectListStops(
   if (objects.length === 0) {
     out.push({
       offset: emptyOffset,
-      assoc: 1,
       slotKey,
       leftMarkers: [],
       placeholderMarker: placeholderMarker(slotKey),
@@ -253,7 +194,6 @@ function collectListStops(
 
   out.push({
     offset: objects[0].coreFrom,
-    assoc: 1,
     slotKey,
     leftMarkers: [],
     rightMarker: findNextVisibleMarker(objects, 0, inEnv),
@@ -266,13 +206,11 @@ function collectListStops(
     if (isEnvSeparator(obj, inEnv)) {
       clusterHost = undefined;
       clusterMarkers = [];
-      const nextRight = findNextVisibleMarker(objects, i + 1, inEnv);
       out.push({
         offset: obj.to,
-        assoc: 1,
         slotKey,
         leftMarkers: [],
-        rightMarker: nextRight,
+        rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
       });
       continue;
     }
@@ -287,26 +225,8 @@ function collectListStops(
       continue;
     }
 
-    const vscript = parseBracelessScript(obj);
-    if (vscript) {
-      const vSlotKey = `v${obj.id}`;
-      const bodyMarker = objectMarker(obj.id);
-      out.push({
-        offset: vscript.bodyFrom,
-        assoc: 1,
-        slotKey: vSlotKey,
-        leftMarkers: [],
-        rightMarker: bodyMarker,
-        virtualScript: vscript,
-      });
-      out.push({
-        offset: vscript.bodyTo,
-        assoc: -1,
-        slotKey: vSlotKey,
-        leftMarkers: [bodyMarker],
-        virtualScript: vscript,
-      });
-
+    // Transient brace-less script (e.g. immediately after undo): single solid object stop
+    if (parseBracelessScript(obj)) {
       const scMarker = scriptMarker(obj.id);
       if (obj.host && clusterHost === obj.host) {
         clusterMarkers = [...clusterMarkers, scMarker];
@@ -314,10 +234,8 @@ function collectListStops(
         clusterHost = obj.host;
         clusterMarkers = obj.host ? [objectMarker(obj.host.id), scMarker] : [scMarker];
       }
-
       out.push({
         offset: obj.to,
-        assoc: 1,
         slotKey,
         leftMarkers: [...clusterMarkers],
         hostMarker: clusterHost ? objectMarker(clusterHost.id) : undefined,
@@ -340,7 +258,6 @@ function collectListStops(
       }
       out.push({
         offset: obj.to,
-        assoc: 1,
         slotKey,
         leftMarkers: [...clusterMarkers],
         hostMarker: obj.host ? objectMarker(obj.host.id) : undefined,
@@ -353,7 +270,6 @@ function collectListStops(
     if (obj.kind === "atom" && obj.text === "'" && obj.host) {
       out.push({
         offset: obj.to,
-        assoc: 1,
         slotKey,
         leftMarkers: [...clusterMarkers],
         hostMarker: objectMarker(obj.host.id),
@@ -367,7 +283,6 @@ function collectListStops(
     clusterMarkers = [marker];
     out.push({
       offset: obj.to,
-      assoc: 1,
       slotKey,
       leftMarkers: [marker],
       rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
@@ -376,9 +291,7 @@ function collectListStops(
 }
 
 /**
- * Generates the ordered sequence of visual caret stops for `tree` in pre-order.
- * Every normal stop aligns with `JumpSegment` boundaries; brace-less scripts (`x_2`)
- * expand into virtual inner stops distinguished by CM6 `assoc` (-1 vs 1).
+ * Generates the ordered sequence of visual caret geometry stops for `tree` in pre-order.
  */
 export function collectCaretStops(tree: MathTree): CaretStop[] {
   const stops: CaretStop[] = [];
@@ -388,78 +301,23 @@ export function collectCaretStops(tree: MathTree): CaretStop[] {
 }
 
 /**
- * Finds the best matching caret stop index for a `(relPos, assoc)` cursor position.
- * Exact `(offset, assoc)` match wins; otherwise exact offset prefers `assoc: 1`,
- * and non-stop offsets snap to the nearest stop.
+ * Finds the best matching caret stop index for `relPos`.
+ * Exact offset match wins; non-stop offsets snap to the nearest stop.
  */
-export function findCaretStopIndex(
-  stops: readonly CaretStop[],
-  relPos: number,
-  assoc = 1
-): number {
+export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
   if (stops.length === 0) return -1;
 
-  const normAssoc: -1 | 1 = assoc < 0 ? -1 : 1;
-  let sameOffsetIdx = -1;
   let bestIdx = 0;
   let bestDist = Infinity;
 
   for (let i = 0; i < stops.length; i++) {
-    const s = stops[i];
-    if (s.offset === relPos) {
-      if (s.assoc === normAssoc) return i;
-      if (sameOffsetIdx === -1 || s.assoc === 1) sameOffsetIdx = i;
-    }
-    const dist = Math.abs(s.offset - relPos);
+    const dist = Math.abs(stops[i].offset - relPos);
+    if (dist === 0) return i;
     if (dist < bestDist) {
       bestDist = dist;
       bestIdx = i;
     }
   }
 
-  return sameOffsetIdx !== -1 ? sameOffsetIdx : bestIdx;
-}
-
-/**
- * Steps one stop left (`-1`) or right (`1`) from `(relPos, assoc)`.
- * Returns `null` when stepping past the first or last stop (signaling math-block exit).
- */
-export function stepCaretStop(
-  stops: readonly CaretStop[],
-  relPos: number,
-  assoc: number,
-  dir: -1 | 1
-): CaretStop | null {
-  const idx = findCaretStopIndex(stops, relPos, assoc);
-  if (idx === -1) return null;
-  const next = idx + dir;
-  if (next < 0 || next >= stops.length) return null;
-  return stops[next];
-}
-
-/**
- * Plans an atomic brace-upgrade edit when inserting text inside a brace-less script
- * virtual slot (e.g. `x_2|` + `"3"` -> `x_{23|}`, `x_|2` + `"a"` -> `x_{a|2}`).
- */
-export function planBracelessScriptUpgrade(
-  source: string,
-  stop: CaretStop,
-  insertText: string,
-  cursorOffsetInInsert = insertText.length
-): BracelessUpgradeEdit | null {
-  const vs = stop.virtualScript;
-  if (!vs) return null;
-
-  const body = source.slice(vs.bodyFrom, vs.bodyTo);
-  const relInBody = Math.max(0, Math.min(body.length, stop.offset - vs.bodyFrom));
-  const nextBody = body.slice(0, relInBody) + insertText + body.slice(relInBody);
-  const replacement = `${vs.op}{${nextBody}}`;
-  const anchor = vs.wordFrom + 2 + relInBody + cursorOffsetInInsert;
-
-  return {
-    from: vs.wordFrom,
-    to: vs.wordTo,
-    insert: replacement,
-    anchor,
-  };
+  return bestIdx;
 }
