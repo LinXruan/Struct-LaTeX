@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { buildMathTree } from "../../src/parser/builder";
+import { collectCaretStops } from "../../src/visual/caretModel";
+import {
+  isFullFormulaSelection,
+  resolveObjectSelectionAtOffset,
+  resolveShiftHomeEnd,
+  resolveStructuralSelection,
+  resolveVisualSelectAll,
+  stepStructuralSelection,
+} from "../../src/visual/selectionModel";
+import {
+  collectSelectedVisualRuns,
+  extractSelectionLatex,
+  resolveSelectionDeleteSpan,
+  resolveSelectionReplaceSpan,
+} from "../../src/visual/selectionOps";
+
+describe("Visual structural selection model (LCA normalization & stepping)", () => {
+  it("keeps same-slot sibling selections aligned and preserves direction", () => {
+    const src = "a + b + c";
+    const tree = buildMathTree(src);
+
+    // Select `a + `
+    const fwd = resolveStructuralSelection(tree, 0, 4);
+    assert.ok(fwd);
+    assert.equal(src.slice(fwd.from, fwd.to), "a + ");
+    assert.equal(fwd.anchor, 0);
+    assert.equal(fwd.head, 4);
+
+    // Backward selection `+ b`
+    const bwd = resolveStructuralSelection(tree, 6, 2);
+    assert.ok(bwd);
+    assert.equal(src.slice(bwd.from, bwd.to), "+ b ");
+    assert.equal(bwd.anchor, bwd.to);
+    assert.equal(bwd.head, bwd.from);
+  });
+
+  it("lifts cross-slot selections via LCA to enclose the whole parent bracket", () => {
+    const src = "a + \\frac{1+2}{3+4} + b";
+    const tree = buildMathTree(src);
+    const numMid = src.indexOf("+2");
+    const denMid = src.indexOf("+4");
+
+    // Numerator -> denominator lifts to entire `\frac{1+2}{3+4}`
+    const crossSlots = resolveStructuralSelection(tree, numMid, denMid);
+    assert.ok(crossSlots);
+    assert.equal(extractSelectionLatex(tree, crossSlots.from, crossSlots.to), "\\frac{1+2}{3+4}");
+
+    // Numerator -> outside `+ b` lifts fraction and extends to `b`
+    const crossOut = resolveStructuralSelection(tree, numMid, src.length);
+    assert.ok(crossOut);
+    assert.equal(extractSelectionLatex(tree, crossOut.from, crossOut.to), "\\frac{1+2}{3+4} + b");
+  });
+
+  it("treats host and scripts as independent siblings (Option A) and steps cleanly", () => {
+    const src = "x_{1}^{2} + y";
+    const tree = buildMathTree(src);
+
+    // Step 1: `x` alone
+    const s1 = stepStructuralSelection(tree, 0, 0, 1);
+    assert.ok(s1);
+    assert.equal(src.slice(s1.anchor, s1.head), "x");
+
+    // Step 2: `x_{1}` (jumps over `_{1}` bracket without descending inside)
+    const s2 = stepStructuralSelection(tree, s1.anchor, s1.head, 1);
+    assert.ok(s2);
+    assert.equal(src.slice(s2.anchor, s2.head), "x_{1}");
+
+    // Step 3: `x_{1}^{2}`
+    const s3 = stepStructuralSelection(tree, s2.anchor, s2.head, 1);
+    assert.ok(s3);
+    assert.equal(extractSelectionLatex(tree, s3.anchor, s3.head), "x_{1}^{2}");
+
+    // Shrinking back collapses cleanly
+    const back1 = stepStructuralSelection(tree, s2.anchor, s2.head, -1);
+    assert.ok(back1);
+    assert.equal(src.slice(back1.anchor, back1.head), "x");
+    const back0 = stepStructuralSelection(tree, back1.anchor, back1.head, -1);
+    assert.deepEqual(back0, { anchor: 0, head: 0 });
+  });
+
+  it("lifts to parent bracket at slot edge and stays inside formula at root boundary", () => {
+    const src = "a + \\frac{1+2}{3}";
+    const tree = buildMathTree(src);
+    const numPlus = src.indexOf("+2");
+
+    // Inside numerator: select `+`, then `+2`, then lift to whole `\frac{1+2}{3}`, then stop at root end
+    const st1 = stepStructuralSelection(tree, numPlus, numPlus, 1);
+    assert.ok(st1);
+    assert.equal(src.slice(st1.anchor, st1.head), "+");
+
+    const st2 = stepStructuralSelection(tree, st1.anchor, st1.head, 1);
+    assert.ok(st2);
+    assert.equal(src.slice(st2.anchor, st2.head), "+2");
+
+    const st3 = stepStructuralSelection(tree, st2.anchor, st2.head, 1);
+    assert.ok(st3);
+    assert.equal(st3.lifted, true);
+    assert.equal(src.slice(st3.anchor, st3.head), "\\frac{1+2}{3}");
+
+    // At root right edge: stays inside formula (returns null)
+    const st4 = stepStructuralSelection(tree, st3.anchor, st3.head, 1);
+    assert.equal(st4, null);
+
+    // At root left edge: stays inside formula (returns null)
+    assert.equal(stepStructuralSelection(tree, 0, 0, -1), null);
+  });
+
+  it("keeps invisible modifiers like \\limits attached to their host unit", () => {
+    const src = "\\sum\\limits_{i=1}^{n} x";
+    const tree = buildMathTree(src);
+
+    const s1 = stepStructuralSelection(tree, 0, 0, 1);
+    assert.ok(s1);
+    assert.equal(src.slice(s1.anchor, s1.head), "\\sum\\limits");
+  });
+
+  it("supports Shift+Home / Shift+End slot-first then formula-edge expansion", () => {
+    const src = "a + \\frac{1+2}{3} + b";
+    const tree = buildMathTree(src);
+    const stops = collectCaretStops(tree);
+    const numPlus = src.indexOf("+2");
+
+    // 1st Shift+End -> end of numerator
+    const r1 = resolveShiftHomeEnd(tree, stops, numPlus, numPlus, true);
+    assert.ok(r1);
+    assert.equal(src.slice(r1.anchor, r1.head), "+2");
+
+    // 2nd Shift+End -> lifts to end of formula
+    const r2 = resolveShiftHomeEnd(tree, stops, r1.anchor, r1.head, true);
+    assert.ok(r2);
+    assert.equal(src.slice(r2.anchor, r2.head), "\\frac{1+2}{3} + b");
+  });
+
+  it("resolves progressive 3-level Select All (cell -> slot -> formula -> document)", () => {
+    const src = "A = \\begin{bmatrix} 1+2 & 3 \\\\ 4 & 5 \\end{bmatrix}";
+    const tree = buildMathTree(src);
+    const pos = src.indexOf("+2");
+
+    // Level 1: current matrix cell `1+2`
+    const lv1 = resolveVisualSelectAll(tree, pos, pos);
+    assert.equal(lv1.kind, "range");
+    assert.equal(extractSelectionLatex(tree, lv1.from, lv1.to), "1+2");
+
+    // Level 2: whole matrix body slot
+    const lv2 = resolveVisualSelectAll(tree, lv1.from, lv1.to);
+    assert.equal(lv2.kind, "range");
+    assert.equal(extractSelectionLatex(tree, lv2.from, lv2.to), "1+2 & 3 \\\\ 4 & 5");
+
+    // Level 3: entire formula
+    const lv3 = resolveVisualSelectAll(tree, lv2.from, lv2.to);
+    assert.equal(lv3.kind, "range");
+    assert.equal(isFullFormulaSelection(tree, lv3.from, lv3.to), true);
+
+    // Level 4: hand off to Obsidian full-document Select All
+    const lv4 = resolveVisualSelectAll(tree, lv3.from, lv3.to);
+    assert.deepEqual(lv4, { kind: "document" });
+
+    // Empty formula hands off directly to document
+    const emptyTree = buildMathTree("");
+    assert.deepEqual(resolveVisualSelectAll(emptyTree, 0, 0), { kind: "document" });
+  });
+
+  it("selects semantic words in \\text{} and digit runs in math on double-click / long-press", () => {
+    const mathSrc = "x + 1234 + \\sin y";
+    const mathTree = buildMathTree(mathSrc);
+    const digitSel = resolveObjectSelectionAtOffset(mathTree, mathSrc.indexOf("2"));
+    assert.ok(digitSel);
+    assert.equal(extractSelectionLatex(mathTree, digitSel.from, digitSel.to), "1234");
+
+    const cmdSel = resolveObjectSelectionAtOffset(mathTree, mathSrc.indexOf("\\sin"));
+    assert.ok(cmdSel);
+    assert.equal(extractSelectionLatex(mathTree, cmdSel.from, cmdSel.to), "\\sin");
+
+    const textSrc = "\\text{hello world}";
+    const textTree = buildMathTree(textSrc);
+    const wordSel = resolveObjectSelectionAtOffset(textTree, textSrc.indexOf("llo"));
+    assert.ok(wordSel);
+    assert.equal(textSrc.slice(wordSel.from, wordSel.to), "hello");
+  });
+});
+
+describe("Visual selection operations (delete, replace, clipboard, highlight runs)", () => {
+  it("absorbs dangling separator whitespace on end-of-container delete, but preserves it on replace", () => {
+    const src = "a + b";
+    const tree = buildMathTree(src);
+    const bFrom = src.indexOf("b");
+
+    // Delete `b` -> absorbs trailing space of `+` so inline `$a +$` stays renderable
+    const delSpan = resolveSelectionDeleteSpan(tree, bFrom, src.length);
+    assert.ok(delSpan);
+    assert.equal(src.slice(0, delSpan.from) + src.slice(delSpan.to), "a +");
+
+    // Replace `\sin` in `\sin x` with `\cos` -> keeps separator space (`\cos x`)
+    const trigSrc = "\\sin x";
+    const trigTree = buildMathTree(trigSrc);
+    const repSpan = resolveSelectionReplaceSpan(trigTree, 0, 5);
+    assert.ok(repSpan);
+    assert.equal(
+      trigSrc.slice(0, repSpan.from) + "\\cos" + trigSrc.slice(repSpan.to),
+      "\\cos x"
+    );
+  });
+
+  it("preserves exact spaces inside \\text{} slots for copy, delete, and replace", () => {
+    const src = "\\text{foo bar}";
+    const tree = buildMathTree(src);
+    const spacePos = src.indexOf(" ");
+
+    assert.equal(extractSelectionLatex(tree, spacePos - 3, spacePos + 1), "foo ");
+    const delSpan = resolveSelectionDeleteSpan(tree, spacePos + 1, spacePos + 4);
+    assert.deepEqual(delSpan, { from: spacePos + 1, to: spacePos + 4 });
+  });
+
+  it("splits multi-line selections at \\\\ into separate visual highlight runs and includes bracket descendants", () => {
+    const src = "a + (\\frac{1}{2}) \\\\ b + c";
+    const tree = buildMathTree(src);
+    const runs = collectSelectedVisualRuns(tree, 0, src.length);
+
+    assert.equal(runs.length, 2);
+    assert.ok(runs[0].markers.length >= 4); // `a`, `+`, `(...)`, `\frac`, `1`, `2`
+    assert.ok(runs[1].markers.length >= 3); // `b`, `+`, `c`
+  });
+});

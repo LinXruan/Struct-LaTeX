@@ -1,0 +1,134 @@
+import { CaretStop, findCaretStopIndex } from "../../visual/caretModel";
+import { VisualSelectionRun } from "../../visual/selectionOps";
+import { CaretRect, computeCaretRect, MeasuredGeometry, RelativeRect } from "./geometryMap";
+
+export interface SelectionVisualRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface SelectionOverlayGeometry {
+  rects: SelectionVisualRect[];
+  startCaret: CaretRect;
+  endCaret: CaretRect;
+  bounds: SelectionVisualRect;
+}
+
+function caretAtOffset(
+  stops: readonly CaretStop[],
+  offset: number,
+  geom: MeasuredGeometry
+): CaretRect {
+  const idx = findCaretStopIndex(stops, offset);
+  const stop = stops[idx] ?? stops[0];
+  if (!stop) {
+    return {
+      left: geom.contentRect.left,
+      top: geom.contentRect.top,
+      height: Math.max(10, geom.baseFontPx),
+      width: 1.5,
+    };
+  }
+  return computeCaretRect(stop, geom);
+}
+
+function unionSelectionRects(rects: readonly SelectionVisualRect[]): SelectionVisualRect {
+  let minL = Infinity;
+  let minT = Infinity;
+  let maxR = -Infinity;
+  let maxB = -Infinity;
+
+  for (const r of rects) {
+    if (r.left < minL) minL = r.left;
+    if (r.top < minT) minT = r.top;
+    if (r.left + r.width > maxR) maxR = r.left + r.width;
+    if (r.top + r.height > maxB) maxB = r.top + r.height;
+  }
+
+  return {
+    left: minL,
+    top: minT,
+    width: Math.max(2, maxR - minL),
+    height: Math.max(6, maxB - minT),
+  };
+}
+
+function computeRunRect(
+  run: VisualSelectionRun,
+  stops: readonly CaretStop[],
+  geom: MeasuredGeometry
+): SelectionVisualRect {
+  let minL = Infinity;
+  let minT = Infinity;
+  let maxR = -Infinity;
+  let maxB = -Infinity;
+  let maxFont = 0;
+  let found = false;
+
+  for (const marker of run.markers) {
+    const r: RelativeRect | undefined = geom.rects.get(marker);
+    if (!r) continue;
+    found = true;
+    if (r.left < minL) minL = r.left;
+    if (r.top < minT) minT = r.top;
+    if (r.right > maxR) maxR = r.right;
+    if (r.bottom > maxB) maxB = r.bottom;
+    if (r.fontPx > maxFont) maxFont = r.fontPx;
+  }
+
+  if (found) {
+    const fontPx = maxFont > 0 ? maxFont : geom.baseFontPx;
+    const minH = Math.max(6, fontPx);
+    let top = minT;
+    let height = maxB - minT;
+    if (height < minH) {
+      const midY = (minT + maxB) / 2;
+      top = midY - minH / 2;
+      height = minH;
+    }
+    const padX = 1;
+    return {
+      left: minL - padX,
+      top,
+      width: Math.max(4, maxR - minL + padX * 2),
+      height,
+    };
+  }
+
+  // Fallback for marker-less selections (e.g. bare `'` prime or `&` / `\\` separator)
+  const startC = caretAtOffset(stops, run.startOffset, geom);
+  const endC = caretAtOffset(stops, run.endOffset, geom);
+  const left = Math.min(startC.left, endC.left);
+  const right = Math.max(startC.left, endC.left);
+  const top = Math.min(startC.top, endC.top);
+  const bottom = Math.max(startC.top + startC.height, endC.top + endC.height);
+  return {
+    left: left - 1,
+    top,
+    width: Math.max(6, right - left + 2),
+    height: Math.max(6, bottom - top),
+  };
+}
+
+/**
+ * Computes per-row visual highlight rectangles, start/end handle anchors, and overall
+ * bounding box for a non-empty normalized visual selection.
+ */
+export function computeSelectionOverlay(
+  runs: readonly VisualSelectionRun[],
+  stops: readonly CaretStop[],
+  selFrom: number,
+  selTo: number,
+  geom: MeasuredGeometry
+): SelectionOverlayGeometry | null {
+  if (selTo <= selFrom || runs.length === 0) return null;
+
+  const rects = runs.map((run) => computeRunRect(run, stops, geom));
+  const startCaret = caretAtOffset(stops, selFrom, geom);
+  const endCaret = caretAtOffset(stops, selTo, geom);
+  const bounds = unionSelectionRects(rects);
+
+  return { rects, startCaret, endCaret, bounds };
+}

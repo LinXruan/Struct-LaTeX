@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeCaretRect, MeasuredGeometry, RelativeRect } from "../../src/editor/visual/geometryMap";
+import { computeSelectionOverlay } from "../../src/editor/visual/selectionGeometry";
 import { CaretStop } from "../../src/visual/caretModel";
 
 function mkRect(
@@ -123,4 +124,53 @@ test("tall structures still stretch caret while short operators do not over-adop
   const fracNumRect = computeCaretRect(fracNumStop, geom);
   assert.equal(fracNumRect.height, 11.3);
   assert.equal(fracNumRect.width, 1.2);
+});
+
+test("computeSelectionOverlay builds per-row highlight rects, handle anchors, and prime fallback", () => {
+  const baseFontPx = 16;
+  const geom: MeasuredGeometry = {
+    baseFontPx,
+    contentRect: mkRect(0, 0, 120, 48, baseFontPx),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(10, 4, 10, 12, 16)], // row 1 `a`
+      ["mjx-sl-id-2", mkRect(26, 9, 10, 3, 16)], // row 1 `=` (short operator)
+      ["mjx-sl-id-3", mkRect(10, 28, 12, 12, 16)], // row 2 `b`
+    ]),
+  };
+  const stops: CaretStop[] = [
+    { offset: 0, slotKey: "root-c0", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+    { offset: 2, slotKey: "root-c0", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+    { offset: 4, slotKey: "root-c0", leftMarkers: ["mjx-sl-id-2"] },
+    { offset: 7, slotKey: "root-c1", leftMarkers: [], rightMarker: "mjx-sl-id-3" },
+    { offset: 8, slotKey: "root-c1", leftMarkers: ["mjx-sl-id-3"] },
+  ];
+
+  const multiLine = computeSelectionOverlay(
+    [
+      { startOffset: 0, endOffset: 4, markers: ["mjx-sl-id-1", "mjx-sl-id-2"] },
+      { startOffset: 7, endOffset: 8, markers: ["mjx-sl-id-3"] },
+    ],
+    stops,
+    0,
+    8,
+    geom
+  );
+  assert.ok(multiLine);
+  assert.equal(multiLine.rects.length, 2);
+  assert.equal(multiLine.rects[0].height, 16); // meets local fontPx floor
+  assert.ok(multiLine.rects[1].top > multiLine.rects[0].top);
+  assert.equal(multiLine.startCaret.left, 10);
+  assert.equal(multiLine.endCaret.left, 22);
+
+  // Marker-less run fallback (e.g. bare prime or separator)
+  const fallback = computeSelectionOverlay(
+    [{ startOffset: 2, endOffset: 4, markers: [] }],
+    stops,
+    2,
+    4,
+    geom
+  );
+  assert.ok(fallback);
+  assert.equal(fallback.rects.length, 1);
+  assert.ok(fallback.rects[0].width >= 6);
 });

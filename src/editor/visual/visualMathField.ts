@@ -7,6 +7,7 @@ import { buildMathTree } from "../../parser/builder";
 import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
+import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { ensureMathJax } from "../mathJaxCache";
 import {
   analyzeMathRegion,
@@ -180,11 +181,14 @@ function computeVisualFieldValue(
   if (state.selection.ranges.length !== 1) return EMPTY_FIELD_VALUE;
 
   const sel = state.selection.main;
-  if (!sel.empty) return EMPTY_FIELD_VALUE;
-
-  const region = findActiveVisualRegion(state, sel.head);
+  const region = findActiveVisualRegion(state, sel.from);
   if (!region) {
-    return buildPassiveBoundaryFieldValue(state, sel.head, options, failedBlockKey);
+    return sel.empty
+      ? buildPassiveBoundaryFieldValue(state, sel.head, options, failedBlockKey)
+      : EMPTY_FIELD_VALUE;
+  }
+  if (!sel.empty && (sel.from < region.contentFrom || sel.to > region.contentTo)) {
+    return EMPTY_FIELD_VALUE;
   }
 
   const source = state.doc.sliceString(region.contentFrom, region.contentTo);
@@ -205,6 +209,16 @@ function computeVisualFieldValue(
   const stops = collectCaretStops(tree);
   const relPos = sel.head - region.contentFrom;
   const caretStopIdx = findCaretStopIndex(stops, relPos);
+  const normSel = sel.empty
+    ? null
+    : resolveStructuralSelection(
+        tree,
+        sel.anchor - region.contentFrom,
+        sel.head - region.contentFrom
+      );
+  const selection = normSel
+    ? { anchor: normSel.anchor, head: normSel.head, from: normSel.from, to: normSel.to }
+    : null;
   const isBlockWidget = shouldUseBlockReplace(state.doc, region);
 
   const widget = new VisualMathWidget({
@@ -213,6 +227,7 @@ function computeVisualFieldValue(
     annotatedTex: annotated.tex,
     stops,
     caretStopIdx: Math.max(0, caretStopIdx),
+    selection,
     blockKey,
     isBlockWidget,
     runtime,
@@ -422,12 +437,20 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
     class {
       private readonly onMouseDownCapture: (event: MouseEvent) => void;
       private readonly onClickCapture: (event: MouseEvent) => void;
+      private pendingDragCleanup: (() => void) | null = null;
       private normalizeScheduled = false;
 
       constructor(private readonly view: EditorView) {
         void ensureMathJax();
         this.syncClasses(view);
         this.scheduleActiveNormalization(view, false);
+
+        const clearPendingDrag = (): void => {
+          if (this.pendingDragCleanup) {
+            this.pendingDragCleanup();
+            this.pendingDragCleanup = null;
+          }
+        };
 
         const interceptMathPointer = (event: MouseEvent, isClick: boolean): void => {
           if (!options.isEnabled() || event.button !== 0) return;
@@ -441,6 +464,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
           const mathEl = target.closest(".sl-passive-math, .math, .math-block");
           if (!mathEl) {
             if (!isClick) {
+              clearPendingDrag();
               pendingClicks.delete(view);
               wantsFocusMap.set(view, false);
             }
@@ -458,11 +482,37 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
           event.stopPropagation();
           if (isClick) return;
 
-          pendingClicks.set(view, {
+          clearPendingDrag();
+          const pending: PendingClickCoords = {
             clientX: event.clientX,
             clientY: event.clientY,
             at: Date.now(),
-          });
+            pointerDown: !options.bridgeConfig.isMobile,
+          };
+          pendingClicks.set(view, pending);
+
+          if (pending.pointerDown) {
+            const win = view.dom.ownerDocument.defaultView ?? window;
+            const onMove = (ev: MouseEvent): void => {
+              if ((ev.buttons & 1) === 0) {
+                onUp();
+                return;
+              }
+              pending.dragClientX = ev.clientX;
+              pending.dragClientY = ev.clientY;
+            };
+            const onUp = (): void => {
+              pending.pointerDown = false;
+              clearPendingDrag();
+            };
+            win.addEventListener("mousemove", onMove, true);
+            win.addEventListener("mouseup", onUp, true);
+            this.pendingDragCleanup = () => {
+              win.removeEventListener("mousemove", onMove, true);
+              win.removeEventListener("mouseup", onUp, true);
+            };
+          }
+
           enterRegionAtBoundary(view, region, false, true);
         };
 
@@ -483,6 +533,10 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
       }
 
       destroy(): void {
+        if (this.pendingDragCleanup) {
+          this.pendingDragCleanup();
+          this.pendingDragCleanup = null;
+        }
         this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
         this.view.contentDOM.removeEventListener("click", this.onClickCapture, true);
       }

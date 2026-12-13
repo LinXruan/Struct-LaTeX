@@ -20,8 +20,10 @@ import {
 import { createSmartInputExtension, SmartInputProvider } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
 import { VisualEditorFocusBridge } from "./editor/visual/visualEditorFocusBridge";
+import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualInputBridge";
 import {
   createVisualMathExtension,
+  isVisualMathActive,
   refreshVisualMathEffect,
 } from "./editor/visual/visualMathField";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
@@ -180,6 +182,7 @@ export default class StructLatexPlugin extends Plugin {
         bridgeConfig: {
           getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
           isMac: Platform.isMacOS,
+          isMobile: Platform.isMobile,
           smartInput: smartInputProvider,
           smartJumps: jumpOptionsList,
           smartBackspace: backspaceOptions,
@@ -224,7 +227,14 @@ export default class StructLatexPlugin extends Plugin {
       editorCallback: (editor) => {
         if (!this.settings.smartBackspaceEnabled) return;
         const cm = (editor as unknown as { cm?: EditorView })?.cm;
-        if (cm) executeSmartBackspace(cm, this.settings.parseAmbiguousBars);
+        if (!cm) return;
+        if (
+          isVisualMathActive(cm.state) &&
+          executeVisualDeleteSelectionIfInsideMath(cm, this.settings.parseAmbiguousBars)
+        ) {
+          return;
+        }
+        executeSmartBackspace(cm, this.settings.parseAmbiguousBars);
       },
     });
 

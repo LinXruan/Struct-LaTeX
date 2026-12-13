@@ -13,25 +13,38 @@ import {
   MeasuredGeometry,
   measureVisualGeometry,
 } from "./geometryMap";
+import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
 import {
   classifyProxyBeforeInput,
   classifyProxyInput,
   executeVisualBackspace,
+  executeVisualCut,
   executeVisualEnter,
+  executeVisualSelectAll,
+  getVisualSelectionCopyText,
   handleVisualKeydown,
   handleVisualTextInput,
   ProxyActionKind,
-  resetProxyTextarea,
   stripProxySentinel,
   VisualActiveContext,
   VisualBridgeConfig,
 } from "./visualInputBridge";
-import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
+import { VisualSelectionOverlay } from "./visualSelectionOverlay";
 
 export interface PendingClickCoords {
   clientX: number;
   clientY: number;
   at: number;
+  pointerDown?: boolean;
+  dragClientX?: number;
+  dragClientY?: number;
+}
+
+export interface VisualWidgetSelection {
+  anchor: number;
+  head: number;
+  from: number;
+  to: number;
 }
 
 export interface VisualWidgetRuntime {
@@ -51,6 +64,7 @@ export interface VisualMathWidgetData {
   annotatedTex: string;
   stops: readonly CaretStop[];
   caretStopIdx: number;
+  selection: VisualWidgetSelection | null;
   blockKey: string;
   isBlockWidget: boolean;
   runtime: VisualWidgetRuntime;
@@ -63,6 +77,7 @@ interface WidgetDomState {
   contentEl: HTMLElement;
   caretEl: HTMLElement;
   proxyEl: HTMLTextAreaElement;
+  overlay: VisualSelectionOverlay;
   isBlockWidget: boolean;
   renderedTex: string | null;
   renderedDisplay: boolean | null;
@@ -84,14 +99,14 @@ function activeContextOf(w: VisualMathWidget): VisualActiveContext {
 }
 
 function positionCaretAndProxy(state: WidgetDomState): void {
-  const { widget, root, caretEl, proxyEl } = state;
+  const { widget, root, caretEl, overlay } = state;
   if (!root.isConnected) return;
 
   if (!state.geom) {
     state.geom = measureVisualGeometry(root, state.contentEl);
   }
 
-  const { stops, caretStopIdx } = widget.data;
+  const { stops, caretStopIdx, selection } = widget.data;
   const stop = stops[caretStopIdx] ?? stops[0];
   if (!stop) return;
 
@@ -100,14 +115,15 @@ function positionCaretAndProxy(state: WidgetDomState): void {
   caretEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
   caretEl.style.setProperty("--sl-caret-h", `${rect.height}px`);
   caretEl.style.setProperty("--sl-caret-w", `${rect.width}px`);
-  proxyEl.style.setProperty("--sl-caret-x", `${rect.left}px`);
-  proxyEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
-  proxyEl.style.setProperty("--sl-caret-h", `${rect.height}px`);
 
-  // Briefly restart blink so caret stays visible during active motion
-  caretEl.classList.remove("sl-caret-blink");
-  void caretEl.offsetWidth;
-  caretEl.classList.add("sl-caret-blink");
+  overlay.syncVisualAndProxy(rect, state.geom);
+
+  if (!selection) {
+    // Briefly restart blink so caret stays visible during active motion
+    caretEl.classList.remove("sl-caret-blink");
+    void caretEl.offsetWidth;
+    caretEl.classList.add("sl-caret-blink");
+  }
 }
 
 function consumePendingClickIfAny(state: WidgetDomState): void {
@@ -124,14 +140,26 @@ function consumePendingClickIfAny(state: WidgetDomState): void {
     pending.clientX,
     pending.clientY
   );
-  if (idx < 0 || idx === widget.data.caretStopIdx) return;
+  if (idx < 0) return;
 
   const stop = widget.data.stops[idx];
-  view.dispatch({
-    selection: { anchor: widget.data.region.contentFrom + stop.offset },
-    scrollIntoView: true,
-    userEvent: "select.struct-latex",
-  });
+  if (idx !== widget.data.caretStopIdx) {
+    view.dispatch({
+      selection: { anchor: widget.data.region.contentFrom + stop.offset },
+      scrollIntoView: true,
+      userEvent: "select.struct-latex",
+    });
+  }
+
+  if (pending.pointerDown) {
+    state.overlay.startMouseDrag(
+      stop.offset,
+      pending.clientX,
+      pending.clientY,
+      pending.dragClientX,
+      pending.dragClientY
+    );
+  }
 }
 
 function renderWidgetMath(state: WidgetDomState): void {
@@ -184,15 +212,15 @@ function renderWidgetMath(state: WidgetDomState): void {
 }
 
 function focusProxyElement(state: WidgetDomState): void {
-  const { widget, view, proxyEl, root } = state;
+  const { widget, view, proxyEl, root, overlay } = state;
   if (!proxyEl.isConnected) return;
   widget.data.runtime.ensureFocusBridge(view);
   if (root.ownerDocument.activeElement !== proxyEl) {
-    proxyEl.focus({ preventScroll: true });
+    overlay.runSuppressed(() => {
+      proxyEl.focus({ preventScroll: true });
+    });
   }
-  if (!state.composing) {
-    resetProxyTextarea(proxyEl);
-  }
+  overlay.syncProxyMirrorOnly();
   root.classList.add("is-focused");
 }
 
@@ -207,55 +235,42 @@ function focusProxyIfWanted(state: WidgetDomState): void {
 }
 
 function bindWidgetEvents(state: WidgetDomState): void {
-  const { root, proxyEl, view } = state;
+  const { root, contentEl, proxyEl, overlay } = state;
 
   const returnFocusToEditor = (): void => {
-    state.widget.data.runtime.setWantsFocus(view, false);
-    view.focus();
+    state.widget.data.runtime.setWantsFocus(state.view, false);
+    state.view.focus();
   };
-
-  root.addEventListener("mousedown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (!state.geom) {
-      state.geom = measureVisualGeometry(root, state.contentEl);
-    }
-    const idx = hitTestCaretStop(
-      state.widget.data.stops,
-      state.geom,
-      root.getBoundingClientRect(),
-      event.clientX,
-      event.clientY
-    );
-    if (idx >= 0) {
-      const stop = state.widget.data.stops[idx];
-      view.dispatch({
-        selection: { anchor: state.widget.data.region.contentFrom + stop.offset },
-        scrollIntoView: true,
-        userEvent: "select.struct-latex",
-      });
-    }
-
-    state.widget.data.runtime.setWantsFocus(view, true);
-    focusProxyElement(state);
-  });
 
   // Fallback for mobile WebViews (e.g. iOS WKWebView) that only honor `.focus()` during `click`
   root.addEventListener("click", (event) => {
     event.stopPropagation();
+    const target = event.target as Node | null;
+    if (target && (overlay.startHandleEl.contains(target) || overlay.endHandleEl.contains(target))) {
+      return;
+    }
     if (root.ownerDocument.activeElement !== proxyEl) {
-      state.widget.data.runtime.setWantsFocus(view, true);
+      state.widget.data.runtime.setWantsFocus(state.view, true);
       focusProxyElement(state);
     }
   });
 
+  // Reposition caret, selection highlights, handles, and proxy when wide block math scrolls
+  contentEl.addEventListener(
+    "scroll",
+    () => {
+      if (!root.isConnected) return;
+      state.geom = null;
+      positionCaretAndProxy(state);
+    },
+    { capture: true, passive: true }
+  );
+
   proxyEl.addEventListener("focus", () => {
-    state.widget.data.runtime.ensureFocusBridge(view);
+    state.widget.data.runtime.ensureFocusBridge(state.view);
     root.classList.add("is-focused");
-    state.widget.data.runtime.setWantsFocus(view, true);
-    if (!state.composing) resetProxyTextarea(proxyEl);
+    state.widget.data.runtime.setWantsFocus(state.view, true);
+    overlay.syncProxyMirrorOnly();
   });
 
   proxyEl.addEventListener("blur", (event) => {
@@ -263,14 +278,14 @@ function bindWidgetEvents(state: WidgetDomState): void {
     if (next && root.contains(next)) return;
     if (next && typeof next.closest === "function" && next.closest(".mobile-toolbar")) return;
     root.classList.remove("is-focused");
-    if (next === view.contentDOM) return;
-    state.widget.data.runtime.setWantsFocus(view, false);
+    if (next === state.view.contentDOM) return;
+    state.widget.data.runtime.setWantsFocus(state.view, false);
   });
 
   proxyEl.addEventListener("keydown", (event) => {
     handleVisualKeydown(
       event,
-      view,
+      state.view,
       activeContextOf(state.widget),
       state.geom,
       state.widget.data.runtime.bridgeConfig,
@@ -285,10 +300,10 @@ function bindWidgetEvents(state: WidgetDomState): void {
   proxyEl.addEventListener("compositionend", () => {
     state.composing = false;
     const committed = stripProxySentinel(proxyEl.value);
-    resetProxyTextarea(proxyEl);
+    overlay.resetProxyToSentinel();
     if (committed) {
       handleVisualTextInput(
-        view,
+        state.view,
         committed,
         activeContextOf(state.widget),
         state.widget.data.runtime.bridgeConfig,
@@ -312,37 +327,55 @@ function bindWidgetEvents(state: WidgetDomState): void {
         state.suppressNextInputKind = null;
       }
     });
-    resetProxyTextarea(proxyEl);
+    overlay.resetProxyToSentinel();
     if (decision.action === "backspace") {
-      executeVisualBackspace(view, state.widget.data.runtime.bridgeConfig);
+      executeVisualBackspace(
+        state.view,
+        state.widget.data.runtime.bridgeConfig,
+        state.widget.data.region
+      );
     } else {
-      executeVisualEnter(view, activeContextOf(state.widget));
+      executeVisualEnter(
+        state.view,
+        activeContextOf(state.widget),
+        state.widget.data.runtime.bridgeConfig
+      );
     }
   });
 
   proxyEl.addEventListener("input", (event) => {
     const inputType = (event as InputEvent).inputType ?? "";
+    const hadSelectionMirror = overlay.hasSelectionMirror();
     const decision = classifyProxyInput(
       proxyEl.value,
       inputType,
       state.composing,
-      state.suppressNextInputKind
+      state.suppressNextInputKind,
+      hadSelectionMirror
     );
     state.suppressNextInputKind = null;
 
     if (decision.kind === "ignore") {
-      if (!state.composing) resetProxyTextarea(proxyEl);
+      if (!state.composing) overlay.syncProxyMirrorOnly();
       return;
     }
 
-    resetProxyTextarea(proxyEl);
+    overlay.resetProxyToSentinel();
     if (decision.kind === "backspace") {
-      executeVisualBackspace(view, state.widget.data.runtime.bridgeConfig);
+      executeVisualBackspace(
+        state.view,
+        state.widget.data.runtime.bridgeConfig,
+        state.widget.data.region
+      );
     } else if (decision.kind === "enter") {
-      executeVisualEnter(view, activeContextOf(state.widget));
+      executeVisualEnter(
+        state.view,
+        activeContextOf(state.widget),
+        state.widget.data.runtime.bridgeConfig
+      );
     } else {
       handleVisualTextInput(
-        view,
+        state.view,
         decision.text,
         activeContextOf(state.widget),
         state.widget.data.runtime.bridgeConfig,
@@ -351,13 +384,36 @@ function bindWidgetEvents(state: WidgetDomState): void {
     }
   });
 
+  proxyEl.addEventListener("copy", (event) => {
+    const copied = getVisualSelectionCopyText(
+      state.view,
+      activeContextOf(state.widget),
+      state.widget.data.runtime.bridgeConfig
+    );
+    if (copied === null) return;
+    event.preventDefault();
+    event.clipboardData?.setData("text/plain", copied);
+  });
+
+  proxyEl.addEventListener("cut", (event) => {
+    const cutText = executeVisualCut(
+      state.view,
+      activeContextOf(state.widget),
+      state.widget.data.runtime.bridgeConfig
+    );
+    if (cutText === null) return;
+    event.preventDefault();
+    event.clipboardData?.setData("text/plain", cutText);
+    overlay.resetProxyToSentinel();
+  });
+
   proxyEl.addEventListener("paste", (event) => {
     event.preventDefault();
     const text = event.clipboardData?.getData("text/plain") ?? "";
-    resetProxyTextarea(proxyEl);
+    overlay.resetProxyToSentinel();
     if (text) {
       handleVisualTextInput(
-        view,
+        state.view,
         text,
         activeContextOf(state.widget),
         state.widget.data.runtime.bridgeConfig,
@@ -365,6 +421,15 @@ function bindWidgetEvents(state: WidgetDomState): void {
       );
     }
   });
+}
+
+function selectionsEqual(
+  a: VisualWidgetSelection | null,
+  b: VisualWidgetSelection | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.anchor === b.anchor && a.head === b.head && a.from === b.from && a.to === b.to;
 }
 
 export class VisualMathWidget extends WidgetType {
@@ -379,7 +444,8 @@ export class VisualMathWidget extends WidgetType {
       this.data.annotatedTex === other.data.annotatedTex &&
       this.data.caretStopIdx === other.data.caretStopIdx &&
       this.data.region.contentFrom === other.data.region.contentFrom &&
-      this.data.region.contentTo === other.data.region.contentTo
+      this.data.region.contentTo === other.data.region.contentTo &&
+      selectionsEqual(this.data.selection, other.data.selection)
     );
   }
 
@@ -393,12 +459,10 @@ export class VisualMathWidget extends WidgetType {
 
     const contentEl = doc.createElement("span");
     contentEl.className = "sl-visual-content";
-    root.appendChild(contentEl);
 
     const caretEl = doc.createElement("span");
     caretEl.className = "sl-visual-caret";
     caretEl.setAttribute("aria-hidden", "true");
-    root.appendChild(caretEl);
 
     const proxyEl = doc.createElement("textarea");
     proxyEl.className = VISUAL_PROXY_CLASS;
@@ -410,16 +474,60 @@ export class VisualMathWidget extends WidgetType {
     proxyEl.setAttribute("enterkeyhint", "enter");
     proxyEl.setAttribute("inputmode", "text");
     proxyEl.setAttribute("aria-label", "Math input");
-    resetProxyTextarea(proxyEl);
-    root.appendChild(proxyEl);
 
-    const state: WidgetDomState = {
+    let state: WidgetDomState | null = null;
+    const bridgeConfig = this.data.runtime.bridgeConfig;
+    const overlay = new VisualSelectionOverlay(root, proxyEl, {
+      getView: () => state?.view ?? view,
+      getRegion: () => (state ? state.widget.data.region : this.data.region),
+      getStops: () => (state ? state.widget.data.stops : this.data.stops),
+      getSelectionRange: () => (state ? state.widget.data.selection : this.data.selection),
+      getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
+      isMobile: () => Boolean(bridgeConfig.isMobile),
+      ensureGeometry: () => {
+        if (!state) return null;
+        if (!state.geom && root.isConnected) {
+          state.geom = measureVisualGeometry(root, contentEl);
+        }
+        return state.geom;
+      },
+      isComposing: () => Boolean(state?.composing),
+      focusProxy: () => {
+        if (state) focusProxyElement(state);
+      },
+      markWantsFocus: () => {
+        if (state) state.widget.data.runtime.setWantsFocus(state.view, true);
+      },
+      onSelectAll: () => {
+        if (!state) return;
+        const activeState = state;
+        executeVisualSelectAll(
+          activeState.view,
+          activeContextOf(activeState.widget),
+          activeState.widget.data.runtime.bridgeConfig,
+          () => {
+            activeState.widget.data.runtime.setWantsFocus(activeState.view, false);
+            activeState.view.focus();
+          }
+        );
+      },
+    });
+
+    root.appendChild(overlay.layerEl);
+    root.appendChild(contentEl);
+    root.appendChild(caretEl);
+    root.appendChild(proxyEl);
+    root.appendChild(overlay.startHandleEl);
+    root.appendChild(overlay.endHandleEl);
+
+    const initializedState: WidgetDomState = {
       widget: this,
       view,
       root,
       contentEl,
       caretEl,
       proxyEl,
+      overlay,
       isBlockWidget: this.data.isBlockWidget,
       renderedTex: null,
       renderedDisplay: null,
@@ -429,21 +537,23 @@ export class VisualMathWidget extends WidgetType {
       resizeObserver: null,
       renderSeq: 0,
     };
+    state = initializedState;
+    overlay.resetProxyToSentinel();
 
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => {
         if (!root.isConnected) return;
-        state.geom = null;
-        positionCaretAndProxy(state);
+        initializedState.geom = null;
+        positionCaretAndProxy(initializedState);
       });
       ro.observe(root);
-      state.resizeObserver = ro;
+      initializedState.resizeObserver = ro;
     }
 
-    widgetStates.set(root, state);
-    bindWidgetEvents(state);
-    renderWidgetMath(state);
-    focusProxyIfWanted(state);
+    widgetStates.set(root, initializedState);
+    bindWidgetEvents(initializedState);
+    renderWidgetMath(initializedState);
+    focusProxyIfWanted(initializedState);
     return root;
   }
 
@@ -479,6 +589,7 @@ export class VisualMathWidget extends WidgetType {
     if (!state) return;
     state.renderSeq++;
     state.resizeObserver?.disconnect();
+    state.overlay.destroy();
     widgetStates.delete(dom);
 
     const { view, widget } = state;
