@@ -163,8 +163,10 @@ test("computeSelectionOverlay builds per-row highlight rects, handle anchors, an
   assert.equal(multiLine.rects.length, 2);
   assert.equal(multiLine.rects[0].height, 16); // meets local fontPx floor
   assert.ok(multiLine.rects[1].top > multiLine.rects[0].top);
-  assert.equal(multiLine.startCaret.left, 10);
-  assert.equal(multiLine.endCaret.left, 22);
+  assert.equal(multiLine.startAnchor.x, multiLine.rects[0].left);
+  assert.equal(multiLine.startAnchor.y, multiLine.rects[0].top + multiLine.rects[0].height);
+  assert.equal(multiLine.endAnchor.x, multiLine.rects[1].left + multiLine.rects[1].width);
+  assert.equal(multiLine.endAnchor.y, multiLine.rects[1].top + multiLine.rects[1].height);
 
   // Marker-less run fallback (e.g. bare prime or separator)
   const fallback = computeSelectionOverlay(
@@ -202,17 +204,17 @@ test("computeActionPillPosition prefers above, flips below near top edge, and cl
   assert.equal(above.left, 70);
   assert.equal(above.top, 72);
 
-  // Near top edge -> flips below anchor clearing handles
+  // Near top edge -> flips below anchor clearing enlarged handles (`belowGap = 30`)
   const below = computeActionPillPosition(
     { left: 5, right: 30, top: 10, bottom: 32 },
     180,
-    38,
+    32,
     390,
     844
   );
   assert.equal(below.placement, "below");
   assert.equal(below.left, 8);
-  assert.equal(below.top, 56);
+  assert.equal(below.top, 62);
 
   // Near right edge -> clamps within viewport
   const rightClamped = computeActionPillPosition(

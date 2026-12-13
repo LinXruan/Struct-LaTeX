@@ -1,5 +1,14 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
-import { BracketObject, LatexObject, MathTree, Slot, WordObject } from "../parser/types";
+import { resolveStructuralJump } from "../parser/jumpResolver";
+import {
+  BracketObject,
+  JumpSegment,
+  LatexObject,
+  MathTree,
+  Slot,
+  StructuralJumpMode,
+  WordObject,
+} from "../parser/types";
 import { parseBracelessScript, RAW_FIRST_SLOT_COMMANDS } from "./bracelessNormalizer";
 
 export interface CaretStop {
@@ -386,4 +395,30 @@ export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number):
   }
 
   return bestIdx;
+}
+
+/**
+ * Steps `resolveStructuralJump` repeatedly in `mode` until landing on a visible `CaretStop`
+ * offset (skipping invisible modifiers such as `\limits` and raw slots such as `\textcolor`),
+ * or returns `null` when exiting the math block.
+ */
+export function resolveVisualJumpTarget(
+  tree: MathTree,
+  relPos: number,
+  stops: readonly CaretStop[],
+  segments?: readonly JumpSegment[],
+  mode: StructuralJumpMode = "rightSingle"
+): number | null {
+  const stopOffsets = new Set<number>();
+  for (const stop of stops) stopOffsets.add(stop.offset);
+
+  let cur = relPos;
+  const maxSteps = (segments?.length ?? tree.allObjects.length * 4) + 4;
+  for (let step = 0; step < maxSteps; step++) {
+    const next = resolveStructuralJump(tree, cur, segments, mode);
+    if (next === null || next === cur) return null;
+    if (stopOffsets.has(next)) return next;
+    cur = next;
+  }
+  return null;
 }

@@ -7,7 +7,7 @@ import {
   normalizeBracelessScriptsInText,
   planBracelessScriptNormalization,
 } from "../../src/visual/bracelessNormalizer";
-import { collectCaretStops, findCaretStopIndex } from "../../src/visual/caretModel";
+import { collectCaretStops, findCaretStopIndex, resolveVisualJumpTarget } from "../../src/visual/caretModel";
 
 function applyEdits(source: string, edits: readonly { from: number; to: number; insert: string }[]): string {
   let out = "";
@@ -263,4 +263,44 @@ test("display math trailing align break mounts interior newline so line-2 placeh
   assert.equal(stops[2].placeholderMarker, "mjx-sl-ph-root-c1");
   assert.equal(resolveStructuralJump(tree, 5, segs, "rightSingle"), 8);
   assert.equal(resolveStructuralJump(tree, 8, segs, "leftSingle"), 5);
+});
+
+test("resolveVisualJumpTarget skips invisible \\limits and raw \\textcolor slots symmetrically", () => {
+  const limSrc = "\\lim\\limits_{x→x_{0}}";
+  const limTree = buildMathTree(limSrc);
+  const limSegs = collectJumpSegments(limTree);
+  const limStops = collectCaretStops(limTree);
+
+  // Never stalls at invisible offset 4 (`\lim|\limits`)
+  assert.equal(resolveVisualJumpTarget(limTree, 0, limStops, limSegs, "rightSingle"), 11);
+  assert.equal(resolveVisualJumpTarget(limTree, 11, limStops, limSegs, "leftSingle"), 0);
+  assert.equal(resolveVisualJumpTarget(limTree, 0, limStops, limSegs, "rightMulti"), 11);
+  assert.equal(resolveVisualJumpTarget(limTree, 11, limStops, limSegs, "leftMulti"), 0);
+
+  const forward: number[] = [0];
+  let cur = 0;
+  while (true) {
+    const next = resolveVisualJumpTarget(limTree, cur, limStops, limSegs, "rightSingle");
+    if (next === null) break;
+    forward.push(next);
+    cur = next;
+  }
+  const backward: number[] = [limSrc.length];
+  cur = limSrc.length;
+  while (true) {
+    const prev = resolveVisualJumpTarget(limTree, cur, limStops, limSegs, "leftSingle");
+    if (prev === null) break;
+    backward.push(prev);
+    cur = prev;
+  }
+  backward.reverse();
+  assert.deepEqual(forward, limStops.map((s) => s.offset));
+  assert.deepEqual(backward, forward);
+
+  // Also skips raw color argument slot in `\textcolor{red}{x}`
+  const colorTree = buildMathTree("\\textcolor{red}{x}");
+  const colorSegs = collectJumpSegments(colorTree);
+  const colorStops = collectCaretStops(colorTree);
+  assert.equal(resolveVisualJumpTarget(colorTree, 0, colorStops, colorSegs, "rightSingle"), 16);
+  assert.equal(resolveVisualJumpTarget(colorTree, 16, colorStops, colorSegs, "leftSingle"), 0);
 });

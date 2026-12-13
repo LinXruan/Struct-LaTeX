@@ -37,7 +37,11 @@ function dispatchAtomicDelete(view: EditorView, from: number, to: number): boole
   return true;
 }
 
-export function executeSmartBackspace(view: EditorView, parseAmbiguousBars: boolean): boolean {
+export function executeSmartBackspace(
+  view: EditorView,
+  parseAmbiguousBars: boolean,
+  visualMode = false
+): boolean {
   const { state } = view;
   if (state.readOnly || view.composing) return false;
   if (state.selection.ranges.length > 1) return false;
@@ -58,7 +62,9 @@ export function executeSmartBackspace(view: EditorView, parseAmbiguousBars: bool
   if (!analyzed) return false;
 
   const relPos = pos - analyzed.region.contentFrom;
-  const relSpan = resolveStructuralDelete(analyzed.tree, relPos);
+  const relSpan = resolveStructuralDelete(analyzed.tree, relPos, {
+    promotePostfixModifiers: visualMode,
+  });
   if (!relSpan) return false;
 
   return dispatchAtomicDelete(
@@ -74,10 +80,11 @@ function tryDispatchTriggerDelete(
   pos: number,
   docDeleteBefore: number,
   docDeleteAfter: number,
-  parseAmbiguousBars: boolean
+  parseAmbiguousBars: boolean,
+  visualMode = false
 ): boolean {
   if (docDeleteBefore === 0 && docDeleteAfter === 0) {
-    return executeSmartBackspace(view, parseAmbiguousBars);
+    return executeSmartBackspace(view, parseAmbiguousBars, visualMode);
   }
 
   const { state } = view;
@@ -99,7 +106,8 @@ function tryDispatchTriggerDelete(
     mathSource,
     relTrigFrom,
     relTrigTo,
-    parseAmbiguousBars
+    parseAmbiguousBars,
+    visualMode
   );
   if (!mergedRelSpan) return false;
 
@@ -118,7 +126,8 @@ export function tryExecuteSmartBackspaceTrigger(
   view: EditorView,
   pos: number,
   text: string,
-  options: SmartBackspaceOptions
+  options: SmartBackspaceOptions,
+  visualMode = false
 ): boolean {
   const isEnabled = options.isEnabled ?? (() => true);
   if (!isEnabled()) return false;
@@ -157,7 +166,8 @@ export function tryExecuteSmartBackspaceTrigger(
         pos,
         docDeleteBefore,
         docDeleteAfter,
-        parseAmbiguousBars
+        parseAmbiguousBars,
+        visualMode
       )
     ) {
       return true;

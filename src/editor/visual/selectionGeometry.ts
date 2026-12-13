@@ -9,10 +9,15 @@ export interface SelectionVisualRect {
   height: number;
 }
 
+export interface HandleAnchor {
+  x: number;
+  y: number;
+}
+
 export interface SelectionOverlayGeometry {
   rects: SelectionVisualRect[];
-  startCaret: CaretRect;
-  endCaret: CaretRect;
+  startAnchor: HandleAnchor;
+  endAnchor: HandleAnchor;
   bounds: SelectionVisualRect;
 }
 
@@ -162,7 +167,7 @@ export function computeActionPillPosition(
   viewportHeight: number,
   margin = 8,
   aboveGap = 10,
-  belowGap = 24
+  belowGap = 30
 ): ActionPillPosition {
   const centerX = (anchor.left + anchor.right) / 2;
   const maxLeft = Math.max(margin, viewportWidth - pillWidth - margin);
@@ -179,8 +184,8 @@ export function computeActionPillPosition(
 }
 
 /**
- * Computes per-row non-overlapping visual highlight rectangles, start/end handle anchors,
- * and overall bounding box for a non-empty normalized visual selection.
+ * Computes per-row non-overlapping visual highlight rectangles, bottom-corner start/end
+ * handle anchors, and overall bounding box for a non-empty normalized visual selection.
  */
 export function computeSelectionOverlay(
   runs: readonly VisualSelectionRun[],
@@ -192,9 +197,65 @@ export function computeSelectionOverlay(
   if (selTo <= selFrom || runs.length === 0) return null;
 
   const rects = resolveNonOverlappingRowRects(runs.map((run) => computeRunRect(run, stops, geom)));
-  const startCaret = caretAtOffset(stops, selFrom, geom);
-  const endCaret = caretAtOffset(stops, selTo, geom);
+  const first = rects[0];
+  const last = rects[rects.length - 1];
+  const startAnchor: HandleAnchor = { x: first.left, y: first.top + first.height };
+  const endAnchor: HandleAnchor = { x: last.left + last.width, y: last.top + last.height };
   const bounds = unionSelectionRects(rects);
 
-  return { rects, startCaret, endCaret, bounds };
+  return { rects, startAnchor, endAnchor, bounds };
+}
+
+/**
+ * Computes viewport coordinates for the mobile action pill from selection bounds or caret rect.
+ */
+export function computeOverlayViewportAnchor(
+  rootRect: DOMRect,
+  overlay: SelectionOverlayGeometry | null,
+  caretRect: CaretRect | null,
+  hasSelection: boolean
+): ActionPillAnchor {
+  if (hasSelection && overlay) {
+    const b = overlay.bounds;
+    return {
+      left: rootRect.left + b.left,
+      right: rootRect.left + b.left + b.width,
+      top: rootRect.top + b.top,
+      bottom: rootRect.top + b.top + b.height,
+    };
+  }
+  if (caretRect) {
+    return {
+      left: rootRect.left + caretRect.left - 8,
+      right: rootRect.left + caretRect.left + 8,
+      top: rootRect.top + caretRect.top,
+      bottom: rootRect.top + caretRect.top + caretRect.height,
+    };
+  }
+  return {
+    left: rootRect.left,
+    right: rootRect.right,
+    top: rootRect.top,
+    bottom: rootRect.bottom,
+  };
+}
+
+/**
+ * Returns true when viewport pointer `(clientX, clientY)` falls within `overlay.bounds` plus `pad`.
+ */
+export function isPointInsideOverlay(
+  rootRect: DOMRect,
+  overlay: SelectionOverlayGeometry | null,
+  clientX: number,
+  clientY: number,
+  pad = 6
+): boolean {
+  if (!overlay) return false;
+  const b = overlay.bounds;
+  return (
+    clientX >= rootRect.left + b.left - pad &&
+    clientX <= rootRect.left + b.left + b.width + pad &&
+    clientY >= rootRect.top + b.top - pad &&
+    clientY <= rootRect.top + b.top + b.height + pad
+  );
 }

@@ -215,7 +215,14 @@ export default class StructLatexPlugin extends Plugin {
         editorCallback: (editor) => {
           if (!cfg.isEnabled()) return;
           const cm = (editor as unknown as { cm?: EditorView })?.cm;
-          if (cm) executeSmartJump(cm, this.settings.parseAmbiguousBars, cfg.mode);
+          if (cm) {
+            executeSmartJump(
+              cm,
+              this.settings.parseAmbiguousBars,
+              cfg.mode,
+              isVisualMathActive(cm.state)
+            );
+          }
         },
       });
     }
@@ -228,13 +235,14 @@ export default class StructLatexPlugin extends Plugin {
         if (!this.settings.smartBackspaceEnabled) return;
         const cm = (editor as unknown as { cm?: EditorView })?.cm;
         if (!cm) return;
+        const visualActive = isVisualMathActive(cm.state);
         if (
-          isVisualMathActive(cm.state) &&
+          visualActive &&
           executeVisualDeleteSelectionIfInsideMath(cm, this.settings.parseAmbiguousBars)
         ) {
           return;
         }
-        executeSmartBackspace(cm, this.settings.parseAmbiguousBars);
+        executeSmartBackspace(cm, this.settings.parseAmbiguousBars, visualActive);
       },
     });
 

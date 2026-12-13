@@ -189,6 +189,15 @@ function findOverlappingUnitSpan(
   return firstIdx === -1 ? null : { firstIdx, lastIdx };
 }
 
+function expandStartToHost(units: readonly SelectableUnit[], firstIdx: number): number {
+  const host = units[firstIdx]?.objects[0]?.host;
+  if (!host) return firstIdx;
+  for (let i = firstIdx - 1; i >= 0; i--) {
+    if (units[i].objects.includes(host)) return i;
+  }
+  return firstIdx;
+}
+
 export function resolveContainerSpan(
   tree: MathTree,
   rawAnchor: number,
@@ -220,7 +229,8 @@ export function resolveContainerSpan(
   const span = findOverlappingUnitSpan(lca.units, Math.min(aFrom, hFrom), Math.max(aTo, hTo));
   if (!span) return null;
 
-  return { container: lca, firstIdx: span.firstIdx, lastIdx: span.lastIdx, forward: rawAnchor <= rawHead };
+  const firstIdx = expandStartToHost(lca.units, span.firstIdx);
+  return { container: lca, firstIdx, lastIdx: span.lastIdx, forward: rawAnchor <= rawHead };
 }
 
 /**
@@ -284,17 +294,27 @@ export function stepStructuralSelection(
 
   const boundaries = getUnitBoundaries(container.units);
   if (boundaries.length > 0) {
-    const nextIdx = findNearestBoundaryIdx(boundaries, head) + dir;
-    if (nextIdx >= 0 && nextIdx < boundaries.length) {
+    let nextIdx = findNearestBoundaryIdx(boundaries, head) + dir;
+    while (nextIdx >= 0 && nextIdx < boundaries.length) {
       const nextHead = boundaries[nextIdx];
       if (nextHead === anchor) return { anchor, head: anchor };
       const next = resolveStructuralSelection(tree, anchor, nextHead);
-      return next ? { anchor: next.anchor, head: next.head } : { anchor, head: anchor };
+      if (!next) return { anchor, head: anchor };
+      if (next.anchor !== anchor || next.head !== head) {
+        return { anchor: next.anchor, head: next.head };
+      }
+      nextIdx += dir;
     }
   }
 
   if (container.parentBracket) {
     const pb = container.parentBracket;
+    const lifted = resolveStructuralSelection(
+      tree,
+      dir === 1 ? pb.coreFrom : pb.to,
+      dir === 1 ? pb.to : pb.coreFrom
+    );
+    if (lifted) return { anchor: lifted.anchor, head: lifted.head, lifted: true };
     return dir === 1
       ? { anchor: pb.coreFrom, head: pb.to, lifted: true }
       : { anchor: pb.to, head: pb.coreFrom, lifted: true };
@@ -459,6 +479,7 @@ export function resolveObjectSelectionAtOffset(
     while (end + 1 < units.length && isDigitUnit(units[end + 1])) end++;
   }
 
+  start = expandStartToHost(units, start);
   const from = units[start].from;
   const to = units[end].to;
   return { anchor: from, head: to, from, to, slotKey: container.slotKey };

@@ -277,11 +277,12 @@ export function resolvePureStructuralDeleteWithTrigger(
   mathSource: string,
   relTrigFrom: number,
   relTrigTo: number,
-  parseAmbiguousBars = true
+  parseAmbiguousBars = true,
+  promotePostfixModifiers = false
 ): TextSpan | null {
   const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);
   const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
-  const relSpan = resolveStructuralDelete(cleanTree, relTrigFrom);
+  const relSpan = resolveStructuralDelete(cleanTree, relTrigFrom, { promotePostfixModifiers });
   if (!relSpan) return null;
 
   const removedLen = relTrigTo - relTrigFrom;

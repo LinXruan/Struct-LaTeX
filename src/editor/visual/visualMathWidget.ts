@@ -13,11 +13,8 @@ import {
   MeasuredGeometry,
   measureVisualGeometry,
 } from "./geometryMap";
-import {
-  showVisualContextMenu,
-  VisualActionCallbacks,
-  VisualActionPill,
-} from "./visualActionMenu";
+import { showVisualContextMenu } from "./visualActionMenu";
+import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
 import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
 import {
   classifyProxyBeforeInput,

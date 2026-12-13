@@ -1350,6 +1350,7 @@ body.struct-latex-is-dragging * {
   cursor: text;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
   background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
 }
@@ -1492,14 +1493,11 @@ body.struct-latex-is-dragging * {
   position: absolute;
   left: 0;
   top: 0;
-  width: 36px;
-  height: 36px;
-  margin-left: -18px;
-  margin-top: -2px;
+  width: 48px;
+  height: 48px;
+  margin-top: 0;
   display: none;
   align-items: flex-start;
-  justify-content: center;
-  padding-top: 4px;
   box-sizing: border-box;
   touch-action: none;
   user-select: none;
@@ -1507,6 +1505,24 @@ body.struct-latex-is-dragging * {
   -webkit-touch-callout: none;
   cursor: ew-resize;
   z-index: 4;
+}
+
+.sl-visual-caret-handle {
+  margin-left: -24px;
+  padding-top: 6px;
+  justify-content: center;
+}
+
+.sl-visual-handle-start {
+  margin-left: -40px;
+  padding: 1px 8px 0 0;
+  justify-content: flex-end;
+}
+
+.sl-visual-handle-end {
+  margin-left: -8px;
+  padding: 1px 0 0 8px;
+  justify-content: flex-start;
 }
 
 .sl-visual-math.is-focused.is-caret-handle:not(.has-selection) .sl-visual-caret-handle {
@@ -1520,26 +1536,24 @@ body.struct-latex-is-dragging * {
 }
 
 .sl-visual-handle-pin {
-  width: 14px;
-  height: 14px;
+  width: 22px;
+  height: 22px;
   background: var(--interactive-accent);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
   pointer-events: none;
 }
 
 .sl-visual-caret-handle .sl-visual-handle-pin {
   border-radius: 0 50% 50% 50%;
-  transform: translateY(2px) rotate(45deg);
+  transform: rotate(45deg);
 }
 
 .sl-visual-handle-start .sl-visual-handle-pin {
   border-radius: 50% 0 50% 50%;
-  transform: translateX(-7px);
 }
 
 .sl-visual-handle-end .sl-visual-handle-pin {
   border-radius: 0 50% 50% 50%;
-  transform: translateX(7px);
 }
 
 .sl-visual-action-pill {
@@ -1548,15 +1562,17 @@ body.struct-latex-is-dragging * {
   top: 0;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px 4px;
-  border-radius: var(--radius-m, 8px);
+  gap: 0;
+  height: 32px;
+  padding: 0 4px;
+  border-radius: 9999px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
-  box-shadow: var(--shadow-s, 0 4px 16px rgba(0, 0, 0, 0.22));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
   z-index: var(--layer-popover, 60);
   opacity: 0;
   pointer-events: none;
+  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -1568,29 +1584,30 @@ body.struct-latex-is-dragging * {
   pointer-events: auto;
 }
 
-.sl-visual-action-btn {
-  appearance: none;
-  -webkit-appearance: none;
+.sl-visual-action-pill > .sl-visual-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 11px;
   border: 0;
+  border-radius: 9999px;
   background: transparent;
   box-shadow: none;
   color: var(--text-normal);
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
-  padding: 8px 11px;
-  min-height: 32px;
-  border-radius: var(--radius-s, 6px);
   cursor: pointer;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.1s ease;
 }
 
-.sl-visual-action-btn:hover,
-.sl-visual-action-btn:active {
-  background: var(--background-modifier-hover);
+.sl-visual-action-pill > .sl-visual-action-btn:active {
+  opacity: 0.45;
 }
 
-.sl-visual-action-btn.is-hidden {
+.sl-visual-action-pill > .sl-visual-action-btn.is-hidden {
   display: none;
 }

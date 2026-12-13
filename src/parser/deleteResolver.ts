@@ -1,4 +1,10 @@
+import { POSTFIX_MODIFIER_COMMANDS } from "./commandTable";
 import { DeleteSpan, LatexObject, MathTree } from "./types";
+
+export interface StructuralDeleteOptions {
+  /** In WYSIWYG visual mode, promote invisible postfix modifiers (`\limits`/`\nolimits`) to their host. */
+  promotePostfixModifiers?: boolean;
+}
 
 function matchesTrigger(obj: LatexObject, pos: number): boolean {
   for (const tr of obj.triggers) {
@@ -100,11 +106,24 @@ function absorbDanglingSeparator(
  * Returns `null` when no structural trigger is hit or when deletion equals a plain 1-char Backspace,
  * allowing the editor to fall back to native Backspace with zero interference.
  */
-export function resolveStructuralDelete(tree: MathTree, relPos: number): DeleteSpan | null {
+export function resolveStructuralDelete(
+  tree: MathTree,
+  relPos: number,
+  options?: StructuralDeleteOptions
+): DeleteSpan | null {
   if (relPos <= 0 || relPos > tree.source.length) return null;
 
-  const target = findTriggeredObject(tree, relPos);
+  let target = findTriggeredObject(tree, relPos);
   if (!target) return null;
+
+  if (
+    options?.promotePostfixModifiers &&
+    target.kind === "word" &&
+    POSTFIX_MODIFIER_COMMANDS.has(target.text) &&
+    target.host
+  ) {
+    target = target.host;
+  }
 
   const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
 

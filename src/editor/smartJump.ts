@@ -7,8 +7,10 @@ import {
   resolvePureStructuralJumpWithTrigger,
 } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
+import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
+import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter, MathRegion } from "./mathRegion";
 
@@ -125,7 +127,8 @@ function dispatchJumpAction(view: EditorView, action: JumpAction): boolean {
 export function executeSmartJump(
   view: EditorView,
   parseAmbiguousBars: boolean,
-  mode: StructuralJumpMode = "rightSingle"
+  mode: StructuralJumpMode = "rightSingle",
+  visualMode = false
 ): boolean {
   const { state } = view;
   if (state.readOnly || view.composing) return false;
@@ -139,7 +142,15 @@ export function executeSmartJump(
   if (!analyzed) return false;
 
   const relPos = pos - analyzed.region.contentFrom;
-  const targetRelPos = resolveStructuralJump(analyzed.tree, relPos, analyzed.jumpSegments, mode);
+  const targetRelPos = visualMode
+    ? resolveVisualJumpTarget(
+        analyzed.tree,
+        relPos,
+        collectCaretStops(analyzed.tree),
+        analyzed.jumpSegments,
+        mode
+      )
+    : resolveStructuralJump(analyzed.tree, relPos, analyzed.jumpSegments, mode);
 
   if (targetRelPos !== null) {
     return dispatchJumpAction(view, {
@@ -163,11 +174,12 @@ function tryDispatchTriggerJump(
   docDeleteBefore: number,
   docDeleteAfter: number,
   parseAmbiguousBars: boolean,
-  mode: StructuralJumpMode
+  mode: StructuralJumpMode,
+  visualMode = false
 ): boolean {
   const { state } = view;
   if (docDeleteBefore === 0 && docDeleteAfter === 0) {
-    return executeSmartJump(view, parseAmbiguousBars, mode);
+    return executeSmartJump(view, parseAmbiguousBars, mode, visualMode);
   }
 
   const contentFrom = analyzed.region.contentFrom;
@@ -179,13 +191,26 @@ function tryDispatchTriggerJump(
   const mathSource = state.doc.sliceString(contentFrom, contentTo);
   const relTrigFrom = trigFrom - contentFrom;
   const relTrigTo = trigTo - contentFrom;
-  const { targetCleanRelPos } = resolvePureStructuralJumpWithTrigger(
-    mathSource,
-    relTrigFrom,
-    relTrigTo,
-    parseAmbiguousBars,
-    mode
-  );
+  let targetCleanRelPos: number | null;
+  if (visualMode) {
+    const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);
+    const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
+    targetCleanRelPos = resolveVisualJumpTarget(
+      cleanTree,
+      relTrigFrom,
+      collectCaretStops(cleanTree),
+      undefined,
+      mode
+    );
+  } else {
+    targetCleanRelPos = resolvePureStructuralJumpWithTrigger(
+      mathSource,
+      relTrigFrom,
+      relTrigTo,
+      parseAmbiguousBars,
+      mode
+    ).targetCleanRelPos;
+  }
 
   if (targetCleanRelPos !== null) {
     view.dispatch({
@@ -231,7 +256,8 @@ export function tryExecuteSmartJumpTrigger(
   view: EditorView,
   pos: number,
   text: string,
-  options: SmartJumpOptions
+  options: SmartJumpOptions,
+  visualMode = false
 ): boolean {
   const mode = options.mode ?? "rightSingle";
   const isEnabled = options.isEnabled ?? (() => true);
@@ -272,7 +298,8 @@ export function tryExecuteSmartJumpTrigger(
         docDeleteBefore,
         docDeleteAfter,
         parseAmbiguousBars,
-        mode
+        mode,
+        visualMode
       )
     ) {
       return true;

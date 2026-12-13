@@ -2,12 +2,11 @@ import { cursorLineDown, cursorLineUp, isolateHistory, redo, selectAll, undo } f
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { matchesKeyEventCombo } from "../../input/keybindUtils";
-import { resolveStructuralJump } from "../../parser/jumpResolver";
 import {
   isPosInTextOrRawSlot,
   normalizeBracelessScriptsInText,
 } from "../../visual/bracelessNormalizer";
-import { CaretStop, findCaretStopIndex } from "../../visual/caretModel";
+import { CaretStop, findCaretStopIndex, resolveVisualJumpTarget } from "../../visual/caretModel";
 import {
   resolveShiftHomeEnd,
   resolveStructuralSelection,
@@ -384,7 +383,7 @@ export function executeVisualBackspace(
   }
 
   if (config.smartBackspace.isEnabled?.() ?? true) {
-    if (executeSmartBackspace(view, parseBars)) return;
+    if (executeSmartBackspace(view, parseBars, true)) return;
   }
 
   if (sel.head <= 0) return;
@@ -434,11 +433,11 @@ export function handleVisualTextInput(
 
   // 1. Four-way jump input triggers
   for (const jumpOpt of config.smartJumps) {
-    if (tryExecuteSmartJumpTrigger(view, sel.head, text, jumpOpt)) return;
+    if (tryExecuteSmartJumpTrigger(view, sel.head, text, jumpOpt, true)) return;
   }
 
   // 2. Delete input triggers
-  if (tryExecuteSmartBackspaceTrigger(view, sel.head, text, config.smartBackspace)) return;
+  if (tryExecuteSmartBackspaceTrigger(view, sel.head, text, config.smartBackspace, true)) return;
 
   // 3. Smart input auto rules (including `$` -> `$$`, `/`, `;a`, `js-cmd-space`)
   if (tryExecuteSmartInputAuto(view, sel.head, text, config.smartInput)) return;
@@ -451,14 +450,16 @@ function resolveVisualHorizontalStep(
   state: EditorState,
   region: MathRegion,
   relPos: number,
+  stops: readonly CaretStop[],
   parseAmbiguousBars: boolean,
   dir: -1 | 1
 ): number | null {
   if (region.contentFrom === region.contentTo) return null;
   const analyzed = analyzeMathRegion(state, region, { parseAmbiguousBars });
-  return resolveStructuralJump(
+  return resolveVisualJumpTarget(
     analyzed.tree,
     relPos,
+    stops,
     analyzed.jumpSegments,
     dir === -1 ? "leftSingle" : "rightSingle"
   );
@@ -751,7 +752,7 @@ export function handleVisualKeydown(
     event.preventDefault();
     event.stopPropagation();
     const mode = jumpOpt.mode ?? "rightSingle";
-    executeSmartJump(view, parseBars, mode);
+    executeSmartJump(view, parseBars, mode, true);
     const afterHead = view.state.selection.main.head;
     if (afterHead < active.region.contentFrom || afterHead > active.region.contentTo) {
       returnFocus();
@@ -782,7 +783,14 @@ export function handleVisualKeydown(
     event.preventDefault();
     event.stopPropagation();
     const dir: -1 | 1 = event.key === "ArrowLeft" ? -1 : 1;
-    const targetRelPos = resolveVisualHorizontalStep(state, active.region, relPos, parseBars, dir);
+    const targetRelPos = resolveVisualHorizontalStep(
+      state,
+      active.region,
+      relPos,
+      active.stops,
+      parseBars,
+      dir
+    );
     if (targetRelPos !== null) {
       dispatchCursor(view, active.region.contentFrom + targetRelPos);
     } else {

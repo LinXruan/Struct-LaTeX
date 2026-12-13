@@ -180,6 +180,57 @@ describe("Visual structural selection model (LCA normalization & stepping)", () 
     assert.ok(wordSel);
     assert.equal(textSrc.slice(wordSel.from, wordSel.to), "hello");
   });
+
+  it("binds dependent scripts to their host on cross-slot/sibling selection (\\lim\\limits regression)", () => {
+    const src = "\\lim\\limits_{x→x_{0}}\\frac{f}{g}=\\lim\\limits_{x→x_{0}}\\frac{f'}{g'}";
+    const tree = buildMathTree(src);
+    const insideFirstSub = src.indexOf("x→");
+    const firstSubStart = src.indexOf("_{x→");
+
+    // Dragging leftward from formula end into `_{x→x_{0}}` includes `\lim\limits` cleanly
+    const fromInsideSub = resolveStructuralSelection(tree, src.length, insideFirstSub);
+    assert.ok(fromInsideSub);
+    assert.equal(fromInsideSub.from, 0);
+    assert.equal(fromInsideSub.to, src.length);
+    assert.equal(extractSelectionLatex(tree, fromInsideSub.from, fromInsideSub.to), src);
+
+    const fromSubStart = resolveStructuralSelection(tree, src.length, firstSubStart);
+    assert.ok(fromSubStart);
+    assert.equal(extractSelectionLatex(tree, fromSubStart.from, fromSubStart.to), src);
+
+    // Selecting entirely inside the subscript slot stays inside the slot
+    const innerOnly = resolveStructuralSelection(tree, insideFirstSub, insideFirstSub + 2);
+    assert.ok(innerOnly);
+    assert.equal(extractSelectionLatex(tree, innerOnly.from, innerOnly.to), "x→");
+
+    // Double-click / long-press at subscript boundary binds to host `\lim\limits_{x→x_{0}}`
+    const objAtSub = resolveObjectSelectionAtOffset(tree, firstSubStart);
+    assert.ok(objAtSub);
+    assert.equal(
+      extractSelectionLatex(tree, objAtSub.from, objAtSub.to),
+      "\\lim\\limits_{x→x_{0}}"
+    );
+
+    // Backward Shift+Left from end of `x_{1}^{2}` includes host `x`, and Shift+Right shrinks cleanly
+    const scriptSrc = "a + x_{1}^{2}";
+    const scriptTree = buildMathTree(scriptSrc);
+    const end = scriptSrc.length;
+    const bwd1 = stepStructuralSelection(scriptTree, end, end, -1);
+    assert.ok(bwd1);
+    assert.equal(extractSelectionLatex(scriptTree, bwd1.head, bwd1.anchor), "x_{1}^{2}");
+    // Shrinking back via Shift+Right does not stall at host expansion and collapses to `end`
+    const shrink = stepStructuralSelection(scriptTree, bwd1.anchor, bwd1.head, 1);
+    assert.deepEqual(shrink, { anchor: end, head: end });
+
+    // Lifting out of `_{1}` slot lifts to `x_{1}` (never orphan `_{1}`)
+    const onePos = scriptSrc.indexOf("1");
+    const selOne = stepStructuralSelection(scriptTree, onePos, onePos, 1);
+    assert.ok(selOne);
+    const lifted = stepStructuralSelection(scriptTree, selOne.anchor, selOne.head, 1);
+    assert.ok(lifted);
+    assert.equal(lifted.lifted, true);
+    assert.equal(extractSelectionLatex(scriptTree, lifted.anchor, lifted.head), "x_{1}");
+  });
 });
 
 describe("Visual selection operations (delete, replace, clipboard, highlight runs)", () => {

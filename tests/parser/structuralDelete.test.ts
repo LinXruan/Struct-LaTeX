@@ -348,4 +348,26 @@ describe("Structural Delete — Guards, Whitelist & Unmatched Degradation", () =
     expectDelete("𝔸▮_{2}", "▮");
     expectDelete("𝔸 + 𝔹▮", "𝔸 +▮");
   });
+
+  it("promotes invisible postfix modifiers (\\limits/\\nolimits) to their host in visual mode", () => {
+    const deleteVisual = (exprWithCaret: string): string => {
+      const idx = exprWithCaret.indexOf("▮");
+      assert.notEqual(idx, -1);
+      const src = exprWithCaret.slice(0, idx) + exprWithCaret.slice(idx + 1);
+      const tree = buildMathTree(src);
+      const span = resolveStructuralDelete(tree, idx, { promotePostfixModifiers: true });
+      assert.ok(span, `Expected visual structural delete for ${exprWithCaret}`);
+      return src.slice(0, span.from) + "▮" + src.slice(span.to);
+    };
+
+    // At `\lim\limits|_{x→x_0}`, visual backspace promotes `\limits` to `\lim` and deletes the cluster
+    assert.equal(deleteVisual("\\lim\\limits▮_{x→x_{0}}"), "▮");
+    // After subscript is deleted (`\lim\limits|`), one visual backspace deletes `\lim\limits`
+    assert.equal(deleteVisual("\\lim\\limits▮"), "▮");
+    assert.equal(deleteVisual("a + \\lim\\limits▮"), "a +▮");
+    // Deleting from after subscript still removes only the subscript first
+    assert.equal(deleteVisual("\\lim\\limits_{x→x_{0}}▮"), "\\lim\\limits▮");
+    // Source mode (default) preserves deleting `\limits` alone
+    expectDelete("\\lim\\limits▮_{x→x_{0}}", "\\lim▮_{x→x_{0}}");
+  });
 });
