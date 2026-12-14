@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildRuleContext } from "../../src/input/contextBuilder";
-import { convertOutputDialect } from "../../src/input/dialectConverter";
+import {
+  convertOutputDialect,
+  convertSourceForMathJaxRender,
+  convertTokenForMathJaxRender,
+} from "../../src/input/dialectConverter";
 import { compileRules } from "../../src/input/ruleCompiler";
 import {
   evaluateAutoInput,
@@ -159,9 +163,22 @@ describe("Rule Validation — Completeness & Syntax Guards", () => {
 
 describe("Output Dialect Converter — Token-Level & Cursor Remapping", () => {
   it("converts between latex and unicode safely without harming protected scopes", () => {
-    const res1 = convertOutputDialect("\\sum_{}^{}", 7, "unicode");
-    assert.equal(res1.insert, "∑_{}^{}");
-    assert.equal(res1.cursorOffset, 4);
+    const res1 = convertOutputDialect("\\int_{}^{}", 6, "unicode");
+    assert.equal(res1.insert, "∫_{}^{}");
+    assert.equal(res1.cursorOffset, 3);
+
+    // \sum and \prod stay canonical LaTeX in unicode mode so MathJax keeps display limits
+    const resSum = convertOutputDialect("\\sum_{}^{}", 7, "unicode");
+    assert.equal(resSum.insert, "\\sum_{}^{}");
+    assert.equal(resSum.cursorOffset, 7);
+    assert.equal(convertOutputDialect("\\prod_{k=1}^{\\infty}", 20, "unicode").insert, "\\prod_{k=1}^{∞}");
+
+    // Render-fidelity helpers preserve raw Unicode ∑/∏ while normalizing other Unicode symbols
+    assert.equal(convertTokenForMathJaxRender("∑"), "∑");
+    assert.equal(convertTokenForMathJaxRender("∏"), "∏");
+    assert.equal(convertTokenForMathJaxRender("α"), "\\alpha");
+    assert.equal(convertSourceForMathJaxRender("∑_{i=1}^{∞} + α"), "∑_{i=1}^{\\infty} + \\alpha");
+    assert.equal(convertOutputDialect("∑_{i=1}^{∞}", 11, "latex").insert, "\\sum_{i=1}^{\\infty}");
 
     // BMP blackboard bold ℝ (length 1) and surrogate-pair 𝔸 (length 2) cursor remapping
     const resBB = convertOutputDialect("\\mathbb{R}", 10, "unicode");

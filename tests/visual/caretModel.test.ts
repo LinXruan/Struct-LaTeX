@@ -304,3 +304,16 @@ test("resolveVisualJumpTarget skips invisible \\limits and raw \\textcolor slots
   assert.equal(resolveVisualJumpTarget(colorTree, 0, colorStops, colorSegs, "rightSingle"), 16);
   assert.equal(resolveVisualJumpTarget(colorTree, 16, colorStops, colorSegs, "leftSingle"), 0);
 });
+
+test("plain paired delimiters assign distinct open/close markers for start, end, and attached scripts", () => {
+  const src = "[a+b]^{T}";
+  const stops = collectCaretStops(buildMathTree(src));
+  const beforeOpen = stops.find((s) => s.offset === 0);
+  const afterClose = stops.find((s) => s.offset === 5);
+  const afterSup = stops.find((s) => s.offset === src.length);
+
+  assert.equal(beforeOpen?.rightMarker, "mjx-sl-do-1");
+  assert.deepEqual(afterClose?.leftMarkers, ["mjx-sl-dc-1"]);
+  assert.equal(afterSup?.hostMarker, "mjx-sl-dc-1");
+  assert.ok(afterSup?.leftMarkers.includes("mjx-sl-dc-1"));
+});

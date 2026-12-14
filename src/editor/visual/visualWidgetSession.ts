@@ -14,6 +14,7 @@ import {
 import { readClipboardText, writeClipboardText } from "./proxyInputProtocol";
 import { showVisualContextMenu } from "./visualActionMenu";
 import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
+import { handoffVisualFocusOnDestroy } from "./visualEditorFocusBridge";
 import { VisualActiveContext, VisualEditSession } from "./visualEditSession";
 import type { VisualMathWidgetData } from "./visualMathWidget";
 import { VisualProxyAdapter } from "./visualProxyAdapter";
@@ -141,20 +142,22 @@ export class VisualWidgetSession {
     if (this.destroyed) return;
     this.destroyed = true;
     this.renderSeq++;
+    const proxyWasFocused = this.proxy.isActiveElement();
+    this.proxy.destroy();
     this.resizeObserver?.disconnect();
     this.overlay.destroy();
     this.actionPill.destroy();
 
     const { view, data } = this;
     const { runtime } = data;
-    if (runtime.getWantsFocus(view)) {
-      queueMicrotask(() => {
-        if (!runtime.isVisualActive(view) && runtime.getWantsFocus(view)) {
-          runtime.setWantsFocus(view, false);
-          view.focus();
-        }
-      });
-    }
+    handoffVisualFocusOnDestroy({
+      view,
+      proxyWasFocused,
+      wantsFocus: runtime.getWantsFocus(view),
+      isViewDestroyed: () => runtime.isViewDestroyed(view),
+      isVisualActive: () => runtime.isVisualActive(view),
+      clearWantsFocus: () => runtime.setWantsFocus(view, false),
+    });
   }
 
   private getWindow(): Window {
@@ -179,7 +182,7 @@ export class VisualWidgetSession {
 
   private ensureGeometry(): MeasuredGeometry | null {
     if (!this.geom && this.root.isConnected) {
-      this.geom = measureVisualGeometry(this.root, this.contentEl);
+      this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl);
     }
     return this.geom;
   }
@@ -233,7 +236,7 @@ export class VisualWidgetSession {
     const idx = hitTestCaretStop(
       this.data.stops,
       this.geom,
-      this.root.getBoundingClientRect(),
+      this.overlay.getOriginRect(),
       pending.clientX,
       pending.clientY
     );
@@ -280,7 +283,7 @@ export class VisualWidgetSession {
 
       const finalizeMeasure = (allowConsumeClick: boolean): void => {
         if (seq !== this.renderSeq || !this.root.isConnected) return;
-        this.geom = measureVisualGeometry(this.root, this.contentEl);
+        this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl);
         this.positionCaretAndProxy();
         if (allowConsumeClick) this.consumePendingClickIfAny();
       };

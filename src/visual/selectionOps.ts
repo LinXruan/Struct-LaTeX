@@ -3,9 +3,12 @@ import { parseBracelessScript } from "./bracelessNormalizer";
 import { resolveContainerSpan } from "./selectionModel";
 import {
   collectTextSlotSegments,
+  delimCloseMarker,
+  delimOpenMarker,
   isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
@@ -18,6 +21,8 @@ export interface VisualSelectionRun {
   startOffset: number;
   endOffset: number;
   markers: string[];
+  /** Unbreakable visual marker clusters in reading order (for soft-wrapped inline splitting). */
+  markerGroups?: string[][];
 }
 
 /**
@@ -89,16 +94,27 @@ export function extractSelectionLatex(tree: MathTree, selFrom: number, selTo: nu
   return resolved.container.textMode ? raw : raw.replace(/[ \t]+$/, "");
 }
 
-function collectObjectTreeMarkers(obj: LatexObject, inEnv: boolean, out: string[]): void {
+function collectObjectTreeMarkers(
+  obj: LatexObject,
+  inEnv: boolean,
+  source: string,
+  out: string[]
+): void {
   if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) return;
 
   if (obj.kind === "bracket") {
+    if (isPlainSplitDelim(obj, source)) {
+      out.push(delimOpenMarker(obj.id));
+      collectSlotTreeMarkers(obj.slots[0], `${obj.id}:0`, false, source, out);
+      out.push(delimCloseMarker(obj.id));
+      return;
+    }
     out.push(obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id));
     const skipFirst = isRawFirstSlotCommand(obj);
     const childInEnv = obj.subtype === "env";
     for (let s = 0; s < obj.slots.length; s++) {
       if (skipFirst && s === 0) continue;
-      collectSlotTreeMarkers(obj.slots[s], `${obj.id}:${s}`, childInEnv, out);
+      collectSlotTreeMarkers(obj.slots[s], `${obj.id}:${s}`, childInEnv, source, out);
     }
     return;
   }
@@ -115,6 +131,7 @@ function collectSlotTreeMarkers(
   slot: Slot,
   slotKey: string,
   inEnv: boolean,
+  source: string,
   out: string[]
 ): void {
   if (slot.textMode) {
@@ -124,7 +141,7 @@ function collectSlotTreeMarkers(
     }
     for (const seg of collectTextSlotSegments(slot)) {
       if (seg.kind === "space") out.push(textSpaceMarker(slotKey, seg.offset));
-      else collectObjectTreeMarkers(seg.child, false, out);
+      else collectObjectTreeMarkers(seg.child, false, source, out);
     }
     return;
   }
@@ -140,20 +157,101 @@ function collectSlotTreeMarkers(
         out.push(placeholderMarker(`${slotKey}-c${cell.index}`));
       }
       for (const child of cell.objects) {
-        collectObjectTreeMarkers(child, false, out);
+        collectObjectTreeMarkers(child, false, source, out);
       }
     }
     return;
   }
 
   for (const child of slot.children) {
-    collectObjectTreeMarkers(child, false, out);
+    collectObjectTreeMarkers(child, false, source, out);
   }
+}
+
+function collectUnitMarkerGroups(
+  objects: readonly LatexObject[],
+  inEnv: boolean,
+  source: string,
+  outGroups: string[][]
+): void {
+  if (objects.length === 0) return;
+
+  const first = objects[0];
+  if (first.kind === "bracket" && isPlainSplitDelim(first, source)) {
+    outGroups.push([delimOpenMarker(first.id)]);
+    collectSlotBreakableGroups(first.slots[0], `${first.id}:0`, false, source, outGroups);
+    const closeGroup: string[] = [delimCloseMarker(first.id)];
+    for (let i = 1; i < objects.length; i++) {
+      collectObjectTreeMarkers(objects[i], inEnv, source, closeGroup);
+    }
+    outGroups.push(closeGroup);
+    return;
+  }
+
+  const group: string[] = [];
+  for (const obj of objects) {
+    collectObjectTreeMarkers(obj, inEnv, source, group);
+  }
+  if (group.length > 0) outGroups.push(group);
+}
+
+function collectSlotBreakableGroups(
+  slot: Slot,
+  slotKey: string,
+  inEnv: boolean,
+  source: string,
+  outGroups: string[][]
+): void {
+  if (slot.textMode) {
+    if (slot.bodyFrom === slot.bodyTo) {
+      outGroups.push([placeholderMarker(slotKey)]);
+      return;
+    }
+    for (const seg of collectTextSlotSegments(slot)) {
+      if (seg.kind === "space") outGroups.push([textSpaceMarker(slotKey, seg.offset)]);
+      else collectUnitMarkerGroups([seg.child], false, source, outGroups);
+    }
+    return;
+  }
+
+  if (slot.children.length === 0) {
+    outGroups.push([placeholderMarker(slotKey)]);
+    return;
+  }
+
+  if (slot.children.some((o) => isEnvSeparator(o, inEnv))) {
+    const group: string[] = [];
+    collectSlotTreeMarkers(slot, slotKey, inEnv, source, group);
+    if (group.length > 0) outGroups.push(group);
+    return;
+  }
+
+  // Group each non-dependent sibling with its immediately attached dependents (scripts/primes)
+  let cluster: LatexObject[] = [];
+  let clusterHost: LatexObject | undefined;
+  const flushCluster = (): void => {
+    if (cluster.length > 0) {
+      collectUnitMarkerGroups(cluster, false, source, outGroups);
+      cluster = [];
+      clusterHost = undefined;
+    }
+  };
+
+  for (const child of slot.children) {
+    if (child.host && clusterHost && child.host === clusterHost) {
+      cluster.push(child);
+    } else {
+      flushCluster();
+      cluster = [child];
+      clusterHost = child.host ?? child;
+    }
+  }
+  flushCluster();
 }
 
 /**
  * Splits a normalized visual selection into visual row runs (broken at `\\`) and collects
- * all annotated DOM marker classes (including bracket descendants) for tight highlight rendering.
+ * all annotated DOM marker classes and unbreakable visual marker groups for tight highlight rendering.
  */
 export function collectSelectedVisualRuns(
   tree: MathTree,
@@ -164,18 +262,34 @@ export function collectSelectedVisualRuns(
   if (!resolved) return [];
 
   const { container, firstIdx, lastIdx } = resolved;
+  const source = tree.source;
   const runs: VisualSelectionRun[] = [];
   let curStart = -1;
   let curEnd = -1;
-  let curMarkers: string[] = [];
+  let curGroups: string[][] = [];
+  let pendingObjs: LatexObject[] = [];
+  let pendingHost: LatexObject | undefined;
+
+  const flushPendingCluster = (): void => {
+    if (pendingObjs.length > 0) {
+      collectUnitMarkerGroups(pendingObjs, container.inEnv, source, curGroups);
+      pendingObjs = [];
+      pendingHost = undefined;
+    }
+  };
 
   const flush = (): void => {
+    flushPendingCluster();
     if (curStart !== -1 && curEnd > curStart) {
-      runs.push({ startOffset: curStart, endOffset: curEnd, markers: curMarkers });
+      const markers: string[] = [];
+      for (const group of curGroups) {
+        for (const m of group) markers.push(m);
+      }
+      runs.push({ startOffset: curStart, endOffset: curEnd, markers, markerGroups: curGroups });
     }
     curStart = -1;
     curEnd = -1;
-    curMarkers = [];
+    curGroups = [];
   };
 
   for (let i = firstIdx; i <= lastIdx; i++) {
@@ -188,11 +302,18 @@ export function collectSelectedVisualRuns(
     curEnd = unit.to;
 
     if (unit.spaceOffset !== undefined) {
-      curMarkers.push(textSpaceMarker(container.slotKey, unit.spaceOffset));
+      flushPendingCluster();
+      curGroups.push([textSpaceMarker(container.slotKey, unit.spaceOffset)]);
       continue;
     }
-    for (const obj of unit.objects) {
-      collectObjectTreeMarkers(obj, container.inEnv, curMarkers);
+
+    const unitFirst = unit.objects[0];
+    if (unitFirst && unitFirst.host && pendingHost && unitFirst.host === pendingHost) {
+      for (const obj of unit.objects) pendingObjs.push(obj);
+    } else {
+      flushPendingCluster();
+      pendingObjs = [...unit.objects];
+      pendingHost = unitFirst ? (unitFirst.host ?? unitFirst) : undefined;
     }
   }
   flush();
@@ -202,6 +323,7 @@ export function collectSelectedVisualRuns(
       startOffset: container.units[firstIdx].from,
       endOffset: container.units[lastIdx].to,
       markers: [],
+      markerGroups: [],
     });
   }
 

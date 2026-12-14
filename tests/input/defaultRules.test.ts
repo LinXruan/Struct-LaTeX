@@ -172,12 +172,12 @@ describe("Official Default Rules — JS Rules & Non-Matrix Input Flows", () => {
 
   it("handles 5-mode big operators, integrals, limits, and evaluation bars", () => {
     assert.equal(simulateTyping("sm=", "latex"), "\\sum_{▮=}^{}");
-    assert.equal(simulateTyping("sm=", "unicode"), "∑_{▮=}^{}");
+    assert.equal(simulateTyping("sm=", "unicode"), "\\sum_{▮=}^{}");
     assert.equal(simulateTyping("smkn", "latex"), "\\sum_{k=1}^{n}▮");
     assert.equal(simulateTyping("smk0n", "latex"), "\\sum_{k=0}^{n}▮");
     assert.equal(simulateTyping("smi,j", "latex"), "\\sum_{i,j}▮");
     assert.equal(simulateTyping("sm0n", "latex"), "\\sum_{n=0}^{\\infty}▮");
-    assert.equal(simulateTyping("pd0n", "unicode"), "∏_{n=0}^{∞}▮");
+    assert.equal(simulateTyping("pd0n", "unicode"), "\\prod_{n=0}^{∞}▮");
     assert.equal(simulateTyping("bu1n", "latex"), "\\bigcup_{n=1}^{\\infty}▮");
     assert.equal(simulateTyping("bnkn", "latex"), "\\bigcap_{k=1}^{n}▮");
 
@@ -222,7 +222,7 @@ describe("Official Default Rules — JS Rules & Non-Matrix Input Flows", () => {
     // Post-command _, ^, / work after both hand-typed and auto-expanded commands in latex & unicode
     assert.equal(simulateTyping("\\sum_", "latex"), "\\sum_{▮}");
     assert.equal(simulateTyping("sum_", "latex"), "\\sum_{▮}");
-    assert.equal(simulateTyping("sum_", "unicode"), "∑_{▮}");
+    assert.equal(simulateTyping("sum_", "unicode"), "\\sum_{▮}");
     assert.equal(simulateTyping("\\sum^", "latex"), "\\sum^{▮}");
     assert.equal(simulateTyping("sum^", "latex"), "\\sum^{▮}");
     assert.equal(simulateTyping("\\int_", "latex"), "\\int_{▮}");

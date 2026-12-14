@@ -58,6 +58,8 @@ function unionRects(a: RelativeRect, b: RelativeRect): RelativeRect {
 function isMarkerToken(cls: string): boolean {
   return (
     cls.startsWith("mjx-sl-id-") ||
+    cls.startsWith("mjx-sl-do-") ||
+    cls.startsWith("mjx-sl-dc-") ||
     cls.startsWith("mjx-sl-sc-") ||
     cls.startsWith("mjx-sl-ph-") ||
     cls.startsWith("mjx-sl-sp-")
@@ -76,13 +78,16 @@ function readElementFontPx(
 
 /**
  * Measures all MathJax-annotated object, script, space, and placeholder bounding boxes
- * and their MathJax-computed local font sizes relative to `widgetRoot`.
+ * and their MathJax-computed local font sizes relative to `originEl` (defaults to `widgetRoot`;
+ * callers pass the zero-size `position: absolute` layer so multi-line `display: inline` widgets
+ * measure in the exact CSS containing-block coordinate frame).
  */
 export function measureVisualGeometry(
   widgetRoot: HTMLElement,
-  mathHost: HTMLElement
+  mathHost: HTMLElement,
+  originEl: HTMLElement = widgetRoot
 ): MeasuredGeometry {
-  const origin = widgetRoot.getBoundingClientRect();
+  const origin = originEl.getBoundingClientRect();
   const mjxEl = mathHost.querySelector("mjx-container") ?? mathHost;
   const win = widgetRoot.ownerDocument.defaultView;
   const rootFontPx = readElementFontPx(win, widgetRoot, 16);

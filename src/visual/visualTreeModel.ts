@@ -30,6 +30,14 @@ export function objectMarker(id: number): string {
   return `mjx-sl-id-${id}`;
 }
 
+export function delimOpenMarker(id: number): string {
+  return `mjx-sl-do-${id}`;
+}
+
+export function delimCloseMarker(id: number): string {
+  return `mjx-sl-dc-${id}`;
+}
+
 export function scriptMarker(id: number): string {
   return `mjx-sl-sc-${id}`;
 }
@@ -40,6 +48,19 @@ export function placeholderMarker(slotKey: string): string {
 
 export function textSpaceMarker(slotKey: string, offset: number): string {
   return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
+}
+
+/**
+ * Returns true when `node` is a plain paired delimiter (`(...)`, `[...]`, `|...|`) without
+ * `\left` / `\right`, allowing its opening and closing glyphs to carry separate DOM markers
+ * and wrap cleanly across soft-wrapped inline math lines.
+ */
+export function isPlainSplitDelim(node: BracketObject, source: string): boolean {
+  if (node.subtype !== "delim" || node.slots.length === 0) return false;
+  const slot = node.slots[0];
+  const openRaw = source.slice(slot.openFrom, slot.openCoreTo);
+  const closeRaw = source.slice(slot.bodyTo, slot.closeTo);
+  return !openRaw.startsWith("\\left") && !closeRaw.startsWith("\\right");
 }
 
 export function isRawFirstSlotCommand(node: BracketObject): boolean {

@@ -212,6 +212,75 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     assert.equal(overlay.handleHostEl.parentNode, null);
   });
 
+  it("uses layerEl origin rect rather than union root rect for multi-line wrapped inline math hit-testing", () => {
+    const win = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    const layerRect = { left: 220, top: 100, right: 220, bottom: 100, width: 0, height: 0 };
+    const doc = {
+      defaultView: win,
+      createElement: () => makeMockEl(layerRect),
+    };
+    // Union bounding rect spans left=20 (Line 2) to right=260 (Line 1)
+    const root = makeMockEl({ left: 20, top: 100, right: 260, bottom: 142, width: 240, height: 42 });
+    root.ownerDocument = doc;
+
+    const dispatched: Array<{ anchor: number; head?: number }> = [];
+    const stops = [
+      { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+      { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+      { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-2"] },
+    ];
+    // Line 1 token at relX=0..16 (viewport 220..236), Line 2 token at relX=-200..-184 (viewport 20..36)
+    const geom = {
+      baseFontPx: 16,
+      contentRect: { left: -200, top: 0, right: 16, bottom: 42, width: 216, height: 42, fontPx: 16 },
+      rects: new Map([
+        ["mjx-sl-id-1", { left: 0, top: 0, right: 16, bottom: 16, width: 16, height: 16, fontPx: 16 }],
+        ["mjx-sl-id-2", { left: -200, top: 26, right: -184, bottom: 42, width: 16, height: 16, fontPx: 16 }],
+      ]),
+    };
+
+    const overlay = new VisualSelectionOverlay(root as unknown as HTMLElement, {
+      getView: () =>
+        ({
+          state: { doc: { sliceString: () => "ab" } },
+          dispatch: (spec: { selection?: { anchor: number; head?: number } }) => {
+            if (spec.selection) dispatched.push(spec.selection);
+          },
+        }) as unknown as EditorView,
+      getRegion: () => ({
+        blockFrom: 0,
+        blockTo: 4,
+        contentFrom: 1,
+        contentTo: 3,
+        isBlock: false,
+        isClosed: true,
+      }),
+      getStops: () => stops,
+      getSelectionRange: () => null,
+      getParseAmbiguousBars: () => true,
+      isMobile: () => true,
+      ensureGeometry: () => geom,
+      focusProxy: () => undefined,
+      markWantsFocus: () => undefined,
+      openContextMenu: () => undefined,
+      showActionPill: () => undefined,
+      repositionActionPill: () => undefined,
+      hideActionPill: () => undefined,
+      isActionPillVisible: () => false,
+    });
+
+    assert.equal(overlay.getOriginRect().left, 220);
+    // Tap at viewport (35, 134) hits end of Line-2 token (offset 2 -> doc pos 3)
+    root.emit("touchstart", { touches: [{ clientX: 35, clientY: 134 }], target: root });
+    root.emit("touchend", {});
+    assert.deepEqual(dispatched, [{ anchor: 3 }]);
+
+    overlay.destroy();
+  });
+
   it("supports long-press into live slide selection, cancels on >8px scroll, and removes 350ms tap dead zone", async () => {
     const makeEmitter = () => {
       const map = new Map<string, Listener[]>();

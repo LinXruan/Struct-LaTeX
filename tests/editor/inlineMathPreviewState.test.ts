@@ -149,10 +149,10 @@ describe("Inline Math Preview State Resolver", () => {
     });
   });
 
-  it("normalizes Unicode math symbols back to canonical LaTeX for MathJax", () => {
+  it("normalizes Unicode math symbols for MathJax while preserving raw ∑/∏ limit semantics", () => {
     const doc = "$α + ∑_{k=1}^{n} k$";
     const target = resolveInlineMathPreviewTarget(makeState(doc, 3), "below");
-    assert.equal(target?.tex, "\\alpha + \\sum_{k=1}^{n} k");
+    assert.equal(target?.tex, "\\alpha + ∑_{k=1}^{n} k");
   });
 
   it("returns null for off setting, readOnly, non-empty selection, and multiple cursors", () => {

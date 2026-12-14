@@ -147,6 +147,10 @@ export class VisualSelectionRenderer {
     }
   }
 
+  getOriginRect(): DOMRect {
+    return this.layerEl.getBoundingClientRect();
+  }
+
   destroy(): void {
     this.handleHostEl.remove?.();
     this.mountedInScroller = false;
@@ -156,9 +160,9 @@ export class VisualSelectionRenderer {
     if (!this.mountedInScroller) return { x: 0, y: 0 };
     const scroller = this.getScrollContainer();
     if (!scroller) return { x: 0, y: 0 };
-    const rootRect = this.root.getBoundingClientRect();
+    const originRect = this.getOriginRect();
     const scrollRect = scroller.getBoundingClientRect();
-    return computeHandleLayerOffset(rootRect, {
+    return computeHandleLayerOffset(originRect, {
       left: scrollRect.left,
       top: scrollRect.top,
       clientLeft: scroller.clientLeft || 0,

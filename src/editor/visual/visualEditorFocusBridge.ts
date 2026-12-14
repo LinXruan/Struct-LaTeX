@@ -39,6 +39,79 @@ export function isVisualProxyFocusedInEditor(
   return active.classList.contains(VISUAL_PROXY_CLASS) && containerEl.contains(active);
 }
 
+export interface VisualTeardownFocusView {
+  readonly dom: {
+    readonly isConnected: boolean;
+    readonly ownerDocument: {
+      readonly activeElement: unknown;
+      readonly body: unknown;
+    };
+  };
+  readonly contentDOM: {
+    readonly ownerDocument: {
+      readonly activeElement: unknown;
+    };
+    focus: (options?: FocusOptions) => void;
+  };
+  readonly state: {
+    readonly readOnly: boolean;
+  };
+  readonly hasFocus: boolean;
+  focus: () => void;
+}
+
+export interface VisualTeardownFocusOptions {
+  view: VisualTeardownFocusView;
+  proxyWasFocused: boolean;
+  wantsFocus: boolean;
+  isViewDestroyed: () => boolean;
+  isVisualActive: () => boolean;
+  clearWantsFocus: () => void;
+}
+
+function focusContentDomSync(view: VisualTeardownFocusView): void {
+  if (!view.dom.isConnected || view.state.readOnly) return;
+  const contentDOM = view.contentDOM;
+  if (contentDOM && contentDOM.ownerDocument.activeElement !== contentDOM) {
+    contentDOM.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Synchronously transfers focus from a tearing-down visual math widget's proxy `<textarea>`
+ * to `view.contentDOM` BEFORE CodeMirror's `tile.sync()` detaches the widget DOM.
+ * Prevents mobile WebViews (Android WebView / iOS WKWebView) from dropping focus to
+ * `document.body` and dismissing the soft keyboard when deleting a formula block (`$$$$`).
+ */
+export function handoffVisualFocusOnDestroy(opts: VisualTeardownFocusOptions): void {
+  const { view, proxyWasFocused, wantsFocus, isViewDestroyed, isVisualActive, clearWantsFocus } =
+    opts;
+  if (isViewDestroyed()) return;
+  if (!wantsFocus && !proxyWasFocused) return;
+
+  if (!isVisualActive()) {
+    clearWantsFocus();
+    focusContentDomSync(view);
+    // Safety net if destroy ran outside an active EditorView.update cycle and focus fell to body
+    queueMicrotask(() => {
+      if (isViewDestroyed() || isVisualActive()) return;
+      if (!view.dom.isConnected || view.state.readOnly || view.hasFocus) return;
+      const doc = view.dom.ownerDocument;
+      if (!doc.activeElement || doc.activeElement === doc.body) {
+        view.focus();
+      }
+    });
+    return;
+  }
+
+  // Visual mode remains active (widget replaced rather than exited): park focus on editable
+  // `contentDOM` before detaching this proxy so the soft keyboard stays alive until the new
+  // replacement widget focuses its proxy in its microtask.
+  if (proxyWasFocused) {
+    focusContentDomSync(view);
+  }
+}
+
 /**
  * Wraps Obsidian's CM6 `Editor.prototype.hasFocus` so focusing `.sl-visual-proxy`
  * inside a `VisualMathWidget` still reports the editor as focused (preserving

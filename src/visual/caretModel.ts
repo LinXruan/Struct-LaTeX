@@ -10,9 +10,12 @@ import {
 import { parseBracelessScript } from "./bracelessNormalizer";
 import {
   collectTextSlotSegments,
+  delimCloseMarker,
+  delimOpenMarker,
   isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
@@ -36,24 +39,43 @@ export interface CaretStop {
   placeholderMarker?: string;
 }
 
-function getObjectPrimaryMarker(obj: LatexObject, inEnv: boolean): string | undefined {
+function getObjectEdgeMarker(
+  obj: LatexObject,
+  inEnv: boolean,
+  source: string,
+  edge: "start" | "end"
+): string | undefined {
   if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) {
     return undefined;
   }
-  if (obj.kind === "bracket" && obj.subtype === "script") return scriptMarker(obj.id);
+  if (obj.kind === "bracket") {
+    if (obj.subtype === "script") return scriptMarker(obj.id);
+    if (isPlainSplitDelim(obj, source)) {
+      return edge === "start" ? delimOpenMarker(obj.id) : delimCloseMarker(obj.id);
+    }
+    return objectMarker(obj.id);
+  }
   if (parseBracelessScript(obj)) return scriptMarker(obj.id);
   return objectMarker(obj.id);
+}
+
+function getHostEndMarker(host: LatexObject, source: string): string {
+  if (host.kind === "bracket" && isPlainSplitDelim(host, source)) {
+    return delimCloseMarker(host.id);
+  }
+  return objectMarker(host.id);
 }
 
 function findNextVisibleMarker(
   objects: readonly LatexObject[],
   startIdx: number,
-  inEnv: boolean
+  inEnv: boolean,
+  source: string
 ): string | undefined {
   for (let i = startIdx; i < objects.length; i++) {
     const obj = objects[i];
     if (isEnvSeparator(obj, inEnv)) return undefined;
-    const marker = getObjectPrimaryMarker(obj, inEnv);
+    const marker = getObjectEdgeMarker(obj, inEnv, source, "start");
     if (marker) return marker;
   }
   return undefined;
@@ -94,18 +116,23 @@ export class CaretStopCollector {
       return;
     }
 
+    const source = this.tree.source;
     const items = collectTextSlotSegments(slot).map((seg) =>
       seg.kind === "space"
         ? {
             from: seg.offset,
             to: seg.offset + 1,
-            marker: textSpaceMarker(slotKey, seg.offset),
+            startMarker: textSpaceMarker(slotKey, seg.offset),
+            endMarker: textSpaceMarker(slotKey, seg.offset),
             bracket: undefined as BracketObject | undefined,
           }
         : {
             from: seg.child.coreFrom,
             to: seg.child.to,
-            marker: objectMarker(seg.child.id),
+            startMarker:
+              getObjectEdgeMarker(seg.child, false, source, "start") ?? objectMarker(seg.child.id),
+            endMarker:
+              getObjectEdgeMarker(seg.child, false, source, "end") ?? objectMarker(seg.child.id),
             bracket: seg.child.kind === "bracket" ? seg.child : undefined,
           }
     );
@@ -117,7 +144,7 @@ export class CaretStopCollector {
           offset: item.from,
           slotKey,
           leftMarkers: [],
-          rightMarker: item.marker,
+          rightMarker: item.startMarker,
         });
       }
       if (item.bracket) {
@@ -126,8 +153,8 @@ export class CaretStopCollector {
       this.stops.push({
         offset: item.to,
         slotKey,
-        leftMarkers: [item.marker],
-        rightMarker: items[i + 1]?.marker,
+        leftMarkers: [item.endMarker],
+        rightMarker: items[i + 1]?.startMarker,
       });
     }
   }
@@ -176,6 +203,7 @@ export class CaretStopCollector {
       return;
     }
 
+    const source = this.tree.source;
     let clusterHost: LatexObject | undefined;
     let clusterMarkers: string[] = [];
 
@@ -183,12 +211,12 @@ export class CaretStopCollector {
       offset: objects[0].coreFrom,
       slotKey,
       leftMarkers: [],
-      rightMarker: findNextVisibleMarker(objects, 0, inEnv),
+      rightMarker: findNextVisibleMarker(objects, 0, inEnv, source),
     });
 
     for (let i = 0; i < objects.length; i++) {
       const obj = objects[i];
-      const rightMarker = findNextVisibleMarker(objects, i + 1, inEnv);
+      const rightMarker = findNextVisibleMarker(objects, i + 1, inEnv, source);
 
       if (isInvisibleModifier(obj)) {
         const last = this.stops[this.stops.length - 1];
@@ -205,13 +233,13 @@ export class CaretStopCollector {
           clusterMarkers = [...clusterMarkers, scMarker];
         } else {
           clusterHost = obj.host;
-          clusterMarkers = obj.host ? [objectMarker(obj.host.id), scMarker] : [scMarker];
+          clusterMarkers = obj.host ? [getHostEndMarker(obj.host, source), scMarker] : [scMarker];
         }
         this.stops.push({
           offset: obj.to,
           slotKey,
           leftMarkers: [...clusterMarkers],
-          hostMarker: clusterHost ? objectMarker(clusterHost.id) : undefined,
+          hostMarker: clusterHost ? getHostEndMarker(clusterHost, source) : undefined,
           rightMarker,
         });
         continue;
@@ -219,12 +247,13 @@ export class CaretStopCollector {
 
       if (obj.kind === "bracket") {
         this.collectBracketInner(obj);
-        const marker = obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id);
+        const marker =
+          getObjectEdgeMarker(obj, inEnv, source, "end") ?? objectMarker(obj.id);
         if (obj.host && clusterHost === obj.host) {
           clusterMarkers = [...clusterMarkers, marker];
         } else if (obj.host) {
           clusterHost = obj.host;
-          clusterMarkers = [objectMarker(obj.host.id), marker];
+          clusterMarkers = [getHostEndMarker(obj.host, source), marker];
         } else {
           clusterHost = obj;
           clusterMarkers = [marker];
@@ -233,7 +262,7 @@ export class CaretStopCollector {
           offset: obj.to,
           slotKey,
           leftMarkers: [...clusterMarkers],
-          hostMarker: obj.host ? objectMarker(obj.host.id) : undefined,
+          hostMarker: obj.host ? getHostEndMarker(obj.host, source) : undefined,
           rightMarker,
         });
         continue;
@@ -244,7 +273,7 @@ export class CaretStopCollector {
           offset: obj.to,
           slotKey,
           leftMarkers: [...clusterMarkers],
-          hostMarker: objectMarker(obj.host.id),
+          hostMarker: getHostEndMarker(obj.host, source),
           rightMarker,
         });
         continue;

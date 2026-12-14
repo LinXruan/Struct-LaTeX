@@ -36,6 +36,7 @@ export interface VisualProxyHost {
 export class VisualProxyAdapter {
   readonly element: HTMLTextAreaElement;
   private composing = false;
+  private destroyed = false;
   private suppressNextInputKind: ProxyActionKind | null = null;
 
   constructor(
@@ -64,7 +65,7 @@ export class VisualProxyAdapter {
   }
 
   focus(): void {
-    if (!this.element.isConnected) return;
+    if (this.destroyed || !this.element.isConnected) return;
     this.host.ensureFocusBridge();
     if (this.element.ownerDocument.activeElement !== this.element) {
       this.element.focus({ preventScroll: true });
@@ -73,6 +74,10 @@ export class VisualProxyAdapter {
       resetProxyTextarea(this.element);
     }
     this.host.onFocusChanged(true);
+  }
+
+  destroy(): void {
+    this.destroyed = true;
   }
 
   isActiveElement(): boolean {
@@ -91,6 +96,7 @@ export class VisualProxyAdapter {
     const el = this.element;
 
     el.addEventListener("focus", () => {
+      if (this.destroyed) return;
       this.host.ensureFocusBridge();
       this.host.onFocusChanged(true);
       this.host.setWantsFocus(true);
@@ -98,6 +104,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("blur", (event) => {
+      if (this.destroyed) return;
       const next = event.relatedTarget as
         | (Node & { closest?: (sel: string) => Element | null })
         | null;
@@ -110,6 +117,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("keydown", (event) => {
+      if (this.destroyed) return;
       if (
         event.key !== "Shift" &&
         event.key !== "Control" &&
@@ -128,11 +136,13 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("compositionstart", () => {
+      if (this.destroyed) return;
       this.composing = true;
       this.host.hideTransientUi();
     });
 
     el.addEventListener("compositionend", () => {
+      if (this.destroyed) return;
       this.composing = false;
       const committed = stripProxySentinel(el.value);
       resetProxyTextarea(el);
@@ -142,6 +152,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("beforeinput", (event) => {
+      if (this.destroyed) return;
       const decision = classifyProxyBeforeInput(
         event.inputType ?? "",
         event.cancelable,
@@ -164,6 +175,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("input", (event) => {
+      if (this.destroyed) return;
       const inputType = (event as InputEvent).inputType ?? "";
       const decision = classifyProxyInput(
         el.value,
@@ -187,6 +199,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("copy", (event) => {
+      if (this.destroyed) return;
       const copied = this.createEditSession().getCopyText();
       if (copied === null) return;
       event.preventDefault();
@@ -194,6 +207,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("cut", (event) => {
+      if (this.destroyed) return;
       const cutText = this.createEditSession().cutSelection();
       if (cutText === null) return;
       event.preventDefault();
@@ -203,6 +217,7 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("paste", (event) => {
+      if (this.destroyed) return;
       event.preventDefault();
       const text = event.clipboardData?.getData("text/plain") ?? "";
       this.host.hideTransientUi();

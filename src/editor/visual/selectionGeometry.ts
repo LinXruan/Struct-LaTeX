@@ -60,11 +60,18 @@ function unionSelectionRects(rects: readonly SelectionVisualRect[]): SelectionVi
   };
 }
 
-function computeRunRect(
-  run: VisualSelectionRun,
-  stops: readonly CaretStop[],
+interface MarkerClusterBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  fontPx: number;
+}
+
+function measureMarkerCluster(
+  markers: readonly string[],
   geom: MeasuredGeometry
-): SelectionVisualRect {
+): MarkerClusterBox | null {
   let minL = Infinity;
   let minT = Infinity;
   let maxR = -Infinity;
@@ -72,7 +79,7 @@ function computeRunRect(
   let maxFont = 0;
   let found = false;
 
-  for (const marker of run.markers) {
+  for (const marker of markers) {
     const r: RelativeRect | undefined = geom.rects.get(marker);
     if (!r) continue;
     found = true;
@@ -83,23 +90,68 @@ function computeRunRect(
     if (r.fontPx > maxFont) maxFont = r.fontPx;
   }
 
-  if (found) {
-    const fontPx = maxFont > 0 ? maxFont : geom.baseFontPx;
-    const minH = Math.max(6, fontPx);
-    let top = minT;
-    let height = maxB - minT;
-    if (height < minH) {
-      const midY = (minT + maxB) / 2;
-      top = midY - minH / 2;
-      height = minH;
+  return found
+    ? { left: minL, right: maxR, top: minT, bottom: maxB, fontPx: maxFont }
+    : null;
+}
+
+function finalizeRowRect(row: MarkerClusterBox, baseFontPx: number): SelectionVisualRect {
+  const fontPx = row.fontPx > 0 ? row.fontPx : baseFontPx;
+  const minH = Math.max(6, fontPx);
+  let top = row.top;
+  let height = row.bottom - row.top;
+  if (height < minH) {
+    const midY = (row.top + row.bottom) / 2;
+    top = midY - minH / 2;
+    height = minH;
+  }
+  const padX = 1;
+  return {
+    left: row.left - padX,
+    top,
+    width: Math.max(4, row.right - row.left + padX * 2),
+    height,
+  };
+}
+
+function computeRunRects(
+  run: VisualSelectionRun,
+  stops: readonly CaretStop[],
+  geom: MeasuredGeometry
+): SelectionVisualRect[] {
+  const groups =
+    run.markerGroups && run.markerGroups.length > 0
+      ? run.markerGroups
+      : run.markers.map((m) => [m]);
+
+  const boxes: MarkerClusterBox[] = [];
+  for (const group of groups) {
+    const box = measureMarkerCluster(group, geom);
+    if (box) boxes.push(box);
+  }
+
+  if (boxes.length > 0) {
+    const rows: MarkerClusterBox[] = [];
+    let cur: MarkerClusterBox = { ...boxes[0] };
+
+    for (let i = 1; i < boxes.length; i++) {
+      const box = boxes[i];
+      const verticalOverlap = Math.min(cur.bottom, box.bottom) - Math.max(cur.top, box.top);
+      const startsNewLine =
+        verticalOverlap <= 2 && box.top > cur.top && box.left < cur.right;
+      if (startsNewLine) {
+        rows.push(cur);
+        cur = { ...box };
+      } else {
+        if (box.left < cur.left) cur.left = box.left;
+        if (box.top < cur.top) cur.top = box.top;
+        if (box.right > cur.right) cur.right = box.right;
+        if (box.bottom > cur.bottom) cur.bottom = box.bottom;
+        if (box.fontPx > cur.fontPx) cur.fontPx = box.fontPx;
+      }
     }
-    const padX = 1;
-    return {
-      left: minL - padX,
-      top,
-      width: Math.max(4, maxR - minL + padX * 2),
-      height,
-    };
+    rows.push(cur);
+    return rows.map((row) => finalizeRowRect(row, geom.baseFontPx));
   }
 
   // Fallback for marker-less selections (e.g. bare `'` prime or `&` / `\\` separator)
@@ -109,12 +161,14 @@ function computeRunRect(
   const right = Math.max(startC.left, endC.left);
   const top = Math.min(startC.top, endC.top);
   const bottom = Math.max(startC.top + startC.height, endC.top + endC.height);
-  return {
-    left: left - 1,
-    top,
-    width: Math.max(6, right - left + 2),
-    height: Math.max(6, bottom - top),
-  };
+  return [
+    {
+      left: left - 1,
+      top,
+      width: Math.max(6, right - left + 2),
+      height: Math.max(6, bottom - top),
+    },
+  ];
 }
 
 export interface ActionPillAnchor {
@@ -196,7 +250,9 @@ export function computeSelectionOverlay(
 ): SelectionOverlayGeometry | null {
   if (selTo <= selFrom || runs.length === 0) return null;
 
-  const rects = resolveNonOverlappingRowRects(runs.map((run) => computeRunRect(run, stops, geom)));
+  const rects = resolveNonOverlappingRowRects(
+    runs.flatMap((run) => computeRunRects(run, stops, geom))
+  );
   const first = rects[0];
   const last = rects[rects.length - 1];
   const startAnchor: HandleAnchor = { x: first.left, y: first.top + first.height };
@@ -210,33 +266,34 @@ export function computeSelectionOverlay(
  * Computes viewport coordinates for the mobile action pill from selection bounds or caret rect.
  */
 export function computeOverlayViewportAnchor(
-  rootRect: DOMRect,
+  originRect: Pick<DOMRect, "left" | "top" | "right" | "bottom">,
   overlay: SelectionOverlayGeometry | null,
   caretRect: CaretRect | null,
-  hasSelection: boolean
+  hasSelection: boolean,
+  fallbackRect: Pick<DOMRect, "left" | "top" | "right" | "bottom"> = originRect
 ): ActionPillAnchor {
   if (hasSelection && overlay) {
     const b = overlay.bounds;
     return {
-      left: rootRect.left + b.left,
-      right: rootRect.left + b.left + b.width,
-      top: rootRect.top + b.top,
-      bottom: rootRect.top + b.top + b.height,
+      left: originRect.left + b.left,
+      right: originRect.left + b.left + b.width,
+      top: originRect.top + b.top,
+      bottom: originRect.top + b.top + b.height,
     };
   }
   if (caretRect) {
     return {
-      left: rootRect.left + caretRect.left - 8,
-      right: rootRect.left + caretRect.left + 8,
-      top: rootRect.top + caretRect.top,
-      bottom: rootRect.top + caretRect.top + caretRect.height,
+      left: originRect.left + caretRect.left - 8,
+      right: originRect.left + caretRect.left + 8,
+      top: originRect.top + caretRect.top,
+      bottom: originRect.top + caretRect.top + caretRect.height,
     };
   }
   return {
-    left: rootRect.left,
-    right: rootRect.right,
-    top: rootRect.top,
-    bottom: rootRect.bottom,
+    left: fallbackRect.left,
+    right: fallbackRect.right,
+    top: fallbackRect.top,
+    bottom: fallbackRect.bottom,
   };
 }
 

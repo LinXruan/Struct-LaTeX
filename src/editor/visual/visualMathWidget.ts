@@ -29,6 +29,7 @@ export interface VisualWidgetRuntime {
   getWantsFocus: (view: EditorView) => boolean;
   triggerFallback: (view: EditorView, blockKey: string) => void;
   isVisualActive: (view: EditorView) => boolean;
+  isViewDestroyed: (view: EditorView) => boolean;
 }
 
 export interface VisualMathWidgetData {

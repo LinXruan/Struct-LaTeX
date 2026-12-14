@@ -1,4 +1,4 @@
-import { convertTokenTextToLatex } from "../input/dialectConverter";
+import { convertTokenForMathJaxRender } from "../input/dialectConverter";
 import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
 import {
   DANGEROUS_BARE_ATOMS,
@@ -7,10 +7,13 @@ import {
 } from "./bracelessNormalizer";
 import {
   collectTextSlotSegments,
+  delimCloseMarker,
+  delimOpenMarker,
   isAlignBreakWord,
   isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
@@ -113,7 +116,7 @@ function renderDelimText(raw: string): string {
   if (raw.startsWith("\\left") || raw.startsWith("\\right")) {
     return `${raw} `;
   }
-  const converted = convertTokenTextToLatex(raw);
+  const converted = convertTokenForMathJaxRender(raw);
   return /^\\[a-zA-Z]+$/.test(converted) ? `${converted} ` : converted;
 }
 
@@ -121,7 +124,7 @@ function renderSingleScriptBody(bodyText: string, classes: string): string {
   if (DANGEROUS_BARE_ATOMS.has(bodyText) || isIncompleteCommandWord(bodyText)) {
     return wrapRawLiteral(classes, bodyText);
   }
-  return wrapClass(classes, convertTokenTextToLatex(bodyText));
+  return wrapClass(classes, convertTokenForMathJaxRender(bodyText));
 }
 
 /**
@@ -203,10 +206,10 @@ export class AnnotatedTexRenderer {
       const closeTex = renderDelimText(closeRaw);
       const body = this.renderSlotBody(slot, `${node.id}:0`, false);
 
-      if (openRaw.startsWith("\\left") || closeRaw.startsWith("\\right")) {
+      if (!isPlainSplitDelim(node, this.source)) {
         return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
       }
-      return `${wrapClass(`mjx-sl-o ${idCls}`, openTex.trim())}${body}${wrapClass(`mjx-sl-o ${idCls}`, closeTex.trim())}`;
+      return `${wrapClass(`mjx-sl-o ${delimOpenMarker(node.id)}`, openTex.trim())}${body}${wrapClass(`mjx-sl-o ${delimCloseMarker(node.id)}`, closeTex.trim())}`;
     }
 
     if (node.subtype === "group") {
@@ -247,7 +250,7 @@ export class AnnotatedTexRenderer {
 
   private renderObject(obj: LatexObject, inEnv: boolean): string {
     if (isEnvSeparator(obj, inEnv)) {
-      return isAlignBreakWord(obj) ? `${convertTokenTextToLatex(obj.text)} ` : " & ";
+      return isAlignBreakWord(obj) ? `${convertTokenForMathJaxRender(obj.text)} ` : " & ";
     }
     if (isInvisibleModifier(obj)) {
       return `${obj.kind === "word" ? obj.text : ""} `;
@@ -267,14 +270,14 @@ export class AnnotatedTexRenderer {
       if (isIncompleteCommandWord(obj.text)) {
         return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
       }
-      return wrapClass(`mjx-sl-o ${idCls}`, convertTokenTextToLatex(obj.text));
+      return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
     }
 
     if (isAttachedPrime(obj)) return "'";
     if (DANGEROUS_BARE_ATOMS.has(obj.text) || (obj.text === "&" && !inEnv)) {
       return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
     }
-    return wrapClass(`mjx-sl-o ${idCls}`, convertTokenTextToLatex(obj.text));
+    return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
   }
 
   private renderObjectList(

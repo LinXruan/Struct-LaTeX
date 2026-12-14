@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeCaretRect, MeasuredGeometry, RelativeRect } from "../../src/editor/visual/geometryMap";
+import {
+  computeCaretRect,
+  hitTestCaretStop,
+  MeasuredGeometry,
+  RelativeRect,
+} from "../../src/editor/visual/geometryMap";
 import {
   computeActionPillPosition,
   computeHandleLayerOffset,
   computeSelectionOverlay,
   resolveNonOverlappingRowRects,
 } from "../../src/editor/visual/selectionGeometry";
-import { CaretStop } from "../../src/visual/caretModel";
+import { buildMathTree } from "../../src/parser/builder";
+import { CaretStop, collectCaretStops } from "../../src/visual/caretModel";
+import { collectSelectedVisualRuns } from "../../src/visual/selectionOps";
 
 function mkRect(
   left: number,
@@ -241,4 +248,64 @@ test("computeHandleLayerOffset maps root coordinates into scrollDOM content spac
     { left: 10, top: 50, clientLeft: 2, clientTop: 1, scrollLeft: 15, scrollTop: 400 }
   );
   assert.deepEqual(scrolled, off);
+});
+
+test("soft-wrapped inline selection splits cleanly across visual lines with negative Line-2 X offsets and preserves \\sum limits as one row", () => {
+  // Simulate `(a+b+c)` starting mid-line at viewport x=220 (origin) and wrapping `+c)` to viewport x=20 (relX=-200)
+  const tree = buildMathTree("(a+b+c)");
+  const stops = collectCaretStops(tree);
+  const runs = collectSelectedVisualRuns(tree, 0, tree.source.length);
+  assert.equal(runs.length, 1);
+
+  const geom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(-200, 0, 260, 42, 16),
+    rects: new Map([
+      // Line 1 (relative to first-line origin at viewport x=220, y=100)
+      ["mjx-sl-do-1", mkRect(0, 0, 6, 16, 16)], // `(`
+      ["mjx-sl-id-2", mkRect(7, 2, 10, 14, 16)], // `a`
+      ["mjx-sl-id-3", mkRect(20, 4, 10, 10, 16)], // `+`
+      ["mjx-sl-id-4", mkRect(33, 2, 10, 14, 16)], // `b`
+      // Line 2 wrapped back to left margin (viewport x=20 => relLeft = -200, y=126 => relTop = 26)
+      ["mjx-sl-id-5", mkRect(-200, 28, 10, 10, 16)], // `+`
+      ["mjx-sl-id-6", mkRect(-187, 26, 10, 14, 16)], // `c`
+      ["mjx-sl-dc-1", mkRect(-176, 26, 6, 16, 16)], // `)`
+    ]),
+  };
+
+  const overlay = computeSelectionOverlay(runs, stops, 0, tree.source.length, geom);
+  assert.ok(overlay);
+  assert.equal(overlay.rects.length, 2);
+  // Line 1 spans `(`..`b`
+  assert.equal(overlay.rects[0].left, -1);
+  assert.equal(overlay.rects[0].left + overlay.rects[0].width, 44);
+  // Line 2 spans `+`..`)`
+  assert.equal(overlay.rects[1].left, -201);
+  assert.equal(overlay.rects[1].left + overlay.rects[1].width, -169);
+  // Teardrop handles sit at Line-1 start and Line-2 end
+  assert.equal(overlay.startAnchor.x, overlay.rects[0].left);
+  assert.equal(overlay.endAnchor.x, overlay.rects[1].left + overlay.rects[1].width);
+
+  // Hit-testing Line 2 using first-line origin (220, 100) hits stop after `)` accurately
+  const originRect = { left: 220, top: 100, right: 220, bottom: 100, width: 0, height: 0 } as DOMRect;
+  const hitIdx = hitTestCaretStop(stops, geom, originRect, 50, 134);
+  assert.equal(stops[hitIdx].offset, tree.source.length);
+
+  // Display `\sum_{i=1}^{n} x` must NEVER split its stacked `_{i=1}` under-limit into a false 2nd row
+  const sumTree = buildMathTree("\\sum_{i=1}^{n} x");
+  const sumStops = collectCaretStops(sumTree);
+  const sumRuns = collectSelectedVisualRuns(sumTree, 0, sumTree.source.length);
+  const sumGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(0, 0, 60, 48, 16),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(4, 14, 20, 20, 16)], // `\sum`
+      ["mjx-sl-sc-2", mkRect(2, 36, 24, 10, 11)], // `_{i=1}` directly below `\sum`
+      ["mjx-sl-sc-6", mkRect(10, 0, 8, 10, 11)], // `^{n}` directly above `\sum`
+      ["mjx-sl-id-8", mkRect(30, 16, 10, 14, 16)], // `x`
+    ]),
+  };
+  const sumOverlay = computeSelectionOverlay(sumRuns, sumStops, 0, sumTree.source.length, sumGeom);
+  assert.ok(sumOverlay);
+  assert.equal(sumOverlay.rects.length, 1);
 });

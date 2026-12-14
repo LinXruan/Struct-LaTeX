@@ -1357,11 +1357,11 @@ body.struct-latex-is-dragging * {
 }
 
 .sl-visual-math.sl-visual-inline {
-  display: inline-block;
+  display: inline;
   padding: 0 2px;
   margin: 0 -2px;
-  line-height: normal;
-  vertical-align: baseline;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .sl-visual-math.sl-visual-block {
@@ -1387,7 +1387,11 @@ body.struct-latex-is-dragging * {
 
 .sl-visual-selection-layer {
   position: absolute;
-  inset: 0;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
   pointer-events: none;
   z-index: 0;
 }

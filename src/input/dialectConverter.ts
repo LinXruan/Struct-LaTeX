@@ -34,8 +34,8 @@ const LATEX_CMD_TO_UNICODE: ReadonlyMap<string, string> = new Map([
   ["\\Sigma", "Σ"], ["\\varsigma", "ς"], ["\\tau", "τ"], ["\\upsilon", "υ"],
   ["\\Upsilon", "Υ"], ["\\varphi", "φ"], ["\\Phi", "Φ"], ["\\phi", "ϕ"],
   ["\\chi", "χ"], ["\\psi", "ψ"], ["\\Psi", "Ψ"], ["\\omega", "ω"], ["\\Omega", "Ω"],
-  // Big ops & calculus (intentionally excludes \bigcup / \bigcap for crisp MathJax sizing)
-  ["\\sum", "∑"], ["\\prod", "∏"], ["\\int", "∫"], ["\\iint", "∬"],
+  // Big ops & calculus (intentionally excludes \sum / \prod / \bigcup / \bigcap for crisp MathJax sizing & display limits)
+  ["\\int", "∫"], ["\\iint", "∬"],
   ["\\iiint", "∭"], ["\\oint", "∮"], ["\\partial", "∂"], ["\\nabla", "∇"],
   ["\\infty", "∞"], ["\\emptyset", "∅"], ["\\varnothing", "∅"], ["\\aleph", "ℵ"],
   // Operators, relations, sets, logic, dots, arrows
@@ -128,7 +128,18 @@ interface EmittedChunk {
   text: string;
 }
 
-function buildConvertedChunks(source: string, dialect: "latex" | "unicode"): EmittedChunk[] {
+/**
+ * Raw Unicode big operators whose MathJax TeX parsing differs from their LaTeX macros
+ * (`<msubsup>` side scripts vs `<munderover>` display limits); preserved verbatim during
+ * rendering so WYSIWYG / preview widgets match Obsidian's native MathJax output.
+ */
+const RAW_LIMIT_BIG_OPS: ReadonlySet<string> = new Set(["∑", "∏"]);
+
+function buildConvertedChunks(
+  source: string,
+  dialect: "latex" | "unicode",
+  preserveRawBigOps = false
+): EmittedChunk[] {
   const tokens = tokenizeMath(source);
   const chunks: EmittedChunk[] = [];
   let textBraceDepth = 0;
@@ -230,6 +241,10 @@ function buildConvertedChunks(source: string, dialect: "latex" | "unicode"): Emi
     }
 
     if (tok.kind === "atom" || tok.kind === "delim_open" || tok.kind === "delim_close" || tok.kind === "sym_delim") {
+      if (preserveRawBigOps && RAW_LIMIT_BIG_OPS.has(tok.text)) {
+        chunks.push({ from: tok.from, to: tok.to, text: tok.text });
+        continue;
+      }
       const cmd = UNICODE_TO_LATEX_CMD.get(tok.text);
       if (cmd) {
         const nextChar = source[tok.to];
@@ -291,4 +306,24 @@ export function convertTokenTextToLatex(text: string): string {
   const cmd = UNICODE_TO_LATEX_CMD.get(text);
   if (cmd) return cmd;
   return convertAlignBreak(text, "latex");
+}
+
+/**
+ * Converts a single math token text for MathJax rendering while preserving raw Unicode
+ * limit big-operators (`∑`, `∏`) so visual editing matches Obsidian's native rendering.
+ */
+export function convertTokenForMathJaxRender(text: string): string {
+  if (RAW_LIMIT_BIG_OPS.has(text)) return text;
+  return convertTokenTextToLatex(text);
+}
+
+/**
+ * Normalizes a math source snippet for MathJax rendering while preserving raw Unicode
+ * limit big-operators (`∑`, `∏`) so passive/inline previews match Obsidian's native output.
+ */
+export function convertSourceForMathJaxRender(source: string): string {
+  if (source.length === 0) return source;
+  return buildConvertedChunks(source, "latex", true)
+    .map((chunk) => chunk.text)
+    .join("");
 }

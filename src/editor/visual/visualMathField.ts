@@ -8,7 +8,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
-import { convertOutputDialect } from "../../input/dialectConverter";
+import { convertSourceForMathJaxRender } from "../../input/dialectConverter";
 import { buildMathTree } from "../../parser/builder";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
 import { buildAnnotatedRenderTex, canRenderVisualTree } from "../../visual/renderTexBuilder";
@@ -67,6 +67,7 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   readonly bridgeConfig: VisualBridgeConfig;
   private readonly pendingClicks = new WeakMap<EditorView, PendingClickCoords>();
   private readonly wantsFocusMap = new WeakMap<EditorView, boolean>();
+  private readonly destroyedViews = new WeakSet<EditorView>();
 
   constructor(private readonly options: VisualMathExtensionOptions) {
     this.bridgeConfig = options.bridgeConfig;
@@ -105,6 +106,18 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   isVisualActive(view: EditorView): boolean {
     return isVisualMathActive(view.state);
   }
+
+  markViewDestroyed(view: EditorView): void {
+    this.destroyedViews.add(view);
+  }
+
+  clearViewDestroyed(view: EditorView): void {
+    this.destroyedViews.delete(view);
+  }
+
+  isViewDestroyed(view: EditorView): boolean {
+    return this.destroyedViews.has(view);
+  }
 }
 
 function buildPassiveBoundaryFieldValue(
@@ -141,7 +154,7 @@ function buildPassiveBoundaryFieldValue(
     if (!canRenderVisualTree(tree)) continue;
 
     const trimmed = raw.trim();
-    const tex = convertOutputDialect(trimmed, trimmed.length, "latex").insert;
+    const tex = convertSourceForMathJaxRender(trimmed);
     const isBlockWidget = isStandaloneBlockMath(state.doc, region);
     if (isBlockWidget) hasBlockWidget = true;
     const widget = new PassiveMathWidget(tex, region.isBlock, isBlockWidget);

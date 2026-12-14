@@ -96,18 +96,26 @@ test("every injected \\class token strictly satisfies MathJax safe classPattern"
   }
 });
 
-test("converts Unicode math symbols to MathJax-compatible LaTeX", () => {
+test("converts Unicode math symbols to MathJax-compatible LaTeX while preserving raw ∑ and ∏", () => {
   const res = buildAnnotatedRenderTex(buildMathTree("α + ℝ"));
   assert.equal(res.ok, true);
   assert.ok(res.tex.includes("\\alpha"));
   assert.ok(res.tex.includes("\\mathbb{R}"));
+
+  const rawBigOps = buildAnnotatedRenderTex(buildMathTree("∑_{i=1}^{∞} + ∏_{k=1}^{n}"));
+  assert.equal(rawBigOps.ok, true);
+  assert.ok(rawBigOps.tex.includes("{∑}_"));
+  assert.ok(rawBigOps.tex.includes("{∏}_"));
+  assert.equal(rawBigOps.tex.includes("\\sum"), false);
+  assert.equal(rawBigOps.tex.includes("\\prod"), false);
+  assert.ok(rawBigOps.tex.includes("\\infty"));
 });
 
-test("tags plain delimiters individually so scripts attach to closing bracket, while wrapping \\left...\\right as one group", () => {
+test("tags plain delimiters with distinct open/close markers so wrapped brackets stay separate, while wrapping \\left...\\right as one group", () => {
   const plain = buildAnnotatedRenderTex(buildMathTree("[x_1^{(k)}]^T"));
   assert.equal(plain.ok, true);
-  assert.ok(plain.tex.startsWith("\\class{mjx-sl-o mjx-sl-id-1}{[}"));
-  assert.ok(plain.tex.includes("\\class{mjx-sl-o mjx-sl-id-1}{]}^{\\class{"));
+  assert.ok(plain.tex.startsWith("\\class{mjx-sl-o mjx-sl-do-1}{[}"));
+  assert.ok(plain.tex.includes("\\class{mjx-sl-o mjx-sl-dc-1}{]}^{\\class{"));
 
   const lr = buildAnnotatedRenderTex(buildMathTree("\\left(x\\right)^2"));
   assert.equal(lr.ok, true);

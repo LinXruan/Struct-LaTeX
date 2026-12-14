@@ -67,7 +67,7 @@ export class VisualSelectionOverlay {
 
     this.handleController = new VisualHandleController({
       getWindow: () => this.getWindow(),
-      getRootRect: () => this.root.getBoundingClientRect(),
+      getRootRect: () => this.renderer.getOriginRect(),
       getLastTouchAt: () => this.lastTouchAt,
       markTouch: () => {
         this.lastTouchAt = Date.now();
@@ -138,6 +138,7 @@ export class VisualSelectionOverlay {
   }
 
   get layerEl(): HTMLElement { return this.renderer.layerEl; }
+  getOriginRect(): DOMRect { return this.renderer.getOriginRect(); }
   get handleHostEl(): HTMLElement { return this.renderer.handleHostEl; }
   get caretHandleEl(): HTMLElement { return this.renderer.caretHandleEl; }
   get startHandleEl(): HTMLElement { return this.renderer.startHandleEl; }
@@ -240,10 +241,11 @@ export class VisualSelectionOverlay {
   private openPill(hasSelection: boolean): void {
     if (!this.root.isConnected) return;
     const anchor = computeOverlayViewportAnchor(
-      this.root.getBoundingClientRect(),
+      this.renderer.getOriginRect(),
       this.lastOverlay,
       this.lastCaretRect,
-      hasSelection
+      hasSelection,
+      this.root.getBoundingClientRect()
     );
     this.host.showActionPill(anchor, hasSelection);
   }
@@ -255,10 +257,11 @@ export class VisualSelectionOverlay {
       this.openPill(hasSelection);
     } else if (this.host.isActionPillVisible()) {
       const anchor = computeOverlayViewportAnchor(
-        this.root.getBoundingClientRect(),
+        this.renderer.getOriginRect(),
         this.lastOverlay,
         this.lastCaretRect,
-        hasSelection
+        hasSelection,
+        this.root.getBoundingClientRect()
       );
       this.host.repositionActionPill(anchor, hasSelection);
     }
@@ -280,7 +283,7 @@ export class VisualSelectionOverlay {
     const geom = this.host.ensureGeometry();
     const stops = this.host.getStops();
     if (!geom || stops.length === 0) return null;
-    const idx = hitTestCaretStop(stops, geom, this.root.getBoundingClientRect(), x, y);
+    const idx = hitTestCaretStop(stops, geom, this.renderer.getOriginRect(), x, y);
     return idx >= 0 ? stops[idx].offset : null;
   }
 

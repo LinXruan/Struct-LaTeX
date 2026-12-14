@@ -1,5 +1,5 @@
 import { EditorState } from "@codemirror/state";
-import { convertOutputDialect } from "../input/dialectConverter";
+import { convertSourceForMathJaxRender } from "../input/dialectConverter";
 import { InlineMathPreviewPosition } from "../input/types";
 import { findMathRegion, isInCodeOrFrontmatter } from "./mathRegion";
 
@@ -93,7 +93,7 @@ export function resolveInlineMathPreviewTarget(
   const rawSource = state.doc.sliceString(region.contentFrom, region.contentTo).trim();
   if (rawSource.length === 0) return null;
 
-  const tex = convertOutputDialect(rawSource, rawSource.length, "latex").insert;
+  const tex = convertSourceForMathJaxRender(rawSource);
   return {
     blockFrom: region.blockFrom,
     blockTo: region.blockTo,
