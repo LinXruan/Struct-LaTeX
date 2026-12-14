@@ -23,6 +23,7 @@
 > Active only inside math regions, supporting arbitrary nesting depth without interfering with prose writing or IME input.
 
 ## Features
+- **Visual Math Editing (WYSIWYG)**: Edit rendered inline and block formulas in place without raw TeX, with MathType-like caret navigation, selection & mobile touch handles, and one-click temporary source mode
 - **Structural Deletion**: Delete matrices, fractions, radicals, scripts, brackets, and functions as complete units along the **parse tree hierarchy**
 - **Smart Cursor Jumping**: Jump along the **parse tree hierarchy** in both **left and right** directions, supporting single-object and contiguous multi-object jumps
 - **Smart Input**: Supports **JavaScript API, regex, and plain text replacement**
@@ -32,7 +33,7 @@
 
 ## Highlights
 - **Parse Tree Engine**: Say goodbye to rule conflicts and depth limits of hundreds of nested regexes, achieving **infinite nesting depth**
-- **Desktop & Mobile Ready**: Native-feeling hierarchical settings UI for both desktop and mobile; supports Obsidian 1.4.0 and above
+- **Desktop & Mobile Ready**: Native-feeling hierarchical settings UI and in-place visual math editing across both desktop and mobile; supports Obsidian 1.4.0 and above
 - **Comprehensive Built-in Rules**: Covers nearly all common mathematical input workflows
 - **JavaScript API**: Enables highly extensible, complex editing behaviors
 - **Lightweight & Fast**: Locally parses only the active math block with sub-0.1 ms response time
