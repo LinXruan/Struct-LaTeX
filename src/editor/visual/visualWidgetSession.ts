@@ -129,8 +129,13 @@ export class VisualWidgetSession {
   }
 
   update(nextData: VisualMathWidgetData, view: EditorView): void {
+    const sourceChanged = this.data.source !== nextData.source;
     this.data = nextData;
     this.view = view;
+
+    if (sourceChanged) {
+      this.overlay.hideTransientUi();
+    }
 
     const texChanged =
       this.renderedTex !== nextData.annotatedTex ||

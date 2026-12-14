@@ -212,6 +212,128 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     assert.equal(overlay.handleHostEl.parentNode, null);
   });
 
+  it("prevents synthetic mousedown focus loss after touch tap and refreshes caret handle transform on same-offset tap", () => {
+    const win = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const doc = {
+      defaultView: win,
+      createElement: () => makeMockEl(),
+    };
+    const scroller = makeMockEl({ left: 0, top: 40, right: 390, bottom: 800, width: 390, height: 760 });
+    scroller.ownerDocument = doc;
+    const root = makeMockEl({ left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 });
+    root.ownerDocument = doc;
+
+    const dispatched: Array<{ anchor: number; head?: number }> = [];
+    const stops = [
+      { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+      { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"] },
+    ];
+    const geom = {
+      baseFontPx: 16,
+      contentRect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20, fontPx: 16 },
+      rects: new Map([
+        ["mjx-sl-id-1", { left: 0, top: 2, right: 16, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+      ]),
+    };
+
+    const overlay = new VisualSelectionOverlay(root as unknown as HTMLElement, {
+      getView: () =>
+        ({
+          state: { doc: { sliceString: () => "a" }, selection: { main: { head: 2 } } },
+          dispatch: (spec: { selection?: { anchor: number; head?: number } }) => {
+            if (spec.selection) dispatched.push(spec.selection);
+          },
+        }) as unknown as EditorView,
+      getRegion: () => ({
+        blockFrom: 0,
+        blockTo: 3,
+        contentFrom: 1,
+        contentTo: 2,
+        isBlock: false,
+        isClosed: true,
+      }),
+      getStops: () => stops,
+      getSelectionRange: () => null,
+      getParseAmbiguousBars: () => true,
+      isMobile: () => true,
+      getScrollContainer: () => scroller as unknown as HTMLElement,
+      ensureGeometry: () => geom,
+      focusProxy: () => undefined,
+      markWantsFocus: () => undefined,
+      openContextMenu: () => undefined,
+      showActionPill: () => undefined,
+      repositionActionPill: () => undefined,
+      hideActionPill: () => undefined,
+      isActionPillVisible: () => false,
+    });
+
+    overlay.mountHandles();
+    overlay.setFocused(true);
+    overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, geom);
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), false);
+
+    // Simulate edit hiding transient UI, then stale transform cleared before same-offset tap
+    overlay.hideTransientUi();
+    overlay.caretHandleEl.style.transform = "";
+
+    // Tap inside active formula
+    root.emit("touchstart", { touches: [{ clientX: 37, clientY: 110 }], target: root });
+    root.emit("touchend", {});
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), true);
+    assert.notEqual(overlay.caretHandleEl.style.transform, "");
+    assert.deepEqual(dispatched, [{ anchor: 2 }]);
+
+    // Synthetic mousedown fired right after touchend must be prevented/stopped without clearing handle
+    let rootPrevented = false;
+    let rootStopped = false;
+    root.emit("mousedown", {
+      button: 0,
+      target: root,
+      clientX: 37,
+      clientY: 110,
+      preventDefault: () => {
+        rootPrevented = true;
+      },
+      stopPropagation: () => {
+        rootStopped = true;
+      },
+    });
+    assert.equal(rootPrevented, true);
+    assert.equal(rootStopped, true);
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), true);
+
+    // Touching the caret handle followed by synthetic mousedown also prevents default focus steal
+    (overlay.caretHandleEl as unknown as MockEl).emit("touchstart", {
+      touches: [{ clientX: 37, clientY: 120 }],
+      target: overlay.caretHandleEl,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    let handlePrevented = false;
+    let handleStopped = false;
+    (overlay.caretHandleEl as unknown as MockEl).emit("mousedown", {
+      button: 0,
+      target: overlay.caretHandleEl,
+      clientX: 37,
+      clientY: 120,
+      preventDefault: () => {
+        handlePrevented = true;
+      },
+      stopPropagation: () => {
+        handleStopped = true;
+      },
+    });
+    assert.equal(handlePrevented, true);
+    assert.equal(handleStopped, true);
+
+    overlay.destroy();
+  });
+
   it("uses layerEl origin rect rather than union root rect for multi-line wrapped inline math hit-testing", () => {
     const win = {
       setTimeout: globalThis.setTimeout.bind(globalThis),

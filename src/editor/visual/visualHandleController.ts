@@ -45,8 +45,12 @@ export class VisualHandleController {
 
   bindRootMouseEvents(root: HTMLElement): void {
     root.addEventListener("mousedown", (event) => {
-      if (Date.now() - this.host.getLastTouchAt() < this.host.syntheticMouseGuardMs) return;
       if (this.host.isHandleNode(event.target as Node | null) || event.button !== 0) return;
+      if (Date.now() - this.host.getLastTouchAt() < this.host.syntheticMouseGuardMs) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
 
       event.preventDefault();
       event.stopPropagation();

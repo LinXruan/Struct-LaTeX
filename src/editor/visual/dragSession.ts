@@ -119,7 +119,12 @@ export function bindHandlePointerStart(
     { passive: false }
   );
   el.addEventListener("mousedown", (ev) => {
-    if (Date.now() - getLastTouchAt() < syntheticMouseGuardMs || ev.button !== 0) return;
+    if (ev.button !== 0) return;
+    if (Date.now() - getLastTouchAt() < syntheticMouseGuardMs) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     onStart(ev, ev.clientX, ev.clientY, "mouse");
   });
 }

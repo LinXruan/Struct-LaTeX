@@ -343,6 +343,7 @@ export class VisualSelectionOverlay {
         else if (curSel && curSel.to > curSel.from) this.dispatchSelection(curSel.head);
         this.renderer.mountHandles();
         this.renderer.syncClasses(false);
+        if (this.lastCaretRect) this.renderer.positionCaretHandle(this.lastCaretRect);
         this.host.focusProxy();
       },
       onDoubleTap: (x, y) => {
