@@ -1,0 +1,149 @@
+import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
+import { BracketObject, LatexObject, Slot, WordObject } from "../parser/types";
+
+/** Commands whose first mandatory slot is a raw argument (e.g. color name), not visual math. */
+export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
+  "\\textcolor",
+  "\\color",
+]);
+
+/** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
+export const INVISIBLE_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
+  ...POSTFIX_MODIFIER_COMMANDS,
+  "\\displaystyle",
+  "\\textstyle",
+  "\\scriptstyle",
+  "\\scriptscriptstyle",
+  "\\rm",
+  "\\bf",
+  "\\it",
+  "\\sf",
+  "\\tt",
+  "\\cal",
+  "\\mit",
+  "\\oldstyle",
+  "\\hline",
+  "\\hdashline",
+]);
+
+export function objectMarker(id: number): string {
+  return `mjx-sl-id-${id}`;
+}
+
+export function scriptMarker(id: number): string {
+  return `mjx-sl-sc-${id}`;
+}
+
+export function placeholderMarker(slotKey: string): string {
+  return `mjx-sl-ph-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+}
+
+export function textSpaceMarker(slotKey: string, offset: number): string {
+  return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
+}
+
+export function isRawFirstSlotCommand(node: BracketObject): boolean {
+  return node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
+}
+
+export function isAlignBreakWord(obj: LatexObject): obj is WordObject {
+  return obj.kind === "word" && obj.text.startsWith("\\\\");
+}
+
+export function isEnvSeparator(obj: LatexObject, inEnv: boolean): boolean {
+  if (isAlignBreakWord(obj)) return true;
+  return inEnv && obj.kind === "atom" && obj.text === "&";
+}
+
+export function isInvisibleModifier(obj: LatexObject): boolean {
+  return obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text);
+}
+
+export function isAttachedPrime(obj: LatexObject): boolean {
+  return obj.kind === "atom" && obj.text === "'" && Boolean(obj.host);
+}
+
+function isTableRuleModifier(obj: LatexObject): boolean {
+  return obj.kind === "word" && (obj.text === "\\hline" || obj.text === "\\hdashline");
+}
+
+export interface EnvCell {
+  index: number;
+  objects: LatexObject[];
+  startOffset: number;
+  separatorAfter?: LatexObject;
+  isTrailingTableRule: boolean;
+  isVisuallyEmpty: boolean;
+}
+
+/**
+ * Splits a list containing `&` / `\\` separators into logical cells, flagging visually empty
+ * cells that require a placeholder while excluding trailing `\hline`/`\hdashline`-only rows.
+ */
+export function splitSeparatedCells(
+  objects: readonly LatexObject[],
+  slotBodyFrom: number,
+  inEnv: boolean
+): EnvCell[] {
+  const cells: EnvCell[] = [];
+  let curObjects: LatexObject[] = [];
+  let curStart = slotBodyFrom;
+  let index = 0;
+
+  const pushCell = (separatorAfter?: LatexObject): void => {
+    const hasVisible = curObjects.some((o) => !isInvisibleModifier(o));
+    const isTrailingTableRule =
+      separatorAfter === undefined &&
+      curObjects.length > 0 &&
+      curObjects.every(isTableRuleModifier);
+    cells.push({
+      index: index++,
+      objects: curObjects,
+      startOffset: curStart,
+      separatorAfter,
+      isTrailingTableRule,
+      isVisuallyEmpty: !hasVisible && !isTrailingTableRule,
+    });
+  };
+
+  for (const obj of objects) {
+    if (isEnvSeparator(obj, inEnv)) {
+      pushCell(obj);
+      curObjects = [];
+      curStart = obj.to;
+    } else {
+      curObjects.push(obj);
+    }
+  }
+  pushCell(undefined);
+
+  return cells;
+}
+
+export type TextSlotSegment =
+  | { kind: "space"; offset: number }
+  | { kind: "child"; child: LatexObject };
+
+/**
+ * Enumerates a text-mode slot (`\text{...}`) as strictly ordered single-character spaces
+ * interleaved with its child syntax objects.
+ */
+export function collectTextSlotSegments(slot: Slot): TextSlotSegment[] {
+  const segments: TextSlotSegment[] = [];
+  let cursor = slot.bodyFrom;
+
+  const pushSpaces = (from: number, to: number): void => {
+    for (let pos = from; pos < to; pos++) {
+      segments.push({ kind: "space", offset: pos });
+    }
+  };
+
+  for (const child of slot.children) {
+    if (child.coreFrom > cursor) pushSpaces(cursor, child.coreFrom);
+    segments.push({ kind: "child", child });
+    cursor = child.to;
+  }
+
+  if (slot.bodyTo > cursor) pushSpaces(cursor, slot.bodyTo);
+  return segments;
+}

@@ -2,9 +2,9 @@ import { EditorView } from "@codemirror/view";
 import { CaretStop } from "../../visual/caretModel";
 import {
   resolveObjectSelectionAtOffset,
-  resolveStructuralSelection,
   resolveVisualSelectAll,
-} from "../../visual/selectionModel";
+} from "../../visual/selectionCommands";
+import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { collectSelectedVisualRuns } from "../../visual/selectionOps";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { ActiveDragSession, bindHandlePointerStart, startDragSession } from "./dragSession";

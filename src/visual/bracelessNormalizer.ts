@@ -1,7 +1,8 @@
 import { isKnownCommand } from "../input/commandCatalog";
 import { buildMathTree } from "../parser/builder";
 import { COMMAND_SIGNATURES } from "../parser/commandTable";
-import { BracketObject, LatexObject, MathTree } from "../parser/types";
+import { LatexObject, MathTree } from "../parser/types";
+import { isRawFirstSlotCommand } from "./visualTreeModel";
 
 export interface BracelessScriptSpan {
   wordFrom: number;
@@ -22,12 +23,6 @@ export interface BracelessNormalizationPlan {
   edits: TextRangeEdit[];
   mappedRelPos: number;
 }
-
-/** Commands whose first mandatory slot is a raw argument (e.g. color name), not visual math. */
-export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
-  "\\textcolor",
-  "\\color",
-]);
 
 /**
  * Commands that require a following delimiter/argument token and would throw a TeX
@@ -111,10 +106,6 @@ export function parseBracelessScript(obj: LatexObject): BracelessScriptSpan | nu
     bodyTo: obj.coreTo,
     objId: obj.id,
   };
-}
-
-function isRawFirstSlotCommand(node: BracketObject): boolean {
-  return node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
 }
 
 function collectBracelessScripts(

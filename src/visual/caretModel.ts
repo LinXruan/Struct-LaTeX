@@ -1,4 +1,3 @@
-import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import {
   BracketObject,
@@ -7,9 +6,20 @@ import {
   MathTree,
   Slot,
   StructuralJumpMode,
-  WordObject,
 } from "../parser/types";
-import { parseBracelessScript, RAW_FIRST_SLOT_COMMANDS } from "./bracelessNormalizer";
+import { parseBracelessScript } from "./bracelessNormalizer";
+import {
+  collectTextSlotSegments,
+  isAttachedPrime,
+  isEnvSeparator,
+  isInvisibleModifier,
+  isRawFirstSlotCommand,
+  objectMarker,
+  placeholderMarker,
+  scriptMarker,
+  splitSeparatedCells,
+  textSpaceMarker,
+} from "./visualTreeModel";
 
 export interface CaretStop {
   /** Source offset relative to math block content start */
@@ -26,114 +36,10 @@ export interface CaretStop {
   placeholderMarker?: string;
 }
 
-/** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
-export const INVISIBLE_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
-  ...POSTFIX_MODIFIER_COMMANDS,
-  "\\displaystyle",
-  "\\textstyle",
-  "\\scriptstyle",
-  "\\scriptscriptstyle",
-  "\\rm",
-  "\\bf",
-  "\\it",
-  "\\sf",
-  "\\tt",
-  "\\cal",
-  "\\mit",
-  "\\oldstyle",
-  "\\hline",
-  "\\hdashline",
-]);
-
-export function objectMarker(id: number): string {
-  return `mjx-sl-id-${id}`;
-}
-
-export function scriptMarker(id: number): string {
-  return `mjx-sl-sc-${id}`;
-}
-
-export function placeholderMarker(slotKey: string): string {
-  return `mjx-sl-ph-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
-}
-
-export function textSpaceMarker(slotKey: string, offset: number): string {
-  return `mjx-sl-sp-${slotKey.replace(/[^a-zA-Z0-9_-]/g, "-")}-${offset}`;
-}
-
-export interface EnvCell {
-  index: number;
-  objects: LatexObject[];
-  startOffset: number;
-  separatorAfter?: LatexObject;
-  isTrailingTableRule: boolean;
-  isVisuallyEmpty: boolean;
-}
-
-export function isAlignBreakWord(obj: LatexObject): obj is WordObject {
-  return obj.kind === "word" && obj.text.startsWith("\\\\");
-}
-
-export function isEnvSeparator(obj: LatexObject, inEnv: boolean): boolean {
-  if (isAlignBreakWord(obj)) return true;
-  return inEnv && obj.kind === "atom" && obj.text === "&";
-}
-
-export function isInvisibleModifier(obj: LatexObject): boolean {
-  return obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text);
-}
-
-function isTableRuleModifier(obj: LatexObject): boolean {
-  return obj.kind === "word" && (obj.text === "\\hline" || obj.text === "\\hdashline");
-}
-
-/**
- * Splits a list containing `&` / `\\` separators into logical cells, flagging visually empty
- * cells that require a placeholder while excluding trailing `\hline`/`\hdashline`-only rows.
- */
-export function splitSeparatedCells(
-  objects: readonly LatexObject[],
-  slotBodyFrom: number,
-  inEnv: boolean
-): EnvCell[] {
-  const cells: EnvCell[] = [];
-  let curObjects: LatexObject[] = [];
-  let curStart = slotBodyFrom;
-  let index = 0;
-
-  const pushCell = (separatorAfter?: LatexObject): void => {
-    const hasVisible = curObjects.some((o) => !isInvisibleModifier(o));
-    const isTrailingTableRule =
-      separatorAfter === undefined &&
-      curObjects.length > 0 &&
-      curObjects.every(isTableRuleModifier);
-    cells.push({
-      index: index++,
-      objects: curObjects,
-      startOffset: curStart,
-      separatorAfter,
-      isTrailingTableRule,
-      isVisuallyEmpty: !hasVisible && !isTrailingTableRule,
-    });
-  };
-
-  for (const obj of objects) {
-    if (isEnvSeparator(obj, inEnv)) {
-      pushCell(obj);
-      curObjects = [];
-      curStart = obj.to;
-    } else {
-      curObjects.push(obj);
-    }
-  }
-  pushCell(undefined);
-
-  return cells;
-}
-
 function getObjectPrimaryMarker(obj: LatexObject, inEnv: boolean): string | undefined {
-  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv)) return undefined;
-  if (obj.kind === "atom" && obj.text === "'" && obj.host) return undefined;
+  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) {
+    return undefined;
+  }
   if (obj.kind === "bracket" && obj.subtype === "script") return scriptMarker(obj.id);
   if (parseBracelessScript(obj)) return scriptMarker(obj.id);
   return objectMarker(obj.id);
@@ -147,221 +53,213 @@ function findNextVisibleMarker(
   for (let i = startIdx; i < objects.length; i++) {
     const obj = objects[i];
     if (isEnvSeparator(obj, inEnv)) return undefined;
-    const m = getObjectPrimaryMarker(obj, inEnv);
-    if (m) return m;
+    const marker = getObjectPrimaryMarker(obj, inEnv);
+    if (marker) return marker;
   }
   return undefined;
 }
 
 function resolveEmptyRootOffset(source: string): number {
   const nl = source.indexOf("\n");
-  if (nl !== -1) return nl + 1;
-  return 0;
+  return nl !== -1 ? nl + 1 : 0;
 }
 
-function collectTextModeStops(slot: Slot, slotKey: string, out: CaretStop[]): void {
-  const children = slot.children;
-  if (slot.bodyFrom === slot.bodyTo) {
-    out.push({
-      offset: slot.bodyFrom,
+/**
+ * Traverses a parsed `MathTree` in pre-order to build visual caret stops aligned with
+ * MathJax-rendered DOM marker elements and empty-slot/empty-cell placeholders.
+ */
+export class CaretStopCollector {
+  private readonly stops: CaretStop[] = [];
+
+  constructor(private readonly tree: MathTree) {}
+
+  collect(): CaretStop[] {
+    const emptyOffset = resolveEmptyRootOffset(this.tree.source);
+    this.collectList(this.tree.roots, "root", emptyOffset, false);
+    return this.stops;
+  }
+
+  private pushPlaceholder(offset: number, slotKey: string): void {
+    this.stops.push({
+      offset,
       slotKey,
       leftMarkers: [],
       placeholderMarker: placeholderMarker(slotKey),
     });
-    return;
   }
 
-  interface TextItem {
-    from: number;
-    to: number;
-    marker: string;
-    bracket?: BracketObject;
-  }
-  const items: TextItem[] = [];
-  let cursor = slot.bodyFrom;
-
-  const pushSpaces = (from: number, to: number): void => {
-    for (let pos = from; pos < to; pos++) {
-      items.push({ from: pos, to: pos + 1, marker: textSpaceMarker(slotKey, pos) });
+  private collectTextSlot(slot: Slot, slotKey: string): void {
+    if (slot.bodyFrom === slot.bodyTo) {
+      this.pushPlaceholder(slot.bodyFrom, slotKey);
+      return;
     }
-  };
 
-  for (const child of children) {
-    if (child.coreFrom > cursor) pushSpaces(cursor, child.coreFrom);
-    items.push({
-      from: child.coreFrom,
-      to: child.to,
-      marker: objectMarker(child.id),
-      bracket: child.kind === "bracket" ? child : undefined,
-    });
-    cursor = child.to;
-  }
-  if (slot.bodyTo > cursor) pushSpaces(cursor, slot.bodyTo);
+    const items = collectTextSlotSegments(slot).map((seg) =>
+      seg.kind === "space"
+        ? {
+            from: seg.offset,
+            to: seg.offset + 1,
+            marker: textSpaceMarker(slotKey, seg.offset),
+            bracket: undefined as BracketObject | undefined,
+          }
+        : {
+            from: seg.child.coreFrom,
+            to: seg.child.to,
+            marker: objectMarker(seg.child.id),
+            bracket: seg.child.kind === "bracket" ? seg.child : undefined,
+          }
+    );
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (i === 0) {
-      out.push({
-        offset: item.from,
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (i === 0) {
+        this.stops.push({
+          offset: item.from,
+          slotKey,
+          leftMarkers: [],
+          rightMarker: item.marker,
+        });
+      }
+      if (item.bracket) {
+        this.collectBracketInner(item.bracket);
+      }
+      this.stops.push({
+        offset: item.to,
         slotKey,
-        leftMarkers: [],
-        rightMarker: item.marker,
+        leftMarkers: [item.marker],
+        rightMarker: items[i + 1]?.marker,
       });
     }
-    if (item.bracket) {
-      collectBracketInnerStops(item.bracket, out);
-    }
-    const next = items[i + 1];
-    out.push({
-      offset: item.to,
-      slotKey,
-      leftMarkers: [item.marker],
-      rightMarker: next?.marker,
-    });
   }
-}
 
-function collectBracketInnerStops(node: BracketObject, out: CaretStop[]): void {
-  const skipFirst =
-    node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
-  const inEnv = node.subtype === "env";
+  private collectBracketInner(node: BracketObject): void {
+    const skipFirst = isRawFirstSlotCommand(node);
+    const inEnv = node.subtype === "env";
 
-  for (let s = 0; s < node.slots.length; s++) {
-    if (skipFirst && s === 0) continue;
-    const slot = node.slots[s];
-    const slotKey = `${node.id}:${s}`;
-    if (slot.textMode) {
-      collectTextModeStops(slot, slotKey, out);
-    } else {
-      collectListStops(slot.children, slotKey, slot.bodyFrom, inEnv, out);
+    for (let s = 0; s < node.slots.length; s++) {
+      if (skipFirst && s === 0) continue;
+      const slot = node.slots[s];
+      const slotKey = `${node.id}:${s}`;
+      if (slot.textMode) {
+        this.collectTextSlot(slot, slotKey);
+      } else {
+        this.collectList(slot.children, slotKey, slot.bodyFrom, inEnv);
+      }
     }
   }
-}
 
-function collectListStops(
-  objects: readonly LatexObject[],
-  slotKey: string,
-  emptyOffset: number,
-  inEnv: boolean,
-  out: CaretStop[]
-): void {
-  if (objects.length === 0) {
-    out.push({
-      offset: emptyOffset,
+  private collectList(
+    objects: readonly LatexObject[],
+    slotKey: string,
+    emptyOffset: number,
+    inEnv: boolean
+  ): void {
+    if (objects.length === 0) {
+      this.pushPlaceholder(emptyOffset, slotKey);
+      return;
+    }
+
+    if (objects.some((o) => isEnvSeparator(o, inEnv))) {
+      for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
+        if (cell.isTrailingTableRule) continue;
+        const cellSlotKey = `${slotKey}-c${cell.index}`;
+        if (cell.isVisuallyEmpty) {
+          const offset =
+            cell.objects.length > 0
+              ? cell.objects[cell.objects.length - 1].to
+              : cell.startOffset;
+          this.pushPlaceholder(offset, cellSlotKey);
+          continue;
+        }
+        this.collectList(cell.objects, cellSlotKey, cell.startOffset, false);
+      }
+      return;
+    }
+
+    let clusterHost: LatexObject | undefined;
+    let clusterMarkers: string[] = [];
+
+    this.stops.push({
+      offset: objects[0].coreFrom,
       slotKey,
       leftMarkers: [],
-      placeholderMarker: placeholderMarker(slotKey),
+      rightMarker: findNextVisibleMarker(objects, 0, inEnv),
     });
-    return;
-  }
 
-  if (objects.some((o) => isEnvSeparator(o, inEnv))) {
-    for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
-      if (cell.isTrailingTableRule) continue;
-      const cellSlotKey = `${slotKey}-c${cell.index}`;
-      if (cell.isVisuallyEmpty) {
-        const offset =
-          cell.objects.length > 0
-            ? cell.objects[cell.objects.length - 1].to
-            : cell.startOffset;
-        out.push({
-          offset,
-          slotKey: cellSlotKey,
-          leftMarkers: [],
-          placeholderMarker: placeholderMarker(cellSlotKey),
+    for (let i = 0; i < objects.length; i++) {
+      const obj = objects[i];
+      const rightMarker = findNextVisibleMarker(objects, i + 1, inEnv);
+
+      if (isInvisibleModifier(obj)) {
+        const last = this.stops[this.stops.length - 1];
+        if (last && last.slotKey === slotKey) {
+          last.offset = obj.to;
+          last.rightMarker = rightMarker;
+        }
+        continue;
+      }
+
+      if (parseBracelessScript(obj)) {
+        const scMarker = scriptMarker(obj.id);
+        if (obj.host && clusterHost === obj.host) {
+          clusterMarkers = [...clusterMarkers, scMarker];
+        } else {
+          clusterHost = obj.host;
+          clusterMarkers = obj.host ? [objectMarker(obj.host.id), scMarker] : [scMarker];
+        }
+        this.stops.push({
+          offset: obj.to,
+          slotKey,
+          leftMarkers: [...clusterMarkers],
+          hostMarker: clusterHost ? objectMarker(clusterHost.id) : undefined,
+          rightMarker,
         });
         continue;
       }
-      collectListStops(cell.objects, cellSlotKey, cell.startOffset, false, out);
-    }
-    return;
-  }
 
-  let clusterHost: LatexObject | undefined;
-  let clusterMarkers: string[] = [];
-
-  out.push({
-    offset: objects[0].coreFrom,
-    slotKey,
-    leftMarkers: [],
-    rightMarker: findNextVisibleMarker(objects, 0, inEnv),
-  });
-
-  for (let i = 0; i < objects.length; i++) {
-    const obj = objects[i];
-
-    // Invisible modifiers (`\limits`, `\displaystyle`, ...) advance the previous stop offset cleanly
-    if (isInvisibleModifier(obj)) {
-      const last = out[out.length - 1];
-      if (last && last.slotKey === slotKey) {
-        last.offset = obj.to;
-        last.rightMarker = findNextVisibleMarker(objects, i + 1, inEnv);
+      if (obj.kind === "bracket") {
+        this.collectBracketInner(obj);
+        const marker = obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id);
+        if (obj.host && clusterHost === obj.host) {
+          clusterMarkers = [...clusterMarkers, marker];
+        } else if (obj.host) {
+          clusterHost = obj.host;
+          clusterMarkers = [objectMarker(obj.host.id), marker];
+        } else {
+          clusterHost = obj;
+          clusterMarkers = [marker];
+        }
+        this.stops.push({
+          offset: obj.to,
+          slotKey,
+          leftMarkers: [...clusterMarkers],
+          hostMarker: obj.host ? objectMarker(obj.host.id) : undefined,
+          rightMarker,
+        });
+        continue;
       }
-      continue;
-    }
 
-    // Transient brace-less script (e.g. immediately after undo): single solid object stop
-    if (parseBracelessScript(obj)) {
-      const scMarker = scriptMarker(obj.id);
-      if (obj.host && clusterHost === obj.host) {
-        clusterMarkers = [...clusterMarkers, scMarker];
-      } else {
-        clusterHost = obj.host;
-        clusterMarkers = obj.host ? [objectMarker(obj.host.id), scMarker] : [scMarker];
+      if (isAttachedPrime(obj) && obj.host) {
+        this.stops.push({
+          offset: obj.to,
+          slotKey,
+          leftMarkers: [...clusterMarkers],
+          hostMarker: objectMarker(obj.host.id),
+          rightMarker,
+        });
+        continue;
       }
-      out.push({
+
+      const marker = objectMarker(obj.id);
+      clusterHost = obj;
+      clusterMarkers = [marker];
+      this.stops.push({
         offset: obj.to,
         slotKey,
-        leftMarkers: [...clusterMarkers],
-        hostMarker: clusterHost ? objectMarker(clusterHost.id) : undefined,
-        rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
+        leftMarkers: [marker],
+        rightMarker,
       });
-      continue;
     }
-
-    if (obj.kind === "bracket") {
-      collectBracketInnerStops(obj, out);
-      const marker = obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id);
-      if (obj.host && clusterHost === obj.host) {
-        clusterMarkers = [...clusterMarkers, marker];
-      } else if (obj.host) {
-        clusterHost = obj.host;
-        clusterMarkers = [objectMarker(obj.host.id), marker];
-      } else {
-        clusterHost = obj;
-        clusterMarkers = [marker];
-      }
-      out.push({
-        offset: obj.to,
-        slotKey,
-        leftMarkers: [...clusterMarkers],
-        hostMarker: obj.host ? objectMarker(obj.host.id) : undefined,
-        rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
-      });
-      continue;
-    }
-
-    // Prime (`'`) attaches to its host visually without its own marker
-    if (obj.kind === "atom" && obj.text === "'" && obj.host) {
-      out.push({
-        offset: obj.to,
-        slotKey,
-        leftMarkers: [...clusterMarkers],
-        hostMarker: objectMarker(obj.host.id),
-        rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
-      });
-      continue;
-    }
-
-    const marker = objectMarker(obj.id);
-    clusterHost = obj;
-    clusterMarkers = [marker];
-    out.push({
-      offset: obj.to,
-      slotKey,
-      leftMarkers: [marker],
-      rightMarker: findNextVisibleMarker(objects, i + 1, inEnv),
-    });
   }
 }
 
@@ -369,10 +267,7 @@ function collectListStops(
  * Generates the ordered sequence of visual caret geometry stops for `tree` in pre-order.
  */
 export function collectCaretStops(tree: MathTree): CaretStop[] {
-  const stops: CaretStop[] = [];
-  const emptyOffset = resolveEmptyRootOffset(tree.source);
-  collectListStops(tree.roots, "root", emptyOffset, false, stops);
-  return stops;
+  return new CaretStopCollector(tree).collect();
 }
 
 /**

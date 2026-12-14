@@ -1,15 +1,18 @@
 import { LatexObject, MathTree, Slot } from "../parser/types";
 import { parseBracelessScript } from "./bracelessNormalizer";
+import { resolveContainerSpan } from "./selectionModel";
 import {
+  collectTextSlotSegments,
+  isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
   scriptMarker,
   splitSeparatedCells,
   textSpaceMarker,
-} from "./caretModel";
-import { isRawFirstSlot, resolveContainerSpan } from "./selectionModel";
+} from "./visualTreeModel";
 
 export interface VisualSelectionRun {
   startOffset: number;
@@ -83,17 +86,15 @@ export function extractSelectionLatex(tree: MathTree, selFrom: number, selTo: nu
   const from = resolved.container.units[resolved.firstIdx].from;
   const to = resolved.container.units[resolved.lastIdx].to;
   const raw = tree.source.slice(from, to);
-  if (resolved.container.textMode) return raw;
-  return raw.replace(/[ \t]+$/, "");
+  return resolved.container.textMode ? raw : raw.replace(/[ \t]+$/, "");
 }
 
 function collectObjectTreeMarkers(obj: LatexObject, inEnv: boolean, out: string[]): void {
-  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv)) return;
-  if (obj.kind === "atom" && obj.text === "'" && obj.host) return;
+  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) return;
 
   if (obj.kind === "bracket") {
     out.push(obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id));
-    const skipFirst = isRawFirstSlot(obj);
+    const skipFirst = isRawFirstSlotCommand(obj);
     const childInEnv = obj.subtype === "env";
     for (let s = 0; s < obj.slots.length; s++) {
       if (skipFirst && s === 0) continue;
@@ -121,16 +122,9 @@ function collectSlotTreeMarkers(
       out.push(placeholderMarker(slotKey));
       return;
     }
-    let cursor = slot.bodyFrom;
-    for (const child of slot.children) {
-      for (let pos = cursor; pos < child.coreFrom; pos++) {
-        out.push(textSpaceMarker(slotKey, pos));
-      }
-      collectObjectTreeMarkers(child, false, out);
-      cursor = child.to;
-    }
-    for (let pos = cursor; pos < slot.bodyTo; pos++) {
-      out.push(textSpaceMarker(slotKey, pos));
+    for (const seg of collectTextSlotSegments(slot)) {
+      if (seg.kind === "space") out.push(textSpaceMarker(slotKey, seg.offset));
+      else collectObjectTreeMarkers(seg.child, false, out);
     }
     return;
   }

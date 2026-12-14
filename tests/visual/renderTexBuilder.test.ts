@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildMathTree } from "../../src/parser/builder";
-import { buildAnnotatedRenderTex } from "../../src/visual/renderTexBuilder";
+import {
+  buildAnnotatedRenderTex,
+  canRenderVisualTree,
+} from "../../src/visual/renderTexBuilder";
+import { collectTextSlotSegments } from "../../src/visual/visualTreeModel";
 
 test("renders empty block with root placeholder", () => {
   const res = buildAnnotatedRenderTex(buildMathTree(""));
@@ -112,8 +116,27 @@ test("tags plain delimiters individually so scripts attach to closing bracket, w
 });
 
 test("triggers block fallback on unsafe infix commands or macro definitions", () => {
-  assert.equal(buildAnnotatedRenderTex(buildMathTree("{a \\over b}")).ok, false);
-  assert.equal(buildAnnotatedRenderTex(buildMathTree("\\def\\foo{1}")).ok, false);
+  const overTree = buildMathTree("{a \\over b}");
+  const defTree = buildMathTree("\\def\\foo{1}");
+  const okTree = buildMathTree("\\frac{a}{b}");
+
+  assert.equal(canRenderVisualTree(overTree), false);
+  assert.equal(canRenderVisualTree(defTree), false);
+  assert.equal(canRenderVisualTree(okTree), true);
+
+  assert.equal(buildAnnotatedRenderTex(overTree).ok, false);
+  assert.equal(buildAnnotatedRenderTex(defTree).ok, false);
+});
+
+test("collectTextSlotSegments enumerates leading, interior, and trailing spaces around text children", () => {
+  const tree = buildMathTree("\\text{ a  b }");
+  const textBracket = tree.roots[0];
+  assert.equal(textBracket.kind, "bracket");
+  const segs = collectTextSlotSegments(textBracket.slots[0]);
+  assert.deepEqual(
+    segs.map((s) => (s.kind === "space" ? `sp:${s.offset}` : `ch:${tree.source.slice(s.child.coreFrom, s.child.coreTo)}`)),
+    ["sp:6", "ch:a", "sp:8", "sp:9", "ch:b", "sp:11"]
+  );
 });
 
 test("renders dashed placeholders for every empty cell in matrices, cases, and trailing Enter lines", () => {

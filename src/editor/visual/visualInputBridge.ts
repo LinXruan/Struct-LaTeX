@@ -9,10 +9,10 @@ import {
 import { CaretStop, findCaretStopIndex, resolveVisualJumpTarget } from "../../visual/caretModel";
 import {
   resolveShiftHomeEnd,
-  resolveStructuralSelection,
   resolveVisualSelectAll,
   stepStructuralSelection,
-} from "../../visual/selectionModel";
+} from "../../visual/selectionCommands";
+import { resolveStructuralSelection } from "../../visual/selectionModel";
 import {
   extractSelectionLatex,
   resolveSelectionDeleteSpan,

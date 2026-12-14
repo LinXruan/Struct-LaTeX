@@ -3,12 +3,14 @@ import { describe, it } from "node:test";
 import { buildMathTree } from "../../src/parser/builder";
 import { collectCaretStops } from "../../src/visual/caretModel";
 import {
-  isFullFormulaSelection,
   resolveObjectSelectionAtOffset,
   resolveShiftHomeEnd,
-  resolveStructuralSelection,
   resolveVisualSelectAll,
   stepStructuralSelection,
+} from "../../src/visual/selectionCommands";
+import {
+  isFullFormulaSelection,
+  resolveStructuralSelection,
 } from "../../src/visual/selectionModel";
 import {
   collectSelectedVisualRuns,
