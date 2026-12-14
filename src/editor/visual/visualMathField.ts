@@ -5,6 +5,7 @@ import {
   Range,
   StateEffect,
   StateField,
+  Transaction,
 } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
@@ -29,12 +30,16 @@ import { isStandaloneBlockMath } from "./visualNavigation";
 import {
   findActiveVisualRegion,
   findAdjacentClosedMathRegion,
+  isSelectionInsideSourceRange,
   isVisualMathActive,
+  mapVisualSourceRange,
   visualMathActiveFacet,
+  VisualSourceRange,
 } from "./visualRegionLocator";
 
 export const refreshVisualMathEffect = StateEffect.define<null>();
 const visualMathFallbackEffect = StateEffect.define<string>();
+export const enterVisualSourceModeEffect = StateEffect.define<VisualSourceRange>();
 
 export interface VisualMathExtensionOptions {
   isEnabled: () => boolean;
@@ -49,6 +54,7 @@ export interface VisualFieldValue {
   hasBlockWidget: boolean;
   region: MathRegion | null;
   failedBlockKey: string | null;
+  sourceRange: VisualSourceRange | null;
 }
 
 const EMPTY_FIELD_VALUE: VisualFieldValue = {
@@ -57,6 +63,7 @@ const EMPTY_FIELD_VALUE: VisualFieldValue = {
   hasBlockWidget: false,
   region: null,
   failedBlockKey: null,
+  sourceRange: null,
 };
 
 /**
@@ -101,6 +108,26 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
     this.wantsFocusMap.set(view, false);
     view.dispatch({ effects: visualMathFallbackEffect.of(blockKey) });
     view.focus();
+  }
+
+  enterSourceMode(view: EditorView, region: MathRegion, anchorPos?: number): void {
+    this.clearPendingClick(view);
+    this.setWantsFocus(view, false);
+    if (
+      view.dom.isConnected &&
+      !view.state.readOnly &&
+      view.dom.ownerDocument.activeElement !== view.contentDOM
+    ) {
+      view.contentDOM.focus({ preventScroll: true });
+    }
+    const selection = anchorPos !== undefined ? { anchor: anchorPos } : view.state.selection;
+    view.dispatch({
+      selection,
+      effects: enterVisualSourceModeEffect.of({ from: region.blockFrom, to: region.blockTo }),
+      scrollIntoView: anchorPos !== undefined,
+      annotations: [Transaction.addToHistory.of(false)],
+      userEvent: "select.struct-latex",
+    });
   }
 
   isVisualActive(view: EditorView): boolean {
@@ -173,6 +200,7 @@ function buildPassiveBoundaryFieldValue(
     hasBlockWidget,
     region: null,
     failedBlockKey,
+    sourceRange: null,
   };
 }
 
@@ -180,10 +208,14 @@ function computeVisualFieldValue(
   state: EditorState,
   options: VisualMathExtensionOptions,
   runtime: VisualMathRuntime,
-  failedBlockKey: string | null
+  failedBlockKey: string | null,
+  sourceRange: VisualSourceRange | null
 ): VisualFieldValue {
   if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
   if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_VALUE;
+  if (sourceRange && isSelectionInsideSourceRange(state.selection, sourceRange)) {
+    return { ...EMPTY_FIELD_VALUE, sourceRange };
+  }
   if (state.selection.ranges.length !== 1) return EMPTY_FIELD_VALUE;
 
   const sel = state.selection.main;
@@ -246,6 +278,7 @@ function computeVisualFieldValue(
     hasBlockWidget: isBlockWidget,
     region,
     failedBlockKey: null,
+    sourceRange: null,
   };
 }
 
@@ -258,18 +291,27 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const visualField = StateField.define<VisualFieldValue>({
     create(state) {
-      return computeVisualFieldValue(state, options, runtime, null);
+      return computeVisualFieldValue(state, options, runtime, null, null);
     },
     update(prev, tr) {
       let failedBlockKey = prev.failedBlockKey;
+      let sourceRange = prev.sourceRange;
+      if (sourceRange && tr.docChanged) {
+        sourceRange = mapVisualSourceRange(sourceRange, tr.changes);
+      }
       let forceRefresh = false;
 
       for (const effect of tr.effects) {
         if (effect.is(refreshVisualMathEffect)) {
           forceRefresh = true;
           failedBlockKey = null;
+          sourceRange = null;
         } else if (effect.is(visualMathFallbackEffect)) {
           failedBlockKey = effect.value;
+          forceRefresh = true;
+        } else if (effect.is(enterVisualSourceModeEffect)) {
+          sourceRange = effect.value;
+          failedBlockKey = null;
           forceRefresh = true;
         }
       }
@@ -280,7 +322,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         return prev;
       }
 
-      return computeVisualFieldValue(tr.state, options, runtime, failedBlockKey);
+      return computeVisualFieldValue(tr.state, options, runtime, failedBlockKey, sourceRange);
     },
     provide: (f) => [
       Prec.highest(EditorView.decorations.from(f, (v) => v.decorations)),

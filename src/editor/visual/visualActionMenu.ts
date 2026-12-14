@@ -34,13 +34,18 @@ export function showVisualContextMenu(
       .onClick(() => callbacks.onPaste())
   );
 
-  menu.addSeparator();
-
   menu.addItem((item) =>
     item
       .setTitle(t("visual.action.selectAll"))
       .setIcon("text-select")
       .onClick(() => callbacks.onSelectAll())
+  );
+
+  menu.addItem((item) =>
+    item
+      .setTitle(t("visual.action.source"))
+      .setIcon("code-2")
+      .onClick(() => callbacks.onShowSource())
   );
 
   menu.showAtMouseEvent(event);

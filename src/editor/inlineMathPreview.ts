@@ -20,6 +20,7 @@ import {
 import {
   ensureMathJax,
   flushFinishRenderMath,
+  getCachedTexDom,
   isMathJaxLoaded,
   renderTexToElement,
 } from "./mathJaxCache";
@@ -65,7 +66,17 @@ function renderIntoTooltipDom(view: EditorView, dom: HTMLElement, tex: string): 
   };
 
   if (isMathJaxLoaded()) {
-    apply();
+    const cachedNode = getCachedTexDom(tex, false);
+    if (cachedNode) {
+      dom.replaceChildren(cachedNode);
+      return;
+    }
+    const win = view.dom.ownerDocument.defaultView ?? window;
+    win.requestAnimationFrame(() => {
+      if (!dom.isConnected) return;
+      apply();
+      repositionTooltips(view);
+    });
     return;
   }
 

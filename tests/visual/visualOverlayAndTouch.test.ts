@@ -423,8 +423,8 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
           if (k === "role") entry.role = v;
         },
         appendChild: () => undefined,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
+        addEventListener: (_type: string, _fn: Listener) => undefined,
+        removeEventListener: (_type: string, _fn: Listener) => undefined,
         getBoundingClientRect: () => ({
           width: 140,
           height: 32,
@@ -464,6 +464,8 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
 
     const detachedHandle = makeNode("span");
     const outsideNode = makeNode("div");
+    let sourceCalls = 0;
+    const itemListeners: Array<Map<string, Listener[]>> = [];
     const pill = new VisualActionPill(
       doc as unknown as Document,
       makeNode("div") as unknown as HTMLElement,
@@ -472,24 +474,47 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
         onCopy: () => undefined,
         onPaste: () => undefined,
         onSelectAll: () => undefined,
+        onShowSource: () => {
+          sourceCalls++;
+        },
       },
       (target) => target === (detachedHandle as unknown as Node)
     );
+    const origCreate = doc.createElement;
+    doc.createElement = (tag: string) => {
+      const node = origCreate(tag);
+      const map = new Map<string, Listener[]>();
+      node.addEventListener = (type: string, fn: Listener) => {
+        const list = map.get(type) ?? [];
+        list.push(fn);
+        map.set(type, list);
+      };
+      if (tag === "span") itemListeners.push(map);
+      return node;
+    };
+
     pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, true);
     assert.equal(
       createdTags.some((t) => t.tag === "button"),
       false
     );
-    assert.equal(
-      createdTags.filter((t) => t.tag === "span" && t.role === "button").length,
-      4
-    );
+    const pillButtons = createdTags.filter((t) => t.tag === "span" && t.role === "button");
+    assert.equal(pillButtons.length, 5);
 
     for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
       fn({ target: detachedHandle });
     }
     assert.equal(pill.isVisible(), true);
 
+    pill.reposition({ left: 40, right: 140, top: 100, bottom: 130 }, false);
+    // Triggering the 5th item ("Source") hides the pill and invokes onShowSource
+    const sourceClick = itemListeners[4]?.get("click") ?? [];
+    assert.equal(sourceClick.length, 1);
+    sourceClick[0]({ preventDefault: () => undefined, stopPropagation: () => undefined });
+    assert.equal(sourceCalls, 1);
+    assert.equal(pill.isVisible(), false);
+
+    pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, false);
     for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
       fn({ target: outsideNode });
     }

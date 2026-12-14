@@ -302,5 +302,6 @@ Return value:
   "visual.action.cut": "Cut",
   "visual.action.copy": "Copy",
   "visual.action.paste": "Paste",
-  "visual.action.selectAll": "Select all",
+  "visual.action.selectAll": "Select",
+  "visual.action.source": "Source",
 };

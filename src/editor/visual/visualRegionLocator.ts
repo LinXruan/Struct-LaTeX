@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import { EditorState, Facet } from "@codemirror/state";
+import { ChangeDesc, EditorSelection, EditorState, Facet, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   findEmptyInlinePairRegion,
@@ -117,4 +117,73 @@ export function resolveRegionFromClickedMathEl(
 
   const coordPos = view.posAtCoords({ x: clientX, y: clientY });
   return coordPos !== null ? probe(coordPos) : null;
+}
+
+export interface VisualSourceRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * Maps a temporary source-mode span across document changes, returning `null` if collapsed.
+ */
+export function mapVisualSourceRange(
+  range: VisualSourceRange,
+  changes: ChangeDesc
+): VisualSourceRange | null {
+  const from = changes.mapPos(range.from, 1);
+  const to = changes.mapPos(range.to, -1);
+  return from < to ? { from, to } : null;
+}
+
+/**
+ * Returns true when every range in `selection` lies within `[range.from, range.to]`.
+ */
+export function isSelectionInsideSourceRange(
+  selection: EditorSelection,
+  range: VisualSourceRange
+): boolean {
+  return selection.ranges.every((r) => r.from >= range.from && r.to <= range.to);
+}
+
+/**
+ * Returns true when `region` falls entirely within an active temporary source range.
+ */
+export function isRegionCoveredBySourceRange(
+  region: MathRegion,
+  range: VisualSourceRange | null
+): boolean {
+  return range !== null && region.blockFrom >= range.from && region.blockTo <= range.to;
+}
+
+/**
+ * Resolves the initial caret offset when opening a math block in temporary source mode,
+ * skipping a leading newline inside multiline `$$\n...\n$$` blocks.
+ */
+export function resolveSourceEntryPos(doc: Text, region: MathRegion): number {
+  if (
+    region.contentFrom < region.contentTo &&
+    doc.sliceString(region.contentFrom, region.contentFrom + 1) === "\n"
+  ) {
+    return region.contentFrom + 1;
+  }
+  return region.contentFrom;
+}
+
+/**
+ * Resolves the target block `MathRegion` when clicking Obsidian's `.edit-block-button` (`</>`),
+ * ignoring non-math embed edit buttons (such as callouts or code blocks).
+ */
+export function resolveMathBlockFromEditButton(
+  view: EditorView,
+  target: Element,
+  clientX: number,
+  clientY: number
+): MathRegion | null {
+  const editBtn = target.closest(".edit-block-button");
+  if (!editBtn) return null;
+  const mathEl = editBtn.closest(".math-block, .math, .cm-math");
+  if (!mathEl) return null;
+  const region = resolveRegionFromClickedMathEl(view, mathEl, clientX, clientY);
+  return region && region.isBlock ? region : null;
 }

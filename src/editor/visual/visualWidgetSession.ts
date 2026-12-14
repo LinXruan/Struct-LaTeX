@@ -381,6 +381,11 @@ export class VisualWidgetSession {
         this.overlay.requestActionPillRefresh();
         this.createEditSession().selectAll(() => this.returnFocusToEditor());
       },
+      onShowSource: () => {
+        if (this.destroyed) return;
+        this.overlay.hideTransientUi();
+        this.data.runtime.enterSourceMode(this.view, this.data.region);
+      },
     };
   }
 }

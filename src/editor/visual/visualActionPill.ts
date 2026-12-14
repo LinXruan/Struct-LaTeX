@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { I18nKey } from "../../i18n/types";
 import { ActionPillAnchor, computeActionPillPosition } from "./selectionGeometry";
 
 export interface VisualActionCallbacks {
@@ -6,20 +7,24 @@ export interface VisualActionCallbacks {
   onCopy: () => void;
   onPaste: () => void;
   onSelectAll: () => void;
+  onShowSource: () => void;
+}
+
+interface PillButtonEntry {
+  el: HTMLElement;
+  labelKey: I18nKey;
+  selectionOnly: boolean;
 }
 
 /**
  * Lightweight minimalist floating action capsule for mobile visual math editing
- * (`Cut | Copy | Paste | Select all` when selected; `Paste | Select all` when collapsed).
+ * (`Cut | Copy | Paste | Select | Source` when selected; `Paste | Select | Source` when collapsed).
  * Uses `<span role="button">` items so Obsidian's global `<button>` styles never inject
  * extra backgrounds, shadows, or oversized heights, and preserves focus on `.sl-visual-proxy`.
  */
 export class VisualActionPill {
   private pillEl: HTMLElement | null = null;
-  private cutBtn: HTMLElement | null = null;
-  private copyBtn: HTMLElement | null = null;
-  private pasteBtn: HTMLElement | null = null;
-  private selectAllBtn: HTMLElement | null = null;
+  private buttons: PillButtonEntry[] = [];
   private visible = false;
   private hasSelection = false;
   private readonly onGlobalDismiss: (ev: Event) => void;
@@ -55,18 +60,15 @@ export class VisualActionPill {
 
   show(anchor: ActionPillAnchor, hasSelection: boolean): void {
     this.ensureDom();
-    if (!this.pillEl || !this.cutBtn || !this.copyBtn || !this.pasteBtn || !this.selectAllBtn) {
-      return;
-    }
+    if (!this.pillEl || this.buttons.length === 0) return;
 
     this.hasSelection = hasSelection;
-    this.cutBtn.textContent = t("visual.action.cut");
-    this.copyBtn.textContent = t("visual.action.copy");
-    this.pasteBtn.textContent = t("visual.action.paste");
-    this.selectAllBtn.textContent = t("visual.action.selectAll");
-
-    this.cutBtn.classList.toggle("is-hidden", !hasSelection);
-    this.copyBtn.classList.toggle("is-hidden", !hasSelection);
+    for (const btn of this.buttons) {
+      btn.el.textContent = t(btn.labelKey);
+      if (btn.selectionOnly) {
+        btn.el.classList.toggle("is-hidden", !hasSelection);
+      }
+    }
 
     if (!this.pillEl.isConnected) {
       this.doc.body.appendChild(this.pillEl);
@@ -89,14 +91,17 @@ export class VisualActionPill {
     if (!this.pillEl || !this.pillEl.isConnected) return;
     if (hasSelection !== undefined && hasSelection !== this.hasSelection) {
       this.hasSelection = hasSelection;
-      this.cutBtn?.classList.toggle("is-hidden", !hasSelection);
-      this.copyBtn?.classList.toggle("is-hidden", !hasSelection);
+      for (const btn of this.buttons) {
+        if (btn.selectionOnly) {
+          btn.el.classList.toggle("is-hidden", !hasSelection);
+        }
+      }
     }
     const win = this.doc.defaultView ?? window;
     const rect = this.pillEl.getBoundingClientRect();
     const pos = computeActionPillPosition(
       anchor,
-      rect.width || 160,
+      rect.width || 200,
       rect.height || 32,
       win.innerWidth || 390,
       win.innerHeight || 844
@@ -120,10 +125,7 @@ export class VisualActionPill {
     this.hide();
     this.pillEl?.remove();
     this.pillEl = null;
-    this.cutBtn = null;
-    this.copyBtn = null;
-    this.pasteBtn = null;
-    this.selectAllBtn = null;
+    this.buttons = [];
   }
 
   private ensureDom(): void {
@@ -174,26 +176,27 @@ export class VisualActionPill {
       return btn;
     };
 
-    this.cutBtn = makeBtn(() => {
-      this.hide();
-      this.callbacks.onCut();
-    });
-    this.copyBtn = makeBtn(() => {
-      this.hide();
-      this.callbacks.onCopy();
-    });
-    this.pasteBtn = makeBtn(() => {
-      this.hide();
-      this.callbacks.onPaste();
-    });
-    this.selectAllBtn = makeBtn(() => {
-      this.callbacks.onSelectAll();
-    });
+    const specs: Array<{
+      labelKey: I18nKey;
+      selectionOnly: boolean;
+      hideOnTrigger: boolean;
+      run: () => void;
+    }> = [
+      { labelKey: "visual.action.cut", selectionOnly: true, hideOnTrigger: true, run: () => this.callbacks.onCut() },
+      { labelKey: "visual.action.copy", selectionOnly: true, hideOnTrigger: true, run: () => this.callbacks.onCopy() },
+      { labelKey: "visual.action.paste", selectionOnly: false, hideOnTrigger: true, run: () => this.callbacks.onPaste() },
+      { labelKey: "visual.action.selectAll", selectionOnly: false, hideOnTrigger: false, run: () => this.callbacks.onSelectAll() },
+      { labelKey: "visual.action.source", selectionOnly: false, hideOnTrigger: true, run: () => this.callbacks.onShowSource() },
+    ];
 
-    pill.appendChild(this.cutBtn);
-    pill.appendChild(this.copyBtn);
-    pill.appendChild(this.pasteBtn);
-    pill.appendChild(this.selectAllBtn);
+    this.buttons = specs.map((spec) => {
+      const el = makeBtn(() => {
+        if (spec.hideOnTrigger) this.hide();
+        spec.run();
+      });
+      pill.appendChild(el);
+      return { el, labelKey: spec.labelKey, selectionOnly: spec.selectionOnly };
+    });
     this.pillEl = pill;
   }
 }

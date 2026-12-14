@@ -16,7 +16,10 @@ import { PendingClickCoords } from "./visualMathWidget";
 import { resolveArrowSkipTarget } from "./visualNavigation";
 import {
   findEntryRegionForArrow,
+  isRegionCoveredBySourceRange,
+  resolveMathBlockFromEditButton,
   resolveRegionFromClickedMathEl,
+  resolveSourceEntryPos,
 } from "./visualRegionLocator";
 
 export function enterVisualRegionAtBoundary(
@@ -89,7 +92,8 @@ export function createBoundaryArrowExtension(
         if (state.readOnly || view.composing || event.isComposing) return false;
         if (!state.field(editorLivePreviewField, false)) return false;
         if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-        if (state.field(visualField, false)?.active) return false;
+        const fieldVal = state.field(visualField, false);
+        if (fieldVal?.active || fieldVal?.sourceRange) return false;
 
         const dir: -1 | 1 = event.key === "ArrowRight" ? 1 : -1;
         const head = state.selection.main.head;
@@ -175,7 +179,29 @@ class VisualMathInteractionPlugin {
     if (this.view.state.readOnly || !this.view.state.field(editorLivePreviewField, false)) return;
 
     const target = event.target as Element | null;
-    if (!target || target.closest(".sl-visual-math") || target.closest(".edit-block-button")) {
+    if (!target) return;
+
+    const editRegion = resolveMathBlockFromEditButton(
+      this.view,
+      target,
+      event.clientX,
+      event.clientY
+    );
+    if (editRegion) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isClick) {
+        this.clearPendingDrag();
+        this.runtime.enterSourceMode(
+          this.view,
+          editRegion,
+          resolveSourceEntryPos(this.view.state.doc, editRegion)
+        );
+      }
+      return;
+    }
+
+    if (target.closest(".sl-visual-math") || target.closest(".edit-block-button")) {
       return;
     }
 
@@ -191,6 +217,8 @@ class VisualMathInteractionPlugin {
 
     const region = resolveRegionFromClickedMathEl(this.view, mathEl, event.clientX, event.clientY);
     if (!region) return;
+    const activeSourceRange = this.view.state.field(this.visualField, false)?.sourceRange ?? null;
+    if (isRegionCoveredBySourceRange(region, activeSourceRange)) return;
 
     const parseAmbiguousBars = this.options.bridgeConfig.getParseAmbiguousBars();
     const tree = analyzeMathRegion(this.view.state, region, { parseAmbiguousBars }).tree;

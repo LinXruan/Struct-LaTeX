@@ -302,5 +302,6 @@ export const ZH_MESSAGES: I18nMessages = {
   "visual.action.cut": "剪切",
   "visual.action.copy": "复制",
   "visual.action.paste": "粘贴",
-  "visual.action.selectAll": "全选",
+  "visual.action.selectAll": "选择",
+  "visual.action.source": "源码",
 };

@@ -274,6 +274,7 @@ export interface I18nMessages {
   "visual.action.copy": string;
   "visual.action.paste": string;
   "visual.action.selectAll": string;
+  "visual.action.source": string;
 }
 
 export type I18nKey = keyof I18nMessages;
