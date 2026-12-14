@@ -20,7 +20,7 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\underset", { mandatory: 2 }],
   ["\\stackrel", { mandatory: 2 }],
   ["\\textcolor", { mandatory: 2 }],
-  ["\\color", { mandatory: 2 }],
+  ["\\color", { mandatory: 1 }],
   ["\\xrightarrow", { mandatory: 1, optionalBracket: true }],
   ["\\xleftarrow", { mandatory: 1, optionalBracket: true }],
   ["\\xRightarrow", { mandatory: 1, optionalBracket: true }],
@@ -135,6 +135,31 @@ export const ENV_OPTIONAL_HEADER_ARGS = new Set([
 export const POSTFIX_MODIFIER_COMMANDS = new Set([
   "\\limits",
   "\\nolimits",
+]);
+
+/** Sized delimiter prefix commands (`\bigl`, `\Bigr`, `\bigm`, `\big`, ...) and their pairing tier/role */
+export interface SizedDelimPrefixInfo {
+  tier: "big" | "Big" | "bigg" | "Bigg";
+  role: "open" | "close" | "mid" | "neutral";
+}
+
+export const SIZED_DELIM_PREFIXES: ReadonlyMap<string, SizedDelimPrefixInfo> = new Map([
+  ["\\big", { tier: "big", role: "neutral" }],
+  ["\\bigl", { tier: "big", role: "open" }],
+  ["\\bigr", { tier: "big", role: "close" }],
+  ["\\bigm", { tier: "big", role: "mid" }],
+  ["\\Big", { tier: "Big", role: "neutral" }],
+  ["\\Bigl", { tier: "Big", role: "open" }],
+  ["\\Bigr", { tier: "Big", role: "close" }],
+  ["\\Bigm", { tier: "Big", role: "mid" }],
+  ["\\bigg", { tier: "bigg", role: "neutral" }],
+  ["\\biggl", { tier: "bigg", role: "open" }],
+  ["\\biggr", { tier: "bigg", role: "close" }],
+  ["\\biggm", { tier: "bigg", role: "mid" }],
+  ["\\Bigg", { tier: "Bigg", role: "neutral" }],
+  ["\\Biggl", { tier: "Bigg", role: "open" }],
+  ["\\Biggr", { tier: "Bigg", role: "close" }],
+  ["\\Biggm", { tier: "Bigg", role: "mid" }],
 ]);
 
 /** Relation symbols recognized inside composite align line-breaks like `\\ =&` or `\\ ⇔&` */

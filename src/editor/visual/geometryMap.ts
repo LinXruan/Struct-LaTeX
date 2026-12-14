@@ -215,6 +215,21 @@ export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): Caret
   };
 }
 
+function scoreCaretHit(
+  rx: number,
+  ry: number,
+  r: Pick<CaretRect, "left" | "top" | "height">
+): number {
+  const dy =
+    ry < r.top - 2
+      ? r.top - 2 - ry
+      : ry > r.top + r.height + 2
+        ? ry - (r.top + r.height + 2)
+        : 0;
+  const dx = Math.abs(rx - r.left);
+  return dy * 4 + dx;
+}
+
 /**
  * Finds the caret stop index visually nearest to viewport pointer coordinates `(clientX, clientY)`.
  */
@@ -234,10 +249,24 @@ export function hitTestCaretStop(
   let bestScore = Infinity;
 
   for (let i = 0; i < stops.length; i++) {
-    const r = computeCaretRect(stops[i], geom);
-    const dy = ry < r.top - 2 ? r.top - 2 - ry : ry > r.top + r.height + 2 ? ry - (r.top + r.height + 2) : 0;
-    const dx = Math.abs(rx - r.left);
-    const score = dy * 4 + dx;
+    const stop = stops[i];
+    const r = computeCaretRect(stop, geom);
+    let score = scoreCaretHit(rx, ry, r);
+
+    // When a stop straddles a soft-wrapped inline break, also score the next-line leading edge
+    if (stop.rightMarker && stop.leftMarkers.length > 0 && !stop.placeholderMarker) {
+      const rightRect = geom.rects.get(stop.rightMarker);
+      if (rightRect && rightRect.top > r.top + r.height - 2) {
+        const rightSized = ensureReadableHeight(rightRect, undefined, geom);
+        const altScore = scoreCaretHit(rx, ry, {
+          left: rightRect.left,
+          top: rightSized.top,
+          height: rightSized.height,
+        });
+        if (altScore < score) score = altScore;
+      }
+    }
+
     if (score < bestScore) {
       bestScore = score;
       bestIdx = i;
@@ -261,6 +290,7 @@ export function findVerticalCaretStop(
 
   const cur = computeCaretRect(stops[currentIdx], geom);
   const curMidY = cur.top + cur.height / 2;
+  const minDyThreshold = Math.max(2, Math.min(5, cur.height * 0.3));
 
   const candidates: Array<{ idx: number; dy: number; dx: number }> = [];
   let minDy = Infinity;
@@ -270,8 +300,8 @@ export function findVerticalCaretStop(
     const cand = computeCaretRect(stops[i], geom);
     const candMidY = cand.top + cand.height / 2;
     const signedDy = candMidY - curMidY;
-    if (dir === -1 && signedDy >= -5) continue;
-    if (dir === 1 && signedDy <= 5) continue;
+    if (dir === -1 && signedDy >= -minDyThreshold) continue;
+    if (dir === 1 && signedDy <= minDyThreshold) continue;
 
     const dy = Math.abs(signedDy);
     const dx = Math.abs(cand.left - cur.left);

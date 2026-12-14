@@ -4,7 +4,6 @@ import { BracketObject, LatexObject, Slot, WordObject } from "../parser/types";
 /** Commands whose first mandatory slot is a raw argument (e.g. color name), not visual math. */
 export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
   "\\textcolor",
-  "\\color",
 ]);
 
 /** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
@@ -76,8 +75,16 @@ export function isEnvSeparator(obj: LatexObject, inEnv: boolean): boolean {
   return inEnv && obj.kind === "atom" && obj.text === "&";
 }
 
+export function isColorSwitchBracket(obj: LatexObject): boolean {
+  return obj.kind === "bracket" && obj.subtype === "cmd" && obj.name === "\\color";
+}
+
 export function isInvisibleModifier(obj: LatexObject): boolean {
-  return obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text);
+  return isColorSwitchBracket(obj) || (obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text));
+}
+
+export function isMiddleDelimWord(obj: LatexObject): boolean {
+  return obj.kind === "word" && obj.text.startsWith("\\middle") && obj.text.length > "\\middle".length;
 }
 
 export function isAttachedPrime(obj: LatexObject): boolean {

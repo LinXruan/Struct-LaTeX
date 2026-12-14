@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildMathTree } from "../../src/parser/builder";
-import { resolveStructuralDelete } from "../../src/parser/deleteResolver";
+import {
+  resolveForwardStructuralDelete,
+  resolveStructuralDelete,
+} from "../../src/parser/deleteResolver";
 import { MathParseOptions } from "../../src/parser/types";
 
 const CARET = "▮";
@@ -369,5 +372,36 @@ describe("Structural Delete — Guards, Whitelist & Unmatched Degradation", () =
     assert.equal(deleteVisual("\\lim\\limits_{x→x_{0}}▮"), "\\lim\\limits▮");
     // Source mode (default) preserves deleting `\limits` alone
     expectDelete("\\lim\\limits▮_{x→x_{0}}", "\\lim▮_{x→x_{0}}");
+  });
+
+  it("parses \\not compounds, sized delimiters, braceless command scripts, and forward structural delete cleanly", () => {
+    expectDelete("a \\not=▮ b", "a ▮b");
+    expectDelete("\\bigl(x+1\\bigr)▮", "▮");
+    expectDelete("a_\\mathbb{R}▮", "a▮");
+    expectDelete("e^\\frac{1}{2}▮", "e▮");
+    // Unmatched sized delimiter in half-open interval stays an intact WordObject rather than exploding char-by-char
+    const halfOpen = buildMathTree("\\bigl[a, b)");
+    assert.equal(halfOpen.roots[0].kind, "word");
+    if (halfOpen.roots[0].kind === "word") {
+      assert.equal(halfOpen.roots[0].text, "\\bigl[");
+    }
+
+    // Forward structural delete removes whole forward objects and blocks lone closing delimiters
+    const fracTree = buildMathTree("\\frac{a}{b} + f'(x)");
+    const delFrac = resolveForwardStructuralDelete(fracTree, 0);
+    assert.deepEqual(delFrac, { kind: "delete", span: { from: 0, to: 12 } });
+    // Before `}{` inside `\frac{a|}{b}` blocks instead of eating `}`
+    assert.deepEqual(resolveForwardStructuralDelete(fracTree, 7), { kind: "block" });
+    // Before `f'(x)` deletes `f'` transitively leaving `(x)`
+    assert.deepEqual(resolveForwardStructuralDelete(fracTree, 14), {
+      kind: "delete",
+      span: { from: 14, to: 16 },
+    });
+    // Trailing block newline before closing `$$` is blocked
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("\nx\n"), 2), { kind: "block" });
+    // Text-mode interior space falls back to single-char forward delete, while closing `}` blocks
+    const textTree = buildMathTree("\\text{a b}");
+    assert.deepEqual(resolveForwardStructuralDelete(textTree, 7), { kind: "fallback" });
+    assert.deepEqual(resolveForwardStructuralDelete(textTree, 9), { kind: "block" });
   });
 });

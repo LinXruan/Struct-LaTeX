@@ -1373,6 +1373,8 @@ body.struct-latex-is-dragging * {
   white-space: normal;
   overflow-wrap: normal;
   word-break: normal;
+  overflow-x: clip;
+  overflow-y: visible;
   box-sizing: border-box;
 }
 

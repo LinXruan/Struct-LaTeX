@@ -5,9 +5,9 @@ import {
   collectTextSlotSegments,
   delimCloseMarker,
   delimOpenMarker,
-  isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isMiddleDelimWord,
   isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
@@ -100,7 +100,7 @@ function collectObjectTreeMarkers(
   source: string,
   out: string[]
 ): void {
-  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) return;
+  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) return;
 
   if (obj.kind === "bracket") {
     if (isPlainSplitDelim(obj, source)) {

@@ -6,32 +6,6 @@ export interface AutoDelimEdit {
   insert: string;
 }
 
-const MANUAL_LEFT_SIZE_COMMANDS = new Set([
-  "\\big",
-  "\\Big",
-  "\\bigg",
-  "\\Bigg",
-  "\\bigl",
-  "\\Bigl",
-  "\\biggl",
-  "\\Biggl",
-  "\\bigm",
-  "\\Bigm",
-  "\\biggm",
-  "\\Biggm",
-]);
-
-const MANUAL_RIGHT_SIZE_COMMANDS = new Set([
-  "\\big",
-  "\\Big",
-  "\\bigg",
-  "\\Bigg",
-  "\\bigr",
-  "\\Bigr",
-  "\\biggr",
-  "\\Biggr",
-]);
-
 const TALL_WORD_COMMANDS = new Set([
   "\\sum",
   "\\prod",
@@ -99,7 +73,6 @@ function isTallLeaf(obj: WordObject | AtomObject): boolean {
 
 function matchAutoDelimSpec(
   obj: BracketObject,
-  prevSibling: LatexObject | undefined,
   source: string,
   inTextMode: boolean
 ): AutoDelimSpec | null {
@@ -109,26 +82,6 @@ function matchAutoDelimSpec(
 
   const spec = AUTO_DELIM_SPECS.get(source.slice(slot.openFrom, slot.openCoreTo));
   if (!spec || source.slice(slot.bodyTo, slot.closeTo) !== spec.close) return null;
-
-  if (
-    prevSibling &&
-    prevSibling.kind === "word" &&
-    MANUAL_LEFT_SIZE_COMMANDS.has(prevSibling.text) &&
-    prevSibling.to === obj.coreFrom
-  ) {
-    return null;
-  }
-
-  const lastChild = slot.children[slot.children.length - 1];
-  if (
-    lastChild &&
-    lastChild.kind === "word" &&
-    MANUAL_RIGHT_SIZE_COMMANDS.has(lastChild.text) &&
-    lastChild.to === slot.bodyTo
-  ) {
-    return null;
-  }
-
   return spec;
 }
 
@@ -175,8 +128,7 @@ function collectUpgradesInList(
     const coversCursor = obj.coreFrom < relPos && relPos <= obj.coreTo;
     if (!forceSubtree && !coversCursor) continue;
 
-    const prevSibling = i > 0 ? list[i - 1] : undefined;
-    const spec = matchAutoDelimSpec(obj, prevSibling, source, inTextMode);
+    const spec = matchAutoDelimSpec(obj, source, inTextMode);
     if (spec && hasTallOrNestedContent(obj.slots[0].children)) {
       out.push({ obj, spec });
     }

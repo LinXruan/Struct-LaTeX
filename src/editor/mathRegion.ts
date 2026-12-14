@@ -187,11 +187,36 @@ export function finalizeMathRegion(
 }
 
 /**
+ * Detects an empty inline math pair `$|$` when cursor sits strictly between the two `$`.
+ */
+export function findEmptyInlinePairRegion(state: EditorState, pos: number): MathRegion | null {
+  const doc = state.doc;
+  const docLen = doc.length;
+  if (pos < 1 || pos >= docLen) return null;
+  if (doc.sliceString(pos - 1, pos + 1) !== "$$") return null;
+  if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "$") return null;
+  if (pos + 1 < docLen && doc.sliceString(pos + 1, pos + 2) === "$") return null;
+  if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "\\") return null;
+
+  return {
+    blockFrom: pos - 1,
+    blockTo: pos + 1,
+    contentFrom: pos,
+    contentTo: pos,
+    isBlock: false,
+    isClosed: true,
+  };
+}
+
+/**
  * Locates the single enclosing math block around `pos` using CM6 `syntaxTree(state)`.
- * Adapts to Obsidian HyperMD's flat token stream with a strict char/line fuse.
+ * Adapts to Obsidian HyperMD's flat token stream with a strict char/line fuse, and
+ * falls back uniformly to empty inline pairs `$|$` outside code/frontmatter.
  */
 export function findMathRegion(state: EditorState, pos: number): MathRegion | null {
-  if (!isPosInsideMathTree(state, pos)) return null;
+  if (!isPosInsideMathTree(state, pos)) {
+    return isInCodeOrFrontmatter(state, pos) ? null : findEmptyInlinePairRegion(state, pos);
+  }
 
   const doc = state.doc;
   const tree = syntaxTree(state);
@@ -239,8 +264,8 @@ export function findMathRegion(state: EditorState, pos: number): MathRegion | nu
   });
 
   const region = finalizeMathRegion(doc, beginFrom, beginTo, endFrom, endTo, windowTo);
-  if (!region || pos < region.contentFrom || pos > region.contentTo) return null;
-  return region;
+  if (region && pos >= region.contentFrom && pos <= region.contentTo) return region;
+  return isInCodeOrFrontmatter(state, pos) ? null : findEmptyInlinePairRegion(state, pos);
 }
 
 /**

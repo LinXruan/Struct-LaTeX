@@ -12,9 +12,9 @@ import {
   collectTextSlotSegments,
   delimCloseMarker,
   delimOpenMarker,
-  isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isMiddleDelimWord,
   isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
@@ -45,7 +45,7 @@ function getObjectEdgeMarker(
   source: string,
   edge: "start" | "end"
 ): string | undefined {
-  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isAttachedPrime(obj)) {
+  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) {
     return undefined;
   }
   if (obj.kind === "bracket") {
@@ -74,7 +74,7 @@ function findNextVisibleMarker(
 ): string | undefined {
   for (let i = startIdx; i < objects.length; i++) {
     const obj = objects[i];
-    if (isEnvSeparator(obj, inEnv)) return undefined;
+    if (isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) return undefined;
     const marker = getObjectEdgeMarker(obj, inEnv, source, "start");
     if (marker) return marker;
   }
@@ -258,6 +258,9 @@ export class CaretStopCollector {
           clusterHost = obj;
           clusterMarkers = [marker];
         }
+        if (this.stops.length > 0 && this.stops[this.stops.length - 1].offset === obj.to) {
+          this.stops.pop();
+        }
         this.stops.push({
           offset: obj.to,
           slotKey,
@@ -268,24 +271,33 @@ export class CaretStopCollector {
         continue;
       }
 
-      if (isAttachedPrime(obj) && obj.host) {
+      if (isMiddleDelimWord(obj)) {
+        clusterHost = undefined;
+        clusterMarkers = [];
         this.stops.push({
           offset: obj.to,
           slotKey,
-          leftMarkers: [...clusterMarkers],
-          hostMarker: getHostEndMarker(obj.host, source),
+          leftMarkers: [],
           rightMarker,
         });
         continue;
       }
 
       const marker = objectMarker(obj.id);
-      clusterHost = obj;
-      clusterMarkers = [marker];
+      if (obj.host && clusterHost === obj.host) {
+        clusterMarkers = [...clusterMarkers, marker];
+      } else if (obj.host) {
+        clusterHost = obj.host;
+        clusterMarkers = [getHostEndMarker(obj.host, source), marker];
+      } else {
+        clusterHost = obj;
+        clusterMarkers = [marker];
+      }
       this.stops.push({
         offset: obj.to,
         slotKey,
-        leftMarkers: [marker],
+        leftMarkers: [...clusterMarkers],
+        hostMarker: obj.host ? getHostEndMarker(obj.host, source) : undefined,
         rightMarker,
       });
     }

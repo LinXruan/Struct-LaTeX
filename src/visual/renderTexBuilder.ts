@@ -13,6 +13,7 @@ import {
   isAttachedPrime,
   isEnvSeparator,
   isInvisibleModifier,
+  isMiddleDelimWord,
   isPlainSplitDelim,
   isRawFirstSlotCommand,
   objectMarker,
@@ -189,12 +190,18 @@ export class AnnotatedTexRenderer {
     return out;
   }
 
+  private renderSlot(slot: Slot, slotKey: string, inEnv: boolean): string {
+    return slot.textMode
+      ? this.renderTextSlotBody(slot, slotKey)
+      : this.renderSlotBody(slot, slotKey, inEnv);
+  }
+
   private renderBracket(node: BracketObject): string {
     const idCls = objectMarker(node.id);
 
     if (node.subtype === "script") {
       const op = node.name ?? "_";
-      const body = this.renderSlotBody(node.slots[0], `${node.id}:0`, false);
+      const body = this.renderSlot(node.slots[0], `${node.id}:0`, false);
       return `${op}{${wrapClass(`mjx-sl-sc ${scriptMarker(node.id)}`, body)}}`;
     }
 
@@ -204,7 +211,7 @@ export class AnnotatedTexRenderer {
       const closeRaw = this.source.slice(slot.bodyTo, slot.closeTo);
       const openTex = renderDelimText(openRaw);
       const closeTex = renderDelimText(closeRaw);
-      const body = this.renderSlotBody(slot, `${node.id}:0`, false);
+      const body = this.renderSlot(slot, `${node.id}:0`, false);
 
       if (!isPlainSplitDelim(node, this.source)) {
         return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
@@ -213,7 +220,7 @@ export class AnnotatedTexRenderer {
     }
 
     if (node.subtype === "group") {
-      const body = this.renderSlotBody(node.slots[0], `${node.id}:0`, false);
+      const body = this.renderSlot(node.slots[0], `${node.id}:0`, false);
       return wrapClass(`mjx-sl-o ${idCls}`, `{${body}}`);
     }
 
@@ -221,7 +228,7 @@ export class AnnotatedTexRenderer {
       const slot = node.slots[0];
       const openTex = this.source.slice(slot.openFrom, slot.openCoreTo);
       const closeTex = this.source.slice(slot.bodyTo, slot.closeTo);
-      const body = this.renderSlotBody(slot, `${node.id}:0`, true);
+      const body = this.renderSlot(slot, `${node.id}:0`, true);
       return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
     }
 
@@ -239,13 +246,32 @@ export class AnnotatedTexRenderer {
         continue;
       }
       const slotKey = `${node.id}:${s}`;
-      const body = slot.textMode
-        ? this.renderTextSlotBody(slot, slotKey)
-        : this.renderSlotBody(slot, slotKey, false);
+      const body = this.renderSlot(slot, slotKey, false);
       renderedSlots += `${openCh}${body}${closeCh}`;
     }
 
     return wrapClass(`mjx-sl-o ${idCls}`, `${cmdName}${renderedSlots}`);
+  }
+
+  private isSuperscriptMergeMember(obj: LatexObject): boolean {
+    if (isAttachedPrime(obj)) return true;
+    if (!obj.host) return false;
+    if (obj.kind === "bracket") return obj.subtype === "script" && obj.name === "^";
+    return parseBracelessScript(obj)?.op === "^";
+  }
+
+  private renderSuperscriptMemberBody(obj: LatexObject): string {
+    if (isAttachedPrime(obj)) {
+      return wrapClass(`mjx-sl-o ${objectMarker(obj.id)}`, "\\prime");
+    }
+    if (obj.kind === "bracket") {
+      const body = this.renderSlot(obj.slots[0], `${obj.id}:0`, false);
+      return wrapClass(`mjx-sl-sc ${scriptMarker(obj.id)}`, body);
+    }
+    const vscript = parseBracelessScript(obj)!;
+    const bodyText = this.source.slice(vscript.bodyFrom, vscript.bodyTo);
+    const cls = `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${objectMarker(obj.id)}`;
+    return renderSingleScriptBody(bodyText, cls);
   }
 
   private renderObject(obj: LatexObject, inEnv: boolean): string {
@@ -253,6 +279,15 @@ export class AnnotatedTexRenderer {
       return isAlignBreakWord(obj) ? `${convertTokenForMathJaxRender(obj.text)} ` : " & ";
     }
     if (isInvisibleModifier(obj)) {
+      const raw =
+        obj.kind === "bracket"
+          ? this.source.slice(obj.coreFrom, obj.coreTo)
+          : obj.kind === "word"
+            ? obj.text
+            : "";
+      return `${raw} `;
+    }
+    if (isMiddleDelimWord(obj)) {
       return `${obj.kind === "word" ? obj.text : ""} `;
     }
     if (obj.kind === "bracket") {
@@ -273,11 +308,36 @@ export class AnnotatedTexRenderer {
       return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
     }
 
-    if (isAttachedPrime(obj)) return "'";
     if (DANGEROUS_BARE_ATOMS.has(obj.text) || (obj.text === "&" && !inEnv)) {
       return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
     }
     return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
+  }
+
+  private renderSequence(objects: readonly LatexObject[], inEnv: boolean): string {
+    let out = "";
+    for (let i = 0; i < objects.length; ) {
+      const obj = objects[i];
+      if (isAttachedPrime(obj)) {
+        const host = obj.host;
+        let inner = this.renderSuperscriptMemberBody(obj);
+        let next = i + 1;
+        while (
+          next < objects.length &&
+          objects[next].host === host &&
+          this.isSuperscriptMergeMember(objects[next])
+        ) {
+          inner += this.renderSuperscriptMemberBody(objects[next]);
+          next++;
+        }
+        out += `^{${inner}}`;
+        i = next;
+        continue;
+      }
+      out += this.renderObject(obj, inEnv);
+      i++;
+    }
+    return out;
   }
 
   private renderObjectList(
@@ -290,15 +350,13 @@ export class AnnotatedTexRenderer {
     if (objects.some((o) => isEnvSeparator(o, inEnv))) {
       let out = "";
       for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
-        for (const child of cell.objects) out += this.renderObject(child, inEnv);
+        out += this.renderSequence(cell.objects, inEnv);
         if (cell.isVisuallyEmpty) out += renderPlaceholder(`${slotKey}-c${cell.index}`);
         if (cell.separatorAfter) out += this.renderObject(cell.separatorAfter, inEnv);
       }
       return out;
     }
-    let out = "";
-    for (const child of objects) out += this.renderObject(child, inEnv);
-    return out;
+    return this.renderSequence(objects, inEnv);
   }
 
   private renderSlotBody(slot: Slot, slotKey: string, inEnv: boolean): string {

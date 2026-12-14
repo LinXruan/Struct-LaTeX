@@ -68,6 +68,7 @@ export class VisualMathWidget extends WidgetType {
     return (
       this.data.isBlockWidget === other.data.isBlockWidget &&
       this.data.region.isBlock === other.data.region.isBlock &&
+      this.data.source === other.data.source &&
       this.data.annotatedTex === other.data.annotatedTex &&
       this.data.caretStopIdx === other.data.caretStopIdx &&
       this.data.region.contentFrom === other.data.region.contentFrom &&

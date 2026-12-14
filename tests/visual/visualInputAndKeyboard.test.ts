@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { MathRegion } from "../../src/editor/mathRegion";
+import { findMathRegion, MathRegion } from "../../src/editor/mathRegion";
+import { executeSmartJump } from "../../src/editor/smartJump";
 import {
   classifyProxyBeforeInput,
   classifyProxyInput,
@@ -19,7 +20,7 @@ import {
   isVisualMathActive,
   visualMathActiveFacet,
 } from "../../src/editor/visual/visualRegionLocator";
-import { resolveArrowSkipTarget } from "../../src/editor/visual/visualNavigation";
+import { resolveArrowSkipTarget, VisualNavigator } from "../../src/editor/visual/visualNavigation";
 import { compileRules } from "../../src/input/ruleCompiler";
 import { compileTriggerRules } from "../../src/input/triggerEngine";
 import { buildMathTree } from "../../src/parser/builder";
@@ -31,6 +32,7 @@ function makeMockView(docStr: string, anchor: number, head = anchor) {
     selection: { anchor, head },
   });
   const dispatches: unknown[] = [];
+  const verticalMoves: Array<{ pos: number; forward: boolean }> = [];
   const view = {
     get state() {
       return state;
@@ -40,8 +42,20 @@ function makeMockView(docStr: string, anchor: number, head = anchor) {
       dispatches.push(spec);
       state = state.update(spec).state;
     },
+    moveVertically(range: EditorState["selection"]["main"], forward: boolean) {
+      verticalMoves.push({ pos: range.head, forward });
+      return range;
+    },
+    moveToLineBoundary(range: EditorState["selection"]["main"]) {
+      return range;
+    },
   };
-  return { view: view as unknown as EditorView, dispatches, getState: () => state };
+  return {
+    view: view as unknown as EditorView,
+    dispatches,
+    verticalMoves,
+    getState: () => state,
+  };
 }
 
 function makeKeyEvent(key: string, shiftKey = false) {
@@ -313,5 +327,146 @@ describe("VisualNavigator & VisualKeyboardController — skip, trigger suppressi
     assert.equal(isVisualMathActive(secondInactive), false);
     // Earlier state remains unaffected after later states are created
     assert.equal(isVisualMathActive(activeState), true);
+  });
+
+  it("navigates across every \\text{} space stop symmetrically with ArrowRight and ArrowLeft", () => {
+    const src = "\\text{hello world}";
+    const docStr = `$${src}$`;
+    const region: MathRegion = {
+      blockFrom: 0,
+      blockTo: docStr.length,
+      contentFrom: 1,
+      contentTo: docStr.length - 1,
+      isBlock: false,
+      isClosed: true,
+    };
+    const stops = collectCaretStops(buildMathTree(src, { parseAmbiguousBars: true }));
+    const active = { region, source: src, stops };
+
+    // Walk right from start across every stop including both sides of the space (offsets 11 & 12)
+    const mock = makeMockView(docStr, region.contentFrom + stops[0].offset);
+    const nav = new VisualNavigator(mock.view, active, null, true, () => undefined);
+    const rightOffsets = [mock.getState().selection.main.head - region.contentFrom];
+    for (let i = 1; i < stops.length; i++) {
+      nav.moveHorizontal(mock.getState().selection.main.head - region.contentFrom, 1);
+      rightOffsets.push(mock.getState().selection.main.head - region.contentFrom);
+    }
+    assert.deepEqual(rightOffsets, stops.map((s) => s.offset));
+    assert.ok(rightOffsets.includes(11) && rightOffsets.includes(12));
+
+    // Walk back left from end to start
+    const leftOffsets = [mock.getState().selection.main.head - region.contentFrom];
+    for (let i = 1; i < stops.length; i++) {
+      nav.moveHorizontal(mock.getState().selection.main.head - region.contentFrom, -1);
+      leftOffsets.push(mock.getState().selection.main.head - region.contentFrom);
+    }
+    leftOffsets.reverse();
+    assert.deepEqual(leftOffsets, rightOffsets);
+  });
+
+  it("recognizes empty inline $|$ in findMathRegion for Tab exit and protects hidden $ delimiters on Backspace/Delete", () => {
+    // Empty inline $|$ is recognized by findMathRegion and Tab exits cleanly
+    const emptyState = EditorState.create({ doc: "$$", selection: { anchor: 1 } });
+    const emptyRegion = findMathRegion(emptyState, 1);
+    assert.deepEqual(emptyRegion, {
+      blockFrom: 0,
+      blockTo: 2,
+      contentFrom: 1,
+      contentTo: 1,
+      isBlock: false,
+      isClosed: true,
+    });
+
+    const tabMock = makeMockView("$$", 1);
+    assert.equal(executeSmartJump(tabMock.view, true, "rightSingle", true), true);
+    assert.equal(tabMock.getState().doc.toString(), "$$ ");
+    assert.equal(tabMock.getState().selection.main.head, 3);
+
+    // Non-empty `$x+1$` blocks Backspace at contentFrom and Delete at contentTo (never eats hidden `$`)
+    const docStr = "$\\frac{a}{b}+x$";
+    const src = "\\frac{a}{b}+x";
+    const region: MathRegion = {
+      blockFrom: 0,
+      blockTo: docStr.length,
+      contentFrom: 1,
+      contentTo: docStr.length - 1,
+      isBlock: false,
+      isClosed: true,
+    };
+    const active = { region, source: src, stops: collectCaretStops(buildMathTree(src)) };
+    const cfg: VisualBridgeConfig = {
+      getParseAmbiguousBars: () => true,
+      smartInput: {
+        isEnabled: () => false,
+        getCompiledRules: () => compileRules([]),
+        getDialect: () => "latex",
+      },
+      smartJumps: [],
+      smartBackspace: { isEnabled: () => false },
+    };
+
+    const atStart = makeMockView(docStr, region.contentFrom);
+    new VisualEditSession(atStart.view, active, cfg).deleteBackwardFallback();
+    assert.equal(atStart.getState().doc.toString(), docStr);
+
+    const atEnd = makeMockView(docStr, region.contentTo);
+    new VisualEditSession(atEnd.view, active, cfg).deleteForwardFallback();
+    assert.equal(atEnd.getState().doc.toString(), docStr);
+
+    // Forward Delete at `|\frac{a}{b}+x` atomically removes `\frac{a}{b}`
+    new VisualEditSession(atStart.view, active, cfg).deleteForwardFallback();
+    assert.equal(atStart.getState().doc.toString(), "$+x$");
+    assert.equal(atStart.getState().selection.main.head, 1);
+
+    // Forward Delete before closing `}` inside `\frac{a|}{b}+x` is safely blocked
+    const insideFrac = makeMockView(docStr, 1 + 7);
+    new VisualEditSession(insideFrac.view, active, cfg).deleteForwardFallback();
+    assert.equal(insideFrac.getState().doc.toString(), docStr);
+  });
+
+  it("exitVertically treats non-standalone `> $$x$$` as inline and standalone `$$\\nx\\n$$` as block", () => {
+    // Non-standalone inline `$$x$$` inside a blockquote uses blockFrom/blockTo + native vertical move
+    const inlineBlockDoc = "above\n> $$x$$\nbelow";
+    const blockFrom = inlineBlockDoc.indexOf("$$");
+    const blockTo = blockFrom + "$$x$$".length;
+    const inlineBlockRegion: MathRegion = {
+      blockFrom,
+      blockTo,
+      contentFrom: blockFrom + 2,
+      contentTo: blockTo - 2,
+      isBlock: true,
+      isClosed: true,
+    };
+    const inlineActive = {
+      region: inlineBlockRegion,
+      source: "x",
+      stops: collectCaretStops(buildMathTree("x")),
+    };
+    const m1 = makeMockView(inlineBlockDoc, blockFrom + 2);
+    new VisualNavigator(m1.view, inlineActive, null, true, () => undefined).exitVertically(1);
+    assert.equal(m1.getState().selection.main.head, blockTo);
+    assert.deepEqual(m1.verticalMoves, [{ pos: blockTo, forward: true }]);
+
+    // Standalone `$$\nx\n$$` jumps directly to the next line start without calling moveVertically
+    const standaloneDoc = "above\n$$\nx\n$$\nbelow";
+    const sFrom = standaloneDoc.indexOf("$$");
+    const sTo = standaloneDoc.lastIndexOf("$$") + 2;
+    const standaloneRegion: MathRegion = {
+      blockFrom: sFrom,
+      blockTo: sTo,
+      contentFrom: sFrom + 2,
+      contentTo: sTo - 2,
+      isBlock: true,
+      isClosed: true,
+    };
+    const standaloneActive = {
+      region: standaloneRegion,
+      source: "\nx\n",
+      stops: collectCaretStops(buildMathTree("\nx\n")),
+    };
+    const m2 = makeMockView(standaloneDoc, sFrom + 3);
+    new VisualNavigator(m2.view, standaloneActive, null, true, () => undefined).exitVertically(1);
+    assert.equal(m2.getState().selection.main.head, standaloneDoc.indexOf("below"));
+    assert.deepEqual(m2.verticalMoves, []);
   });
 });

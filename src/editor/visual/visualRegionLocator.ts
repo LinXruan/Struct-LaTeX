@@ -2,6 +2,7 @@ import { syntaxTree } from "@codemirror/language";
 import { EditorState, Facet } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
+  findEmptyInlinePairRegion,
   findMathRegion,
   isInCodeOrFrontmatter,
   isMathBeginName,
@@ -9,6 +10,8 @@ import {
   MathRegion,
 } from "../mathRegion";
 import { isStandaloneBlockMath } from "./visualNavigation";
+
+export { findEmptyInlinePairRegion };
 
 /**
  * Per-state facet reporting whether any installed visual math extension is active on `state`,
@@ -26,37 +29,12 @@ export function isVisualMathActive(state: EditorState): boolean {
 }
 
 /**
- * Detects an empty inline math pair `$|$` when cursor sits strictly between the two `$`.
- */
-export function findEmptyInlinePairRegion(state: EditorState, pos: number): MathRegion | null {
-  const doc = state.doc;
-  const docLen = doc.length;
-  if (pos < 1 || pos >= docLen) return null;
-  if (doc.sliceString(pos - 1, pos + 1) !== "$$") return null;
-  if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "$") return null;
-  if (pos + 1 < docLen && doc.sliceString(pos + 1, pos + 2) === "$") return null;
-  if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "\\") return null;
-
-  return {
-    blockFrom: pos - 1,
-    blockTo: pos + 1,
-    contentFrom: pos,
-    contentTo: pos,
-    isBlock: false,
-    isClosed: true,
-  };
-}
-
-/**
  * Finds the closed math region enclosing `pos` eligible for active visual math editing.
  */
 export function findActiveVisualRegion(state: EditorState, pos: number): MathRegion | null {
   if (isInCodeOrFrontmatter(state, pos)) return null;
   const region = findMathRegion(state, pos);
-  if (region) {
-    return region.isClosed ? region : null;
-  }
-  return findEmptyInlinePairRegion(state, pos);
+  return region && region.isClosed ? region : null;
 }
 
 /**

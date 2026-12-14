@@ -1,6 +1,7 @@
 import { isolateHistory, selectAll } from "@codemirror/commands";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { resolveForwardStructuralDelete } from "../../parser/deleteResolver";
 import {
   isPosInTextOrRawSlot,
   normalizeBracelessScriptsInText,
@@ -268,7 +269,9 @@ export class VisualEditSession {
   deleteBackwardFallback(): void {
     const { state } = this.view;
     const head = state.selection.main.head;
-    const from = prevCodePointPos(state.doc, head);
+    const minPos = this.active.region.contentFrom;
+    if (head <= minPos) return;
+    const from = Math.max(minPos, prevCodePointPos(state.doc, head));
     if (from >= head) return;
     this.view.dispatch({
       changes: { from, to: head, insert: "" },
@@ -281,7 +284,32 @@ export class VisualEditSession {
   deleteForwardFallback(): void {
     const { state } = this.view;
     const head = state.selection.main.head;
-    const to = nextCodePointPos(state.doc, head);
+    const { region } = this.active;
+    if (head >= region.contentTo) return;
+
+    if (region.contentFrom < region.contentTo) {
+      const tree = analyzeMathRegion(state, region, {
+        parseAmbiguousBars: this.parseBars(),
+      }).tree;
+      const forward = resolveForwardStructuralDelete(tree, head - region.contentFrom);
+      if (forward.kind === "block") return;
+      if (forward.kind === "delete") {
+        const absFrom = region.contentFrom + forward.span.from;
+        const absTo = region.contentFrom + forward.span.to;
+        if (absTo > absFrom) {
+          this.view.dispatch({
+            changes: { from: absFrom, to: absTo, insert: "" },
+            selection: { anchor: absFrom },
+            scrollIntoView: true,
+            annotations: [isolateHistory.of("full")],
+            userEvent: "delete.struct-latex",
+          });
+          return;
+        }
+      }
+    }
+
+    const to = Math.min(region.contentTo, nextCodePointPos(state.doc, head));
     if (to <= head) return;
     this.view.dispatch({
       changes: { from: head, to, insert: "" },

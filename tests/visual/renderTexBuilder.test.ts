@@ -175,3 +175,69 @@ test("does not inject a ghost placeholder row after trailing \\hline or \\hdashl
   assert.equal(arr.ok, true);
   assert.equal(arr.tex.includes("mjx-sl-ph"), false);
 });
+
+test("renders attached primes with dedicated markers and merges contiguous prime+superscript runs", () => {
+  const single = buildAnnotatedRenderTex(buildMathTree("f'(x)"));
+  assert.equal(single.ok, true);
+  assert.ok(single.tex.includes("\\class{mjx-sl-o mjx-sl-id-1}{f}^{\\class{mjx-sl-o mjx-sl-id-2}{\\prime}}"));
+
+  const dbl = buildAnnotatedRenderTex(buildMathTree("f''(x)"));
+  assert.equal(dbl.ok, true);
+  assert.ok(
+    dbl.tex.includes(
+      "^{\\class{mjx-sl-o mjx-sl-id-2}{\\prime}\\class{mjx-sl-o mjx-sl-id-3}{\\prime}}"
+    )
+  );
+
+  const primeSup = buildAnnotatedRenderTex(buildMathTree("f'^{2}"));
+  assert.equal(primeSup.ok, true);
+  assert.ok(primeSup.tex.includes("^{\\class{mjx-sl-o mjx-sl-id-2}{\\prime}\\class{mjx-sl-sc mjx-sl-sc-3}{"));
+
+  const primeSub = buildAnnotatedRenderTex(buildMathTree("f'_{1}(x)"));
+  assert.equal(primeSub.ok, true);
+  assert.ok(primeSub.tex.includes("^{\\class{mjx-sl-o mjx-sl-id-2}{\\prime}}_{\\class{mjx-sl-sc mjx-sl-sc-3}{"));
+
+  const subPrime = buildAnnotatedRenderTex(buildMathTree("f_{1}'(x)"));
+  assert.equal(subPrime.ok, true);
+  assert.ok(subPrime.tex.includes("}^{\\class{mjx-sl-o mjx-sl-id-4}{\\prime}}"));
+});
+
+test("renders \\text nested brackets/scripts, \\not compounds, sized delims, \\middle|, \\color switches, and braceless command scripts without raw error boxes", () => {
+  const textDelim = buildAnnotatedRenderTex(buildMathTree("\\text{f(a b)}"));
+  assert.equal(textDelim.ok, true);
+  assert.ok(textDelim.tex.includes("mjx-sl-sp-3-0-9}{\\ }"));
+
+  const textGroup = buildAnnotatedRenderTex(buildMathTree("\\text{{a b}}"));
+  assert.equal(textGroup.ok, true);
+  assert.ok(textGroup.tex.includes("mjx-sl-sp-2-0-8}{\\ }"));
+
+  const textUnderscore = buildAnnotatedRenderTex(buildMathTree("\\text{foo_1 foo_{2} don't}"));
+  assert.equal(textUnderscore.ok, true);
+  assert.equal(textUnderscore.tex.includes("mjx-sl-sc"), false);
+  assert.ok(textUnderscore.tex.includes("{\\_}"));
+
+  const notRel = buildAnnotatedRenderTex(buildMathTree("a \\not= b \\not\\in c \\not∈ d"));
+  assert.equal(notRel.ok, true);
+  assert.ok(notRel.tex.includes("{\\not=}"));
+  assert.ok(notRel.tex.includes("{\\not\\in}"));
+  assert.equal(notRel.tex.includes("mjx-sl-raw"), false);
+
+  const sized = buildAnnotatedRenderTex(buildMathTree("\\bigl( x \\bigr) + \\bigm| + \\left( a \\middle| b \\right)"));
+  assert.equal(sized.ok, true);
+  assert.equal(sized.tex.includes("mjx-sl-raw"), false);
+  assert.ok(sized.tex.includes("{\\bigl(}"));
+  assert.ok(sized.tex.includes("{\\bigr)}"));
+  assert.ok(sized.tex.includes("{\\bigm|}"));
+  assert.ok(sized.tex.includes("\\middle| "));
+
+  const colorSwitch = buildAnnotatedRenderTex(buildMathTree("\\color{red} x + y"));
+  assert.equal(colorSwitch.ok, true);
+  assert.equal(colorSwitch.tex.includes("mjx-sl-raw"), false);
+  assert.ok(colorSwitch.tex.startsWith("\\color{red} \\class{mjx-sl-o "));
+
+  const cmdScript = buildAnnotatedRenderTex(buildMathTree("a_\\mathbb{R} + e^\\frac{1}{2}"));
+  assert.equal(cmdScript.ok, true);
+  assert.equal(cmdScript.tex.includes("mjx-sl-raw"), false);
+  assert.ok(cmdScript.tex.includes("_{\\class{mjx-sl-sc "));
+  assert.ok(cmdScript.tex.includes("^{\\class{mjx-sl-sc "));
+});

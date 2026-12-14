@@ -305,6 +305,13 @@ export function convertTokenTextToLatex(text: string): string {
   if (bb) return `\\mathbb{${bb}}`;
   const cmd = UNICODE_TO_LATEX_CMD.get(text);
   if (cmd) return cmd;
+  if (text.startsWith("\\not") && text.length > 4) {
+    const rest = text.slice(4).trimStart();
+    if (rest.length > 0) {
+      const converted = convertTokenTextToLatex(rest);
+      if (converted !== rest) return `\\not${converted}`;
+    }
+  }
   return convertAlignBreak(text, "latex");
 }
 

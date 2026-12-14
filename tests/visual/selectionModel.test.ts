@@ -276,4 +276,17 @@ describe("Visual selection operations (delete, replace, clipboard, highlight run
     assert.ok(runs[0].markers.length >= 4); // `a`, `+`, `(...)`, `\frac`, `1`, `2`
     assert.ok(runs[1].markers.length >= 3); // `b`, `+`, `c`
   });
+
+  it("includes attached prime markers and text-mode apostrophe/underscore markers in visual selection runs", () => {
+    const primeTree = buildMathTree("f''(x)");
+    const runs = collectSelectedVisualRuns(primeTree, 0, 3);
+    assert.equal(runs.length, 1);
+    assert.deepEqual(runs[0].markers, ["mjx-sl-id-1", "mjx-sl-id-2", "mjx-sl-id-3"]);
+
+    const textTree = buildMathTree("\\text{don't foo_1}");
+    const textRuns = collectSelectedVisualRuns(textTree, 6, 17);
+    assert.equal(textRuns.length, 1);
+    assert.equal(textRuns[0].markers.some((m) => m.startsWith("mjx-sl-sc-")), false);
+    assert.ok(textRuns[0].markers.includes("mjx-sl-id-5")); // apostrophe `'`
+  });
 });

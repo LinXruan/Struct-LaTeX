@@ -1,8 +1,8 @@
 import { isKnownCommand } from "../input/commandCatalog";
 import { buildMathTree } from "../parser/builder";
-import { COMMAND_SIGNATURES } from "../parser/commandTable";
+import { COMMAND_SIGNATURES, SIZED_DELIM_PREFIXES } from "../parser/commandTable";
 import { LatexObject, MathTree } from "../parser/types";
-import { isRawFirstSlotCommand } from "./visualTreeModel";
+import { isColorSwitchBracket, isRawFirstSlotCommand } from "./visualTreeModel";
 
 export interface BracelessScriptSpan {
   wordFrom: number;
@@ -35,22 +35,7 @@ export const INCOMPLETE_PREFIX_COMMANDS: ReadonlySet<string> = new Set([
   "\\middle",
   "\\begin",
   "\\end",
-  "\\big",
-  "\\Big",
-  "\\bigg",
-  "\\Bigg",
-  "\\bigl",
-  "\\bigr",
-  "\\bigm",
-  "\\Bigl",
-  "\\Bigr",
-  "\\Bigm",
-  "\\biggl",
-  "\\biggr",
-  "\\biggm",
-  "\\Biggl",
-  "\\Biggr",
-  "\\Biggm",
+  ...SIZED_DELIM_PREFIXES.keys(),
 ]);
 
 /** Bare characters that break TeX math mode when degraded/unmatched. */
@@ -115,6 +100,19 @@ function collectBracelessScripts(
 ): void {
   for (const obj of objects) {
     if (obj.kind === "bracket") {
+      if (obj.subtype === "script" && obj.slots.length === 1 && source[obj.slots[0].openFrom] !== "{") {
+        const slot = obj.slots[0];
+        out.push({
+          wordFrom: obj.coreFrom,
+          wordTo: obj.coreTo,
+          op: obj.name === "^" ? "^" : "_",
+          bodyFrom: slot.bodyFrom,
+          bodyTo: slot.bodyTo,
+          objId: obj.id,
+        });
+        continue;
+      }
+      if (isColorSwitchBracket(obj)) continue;
       const skipFirst = isRawFirstSlotCommand(obj);
       for (let s = 0; s < obj.slots.length; s++) {
         if (skipFirst && s === 0) continue;
@@ -163,7 +161,7 @@ export function planBracelessScriptNormalization(
     if (
       deferUnknown &&
       relPos === span.wordTo &&
-      body.startsWith("\\") &&
+      /^\\[a-zA-Z]+$/.test(body) &&
       !isKnownCommand(body)
     ) {
       continue;
@@ -219,6 +217,11 @@ function checkPosInTextOrRaw(objects: readonly LatexObject[], relPos: number): b
   for (const obj of objects) {
     if (obj.kind !== "bracket") continue;
     if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
+    if (isColorSwitchBracket(obj)) {
+      const slot = obj.slots[0];
+      if (slot && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) return true;
+      continue;
+    }
     const skipFirst = isRawFirstSlotCommand(obj);
     for (let s = 0; s < obj.slots.length; s++) {
       const slot = obj.slots[s];

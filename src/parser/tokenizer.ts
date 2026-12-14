@@ -1,7 +1,9 @@
 import {
   ALIGN_BREAK_RELATIONS,
   COMMAND_DELIMS,
+  COMMAND_SIGNATURES,
   SINGLE_CHAR_DELIMS,
+  SIZED_DELIM_PREFIXES,
 } from "./commandTable";
 
 export type TokenKind =
@@ -108,30 +110,147 @@ function readControlSequence(src: string, start: number): { end: number; text: s
   return { end: next + 1, text: src.slice(start, next + 1) };
 }
 
-function tryReadLeftRight(
+const SIZED_NEUTRAL_OPEN_DELIMS = new Set([
+  "(",
+  "[",
+  "\\{",
+  "\\langle",
+  "\\lfloor",
+  "\\lceil",
+  "\\lvert",
+  "\\lVert",
+  "\\ulcorner",
+  "\\llcorner",
+]);
+
+const SIZED_NEUTRAL_CLOSE_DELIMS = new Set([
+  ")",
+  "]",
+  "\\}",
+  "\\rangle",
+  "\\rfloor",
+  "\\rceil",
+  "\\rvert",
+  "\\rVert",
+  "\\urcorner",
+  "\\lrcorner",
+]);
+
+const NON_NEGATABLE_COMMANDS = new Set([
+  "\\",
+  "\\\\",
+  "\\not",
+  "\\left",
+  "\\right",
+  "\\middle",
+  "\\begin",
+  "\\end",
+]);
+
+function readFollowingDelim(src: string, cmdEnd: number): { end: number; text: string } | null {
+  const delimStart = skipHspace(src, cmdEnd);
+  if (delimStart >= src.length) return null;
+
+  if (src[delimStart] === "\\") {
+    const cs = readControlSequence(src, delimStart);
+    return COMMAND_DELIMS.has(cs.text) ? { end: cs.end, text: cs.text } : null;
+  }
+  if (SINGLE_CHAR_DELIMS.has(src[delimStart])) {
+    return { end: delimStart + 1, text: src[delimStart] };
+  }
+  return null;
+}
+
+function tryReadPrefixedDelim(
   src: string,
   cmdStart: number,
   cmdEnd: number,
   cmdText: string
 ): Token | null {
-  if (cmdText !== "\\left" && cmdText !== "\\right") return null;
-  const delimStart = skipHspace(src, cmdEnd);
-  if (delimStart >= src.length) return null;
-
-  let delimEnd = -1;
-  if (src[delimStart] === "\\") {
-    const cs = readControlSequence(src, delimStart);
-    if (COMMAND_DELIMS.has(cs.text)) delimEnd = cs.end;
-  } else if (SINGLE_CHAR_DELIMS.has(src[delimStart])) {
-    delimEnd = delimStart + 1;
+  if (cmdText === "\\left" || cmdText === "\\right") {
+    const delim = readFollowingDelim(src, cmdEnd);
+    if (!delim) return null;
+    return {
+      kind: cmdText === "\\left" ? "left_delim" : "right_delim",
+      from: cmdStart,
+      to: delim.end,
+      text: src.slice(cmdStart, delim.end),
+    };
   }
 
-  if (delimEnd === -1) return null;
+  if (cmdText === "\\middle") {
+    const delim = readFollowingDelim(src, cmdEnd);
+    if (!delim) return null;
+    return {
+      kind: "command",
+      from: cmdStart,
+      to: delim.end,
+      text: src.slice(cmdStart, delim.end),
+    };
+  }
+
+  const sized = SIZED_DELIM_PREFIXES.get(cmdText);
+  if (!sized) return null;
+  const delim = readFollowingDelim(src, cmdEnd);
+  if (!delim) return null;
+
+  const pairKey = `sized_${sized.tier}`;
+  const text = src.slice(cmdStart, delim.end);
+  if (sized.role === "open" || (sized.role === "neutral" && SIZED_NEUTRAL_OPEN_DELIMS.has(delim.text))) {
+    return { kind: "delim_open", from: cmdStart, to: delim.end, text, pairKey };
+  }
+  if (sized.role === "close" || (sized.role === "neutral" && SIZED_NEUTRAL_CLOSE_DELIMS.has(delim.text))) {
+    return { kind: "delim_close", from: cmdStart, to: delim.end, text, pairKey };
+  }
+  return { kind: "command", from: cmdStart, to: delim.end, text };
+}
+
+function tryReadNotCompound(
+  src: string,
+  cmdStart: number,
+  cmdEnd: number,
+  cmdText: string
+): Token | null {
+  if (cmdText !== "\\not") return null;
+  const targetStart = skipHspace(src, cmdEnd);
+  if (targetStart >= src.length) return null;
+
+  const ch = src[targetStart];
+  if (isWhitespace(ch)) return null;
+
+  if (ch === "\\") {
+    const nextCs = readControlSequence(src, targetStart);
+    if (
+      NON_NEGATABLE_COMMANDS.has(nextCs.text) ||
+      SIZED_DELIM_PREFIXES.has(nextCs.text) ||
+      COMMAND_SIGNATURES.has(nextCs.text) ||
+      classifyDelimiter(nextCs.text, targetStart, nextCs.end) !== null
+    ) {
+      return null;
+    }
+    return {
+      kind: "command",
+      from: cmdStart,
+      to: nextCs.end,
+      text: src.slice(cmdStart, nextCs.end),
+    };
+  }
+
+  if (
+    ch === "&" ||
+    SINGLE_CHAR_TOKEN_KINDS.has(ch) ||
+    classifyDelimiter(ch, targetStart, targetStart + 1) !== null
+  ) {
+    return null;
+  }
+
+  const code = src.codePointAt(targetStart);
+  const step = code !== undefined && code > 0xffff ? 2 : 1;
   return {
-    kind: cmdText === "\\left" ? "left_delim" : "right_delim",
+    kind: "command",
     from: cmdStart,
-    to: delimEnd,
-    text: src.slice(cmdStart, delimEnd),
+    to: targetStart + step,
+    text: src.slice(cmdStart, targetStart + step),
   };
 }
 
@@ -189,8 +308,10 @@ function classifyDelimiter(text: string, from: number, to: number): Token | null
 function readBackslashToken(src: string, start: number): Token {
   const cs = readControlSequence(src, start);
   if (cs.text === "\\\\") return readAlignBreak(src, start);
-  const lr = tryReadLeftRight(src, start, cs.end, cs.text);
-  if (lr) return lr;
+  const prefixed = tryReadPrefixedDelim(src, start, cs.end, cs.text);
+  if (prefixed) return prefixed;
+  const notCompound = tryReadNotCompound(src, start, cs.end, cs.text);
+  if (notCompound) return notCompound;
   const env = tryReadEnv(src, start, cs.end, cs.text);
   if (env) return env;
   const delim = classifyDelimiter(cs.text, start, cs.end);

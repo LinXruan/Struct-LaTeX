@@ -1,7 +1,7 @@
 import { cursorLineDown, cursorLineUp } from "@codemirror/commands";
 import { Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { findCaretStopIndex, resolveVisualJumpTarget } from "../../visual/caretModel";
+import { findCaretStopIndex } from "../../visual/caretModel";
 import { resolveShiftHomeEnd, stepStructuralSelection } from "../../visual/selectionCommands";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
@@ -66,17 +66,20 @@ export class VisualNavigator {
   moveHorizontal(relPos: number, dir: -1 | 1): void {
     const { region, stops } = this.active;
     let targetRelPos: number | null = null;
-    if (region.contentFrom !== region.contentTo) {
-      const analyzed = analyzeMathRegion(this.view.state, region, {
-        parseAmbiguousBars: this.parseAmbiguousBars,
-      });
-      targetRelPos = resolveVisualJumpTarget(
-        analyzed.tree,
-        relPos,
-        stops,
-        analyzed.jumpSegments,
-        dir === -1 ? "leftSingle" : "rightSingle"
-      );
+    if (dir === 1) {
+      for (let i = 0; i < stops.length; i++) {
+        if (stops[i].offset > relPos) {
+          targetRelPos = stops[i].offset;
+          break;
+        }
+      }
+    } else {
+      for (let i = stops.length - 1; i >= 0; i--) {
+        if (stops[i].offset < relPos) {
+          targetRelPos = stops[i].offset;
+          break;
+        }
+      }
     }
 
     if (targetRelPos !== null) {
@@ -142,7 +145,7 @@ export class VisualNavigator {
   exitVertically(dir: -1 | 1): void {
     const { doc } = this.view.state;
     const { region } = this.active;
-    if (region.isBlock) {
+    if (isStandaloneBlockMath(doc, region)) {
       const target =
         dir === -1
           ? doc.lineAt(region.blockFrom).number > 1

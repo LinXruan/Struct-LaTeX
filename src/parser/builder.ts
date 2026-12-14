@@ -98,12 +98,18 @@ function buildRange(
     }
 
     if (DELIMITER_TOKEN_KINDS.has(tok.kind)) {
-      lastSibling = emitDegradedAtoms(ctx, tok.from, tok.to, result, parent);
+      if (tok.pairKey?.startsWith("sized_")) {
+        const word = createWord(ctx, tok.from, tok.to, tok.text, parent);
+        result.push(word);
+        lastSibling = word;
+      } else {
+        lastSibling = emitDegradedAtoms(ctx, tok.from, tok.to, result, parent);
+      }
       i++;
       continue;
     }
 
-    if (tok.kind === "script_op") {
+    if (!textMode && tok.kind === "script_op") {
       const built = tryBuildScript(ctx, i, endIdx, buildRange, parent);
       if (built) {
         attachDependent(lastSibling, built.node);
@@ -119,7 +125,7 @@ function buildRange(
       continue;
     }
 
-    if (tok.kind === "prime") {
+    if (!textMode && tok.kind === "prime") {
       const primeAtom = createAtom(ctx, tok.from, tok.to, tok.text, parent);
       attachDependent(lastSibling, primeAtom);
       result.push(primeAtom);
@@ -137,7 +143,7 @@ function buildRange(
     }
 
     if (tok.kind === "command") {
-      if (POSTFIX_MODIFIER_COMMANDS.has(tok.text)) {
+      if (!textMode && POSTFIX_MODIFIER_COMMANDS.has(tok.text)) {
         const modWord = createWord(ctx, tok.from, tok.to, tok.text, parent);
         attachDependent(lastSibling, modWord);
         result.push(modWord);

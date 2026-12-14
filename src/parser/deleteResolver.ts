@@ -125,6 +125,15 @@ export function resolveStructuralDelete(
     target = target.host;
   }
 
+  if (
+    target.parent?.subtype === "script" &&
+    target.parent.slots.length === 1 &&
+    target.parent.slots[0].openCoreTo === target.parent.slots[0].openFrom &&
+    target.parent.slots[0].closeTo === target.parent.slots[0].bodyTo
+  ) {
+    target = target.parent;
+  }
+
   const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
 
   // Fast-path fallback: identical to native single-character Backspace
@@ -133,4 +142,54 @@ export function resolveStructuralDelete(
   }
 
   return span;
+}
+
+export type ForwardStructuralDeleteResult =
+  | { kind: "delete"; span: DeleteSpan }
+  | { kind: "block" }
+  | { kind: "fallback" };
+
+function resolveForwardInList(
+  tree: MathTree,
+  objects: readonly LatexObject[],
+  relPos: number,
+  textMode: boolean
+): ForwardStructuralDeleteResult {
+  for (const obj of objects) {
+    if (relPos < obj.coreFrom) {
+      return textMode ? { kind: "fallback" } : { kind: "block" };
+    }
+    if (relPos === obj.coreFrom) {
+      const span = absorbDanglingSeparator(tree, obj, computeDeleteClosureSpan(obj));
+      return { kind: "delete", span };
+    }
+    if (relPos < obj.coreTo && obj.kind === "bracket") {
+      for (const slot of obj.slots) {
+        if (relPos >= slot.bodyFrom && relPos < slot.bodyTo) {
+          return resolveForwardInList(tree, slot.children, relPos, Boolean(slot.textMode));
+        }
+        if (relPos === slot.bodyTo || (relPos >= slot.openFrom && relPos < slot.bodyFrom)) {
+          return { kind: "block" };
+        }
+      }
+      return { kind: "block" };
+    }
+  }
+  return textMode ? { kind: "fallback" } : { kind: "block" };
+}
+
+/**
+ * Resolves a forward `Delete` at `relPos` inside a visual math block:
+ * - Returns `"delete"` with the atomic transitive closure span when positioned at an object start;
+ * - Returns `"block"` when positioned before a closing/inter-slot delimiter or trailing block newline;
+ * - Returns `"fallback"` inside text-mode spaces for single-code-point forward delete.
+ */
+export function resolveForwardStructuralDelete(
+  tree: MathTree,
+  relPos: number
+): ForwardStructuralDeleteResult {
+  if (relPos < 0 || relPos >= tree.source.length) {
+    return { kind: "block" };
+  }
+  return resolveForwardInList(tree, tree.roots, relPos, false);
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   computeCaretRect,
+  findVerticalCaretStop,
   hitTestCaretStop,
   MeasuredGeometry,
   RelativeRect,
@@ -308,4 +309,61 @@ test("soft-wrapped inline selection splits cleanly across visual lines with nega
   const sumOverlay = computeSelectionOverlay(sumRuns, sumStops, 0, sumTree.source.length, sumGeom);
   assert.ok(sumOverlay);
   assert.equal(sumOverlay.rects.length, 1);
+});
+
+test("places f'|(x) caret strictly after prime with host height, hits Line-2 start on wrap, and supports small-font vertical steps", () => {
+  // 1. `f'(x)` distinct caret positions before and after `'`
+  const primeStops = collectCaretStops(buildMathTree("f'(x)"));
+  const primeGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(0, 0, 44, 18, 16),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(0, 0, 10, 18, 16)], // `f`
+      ["mjx-sl-id-2", mkRect(11, -2, 4, 8, 11)], // `'`
+      ["mjx-sl-do-3", mkRect(16, 0, 6, 18, 16)], // `(`
+      ["mjx-sl-id-4", mkRect(22, 4, 10, 12, 16)], // `x`
+      ["mjx-sl-dc-3", mkRect(32, 0, 6, 18, 16)], // `)`
+    ]),
+  };
+  const beforePrimeRect = computeCaretRect(primeStops.find((s) => s.offset === 1)!, primeGeom);
+  const afterPrimeRect = computeCaretRect(primeStops.find((s) => s.offset === 2)!, primeGeom);
+  assert.ok(beforePrimeRect.left <= 11, "f|'(x) should sit before prime");
+  assert.ok(afterPrimeRect.left >= 15, "f'|(x) should sit strictly after prime");
+  assert.equal(afterPrimeRect.height, 18);
+
+  // 2. Clicking the left edge of Line 2's first symbol in soft-wrapped inline math hits the break stop
+  const wrapTree = buildMathTree("a+b+c");
+  const wrapStops = collectCaretStops(wrapTree);
+  const wrapGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(-100, 0, 140, 42, 16),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(0, 0, 10, 16, 16)], // `a` (Line 1)
+      ["mjx-sl-id-2", mkRect(12, 2, 10, 12, 16)], // `+` (Line 1)
+      ["mjx-sl-id-3", mkRect(-100, 26, 12, 16, 16)], // `b` (Line 2)
+      ["mjx-sl-id-4", mkRect(-86, 28, 10, 12, 16)], // `+` (Line 2)
+      ["mjx-sl-id-5", mkRect(-74, 26, 10, 16, 16)], // `c` (Line 2)
+    ]),
+  };
+  const originRect = { left: 120, top: 100, right: 120, bottom: 100, width: 0, height: 0 } as DOMRect;
+  // Click left edge of `b` on Line 2 (viewport x = 21 => relX = -99, viewport y = 134 => relY = 34)
+  const line2StartHit = hitTestCaretStop(wrapStops, wrapGeom, originRect, 21, 134);
+  assert.equal(wrapStops[line2StartHit].offset, 2); // `a+|b+c` (before `b`, NOT after `b`)
+
+  // 3. Small-font nested superscript (`signedDy ≈ -3.8px`) still navigates up via scaled threshold
+  const smallStops: CaretStop[] = [
+    { offset: 0, slotKey: "1:0", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+    { offset: 1, slotKey: "1:0", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-sc-2" },
+    { offset: 3, slotKey: "2:0", leftMarkers: [], rightMarker: "mjx-sl-id-3" },
+  ];
+  const smallGeom: MeasuredGeometry = {
+    baseFontPx: 14,
+    contentRect: mkRect(0, 0, 30, 16, 14),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(0, 6, 8, 10, 10)], // `x` inside fraction numerator (midY = 11)
+      ["mjx-sl-sc-2", mkRect(8, 3, 6, 8, 7)],
+      ["mjx-sl-id-3", mkRect(8, 3.2, 6, 8, 7)], // `2` superscript (midY = 7.2, dy = -3.8px)
+    ]),
+  };
+  assert.equal(findVerticalCaretStop(smallStops, 0, smallGeom, -1), 2);
 });

@@ -317,3 +317,51 @@ test("plain paired delimiters assign distinct open/close markers for start, end,
   assert.equal(afterSup?.hostMarker, "mjx-sl-dc-1");
   assert.ok(afterSup?.leftMarkers.includes("mjx-sl-dc-1"));
 });
+
+test("attached primes receive distinct markers in CaretStop and preserve host height", () => {
+  const stops = collectCaretStops(buildMathTree("f'(x)"));
+  const beforePrime = stops.find((s) => s.offset === 1);
+  const afterPrime = stops.find((s) => s.offset === 2);
+
+  assert.deepEqual(beforePrime?.leftMarkers, ["mjx-sl-id-1"]);
+  assert.equal(beforePrime?.rightMarker, "mjx-sl-id-2");
+  assert.deepEqual(afterPrime?.leftMarkers, ["mjx-sl-id-1", "mjx-sl-id-2"]);
+  assert.equal(afterPrime?.hostMarker, "mjx-sl-id-1");
+  assert.equal(afterPrime?.rightMarker, "mjx-sl-do-3");
+
+  const dblStops = collectCaretStops(buildMathTree("f''(x)"));
+  const betweenPrimes = dblStops.find((s) => s.offset === 2);
+  const afterSecond = dblStops.find((s) => s.offset === 3);
+  assert.deepEqual(betweenPrimes?.leftMarkers, ["mjx-sl-id-1", "mjx-sl-id-2"]);
+  assert.equal(betweenPrimes?.rightMarker, "mjx-sl-id-3");
+  assert.deepEqual(afterSecond?.leftMarkers, ["mjx-sl-id-1", "mjx-sl-id-2", "mjx-sl-id-3"]);
+  assert.equal(afterSecond?.hostMarker, "mjx-sl-id-1");
+});
+
+test("\\middle| separates left/right stop markers, \\color switches skip raw slots, and braceless command scripts normalize cleanly", () => {
+  const midStops = collectCaretStops(buildMathTree("\\left( a \\middle| b \\right)"));
+  const beforeMid = midStops.find((s) => s.offset === 9);
+  const afterMid = midStops.find((s) => s.offset === 18);
+  assert.deepEqual(beforeMid?.leftMarkers, ["mjx-sl-id-2"]);
+  assert.equal(beforeMid?.rightMarker, undefined);
+  assert.deepEqual(afterMid?.leftMarkers, []);
+  assert.equal(afterMid?.rightMarker, "mjx-sl-id-4");
+
+  const colorStops = collectCaretStops(buildMathTree("\\color{red} x"));
+  assert.deepEqual(
+    colorStops.map((s) => s.offset),
+    [12, 13]
+  );
+
+  const src = "a_\\mathbb{R} + e^\\frac{1}{2}";
+  const tree = buildMathTree(src);
+  const stops = collectCaretStops(tree);
+  for (let i = 1; i < stops.length; i++) {
+    assert.ok(stops[i].offset > stops[i - 1].offset, "braceless command script stops must be strictly monotonic");
+  }
+  const plan = planBracelessScriptNormalization(tree, src.length, {
+    deferUnknownCommandAtCursor: true,
+  });
+  assert.ok(plan);
+  assert.equal(applyEdits(src, plan.edits), "a_{\\mathbb{R}} + e^{\\frac{1}{2}}");
+});

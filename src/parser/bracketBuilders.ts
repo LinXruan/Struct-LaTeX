@@ -245,6 +245,31 @@ export function tryBuildScript(
     return { node, nextIdx: closeIdx + 1 };
   }
 
+  // Brace-less command bracket script (`a_\mathbb{R}`, `e^\frac{1}{2}`, `a_\sqrt{2}`)
+  if (argTok.kind === "command" && !POSTFIX_MODIFIER_COMMANDS.has(argTok.text)) {
+    const sig = COMMAND_SIGNATURES.get(argTok.text);
+    if (sig && sig.mandatory > 0) {
+      const cmdBuilt = tryBuildCommandBracket(ctx, argIdx, endIdx, buildRange, undefined);
+      if (cmdBuilt) {
+        const slot: Slot = {
+          openFrom: opTok.to,
+          openCoreTo: argTok.from,
+          bodyFrom: argTok.from,
+          bodyTo: cmdBuilt.node.coreTo,
+          closeTo: cmdBuilt.node.coreTo,
+          children: [cmdBuilt.node],
+          textMode: false,
+        };
+        const node = makeBracketNode(ctx, "script", opTok.from, cmdBuilt.node.coreTo, [slot], parent, {
+          name: opTok.text,
+          headTo: opTok.to,
+        });
+        cmdBuilt.node.parent = node;
+        return { node, nextIdx: cmdBuilt.nextIdx };
+      }
+    }
+  }
+
   // Brace-less single-token script (`_2`, `^n`, `_\alpha`) is a solid WordObject
   if (
     argTok.kind === "atom" ||
