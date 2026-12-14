@@ -68,6 +68,16 @@ export function renderSettingsHomePage(
     statusDot: jumpEnabledCount > 0 ? "on" : "off",
     onClick: () => callbacks.onOpenPage("jump"),
   });
+  renderNavRow(coreCard, {
+    icon: "eye",
+    title: t("settings.nav.visualMath"),
+    desc: t("settings.nav.visualMathDesc"),
+    summary: settings.visualMathEnabled
+      ? t("settings.nav.summaryOn")
+      : t("settings.nav.summaryOff"),
+    statusDot: settings.visualMathEnabled ? "on" : "off",
+    onClick: () => callbacks.onOpenPage("visualMath"),
+  });
 
   const generalCard = createSettingCard(parent, t("settings.group.general"));
   const langRow = renderNavRow(generalCard, {

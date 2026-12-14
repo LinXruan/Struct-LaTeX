@@ -1347,21 +1347,14 @@ body.struct-latex-is-dragging * {
 .sl-visual-math {
   position: relative;
   overflow: visible;
-  border-radius: 4px;
   cursor: text;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
-  background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
 }
 
 .sl-visual-math.sl-visual-inline {
   display: inline;
-  padding: 0 2px;
-  margin: 0 -2px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
 }
 
 .sl-visual-math.sl-visual-block {
@@ -1369,6 +1362,7 @@ body.struct-latex-is-dragging * {
   width: 100%;
   padding: 0;
   margin: 0;
+  border-radius: 4px;
   text-align: center;
   white-space: normal;
   overflow-wrap: normal;
@@ -1376,6 +1370,8 @@ body.struct-latex-is-dragging * {
   overflow-x: clip;
   overflow-y: visible;
   box-sizing: border-box;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
 }
 
 .sl-visual-math > .sl-visual-content {
@@ -1387,6 +1383,7 @@ body.struct-latex-is-dragging * {
   display: block;
 }
 
+.sl-visual-frame-layer,
 .sl-visual-selection-layer {
   position: absolute;
   left: 0;
@@ -1396,6 +1393,16 @@ body.struct-latex-is-dragging * {
   overflow: visible;
   pointer-events: none;
   z-index: 0;
+}
+
+.sl-visual-frame-rect {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
+  pointer-events: none;
 }
 
 .sl-visual-sel-rect {

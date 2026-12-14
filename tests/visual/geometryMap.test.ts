@@ -5,11 +5,13 @@ import {
   findVerticalCaretStop,
   hitTestCaretStop,
   MeasuredGeometry,
+  measureVisualGeometry,
   RelativeRect,
 } from "../../src/editor/visual/geometryMap";
 import {
   computeActionPillPosition,
   computeHandleLayerOffset,
+  computeInlineFrameRects,
   computeSelectionOverlay,
   resolveNonOverlappingRowRects,
 } from "../../src/editor/visual/selectionGeometry";
@@ -366,4 +368,119 @@ test("places f'|(x) caret strictly after prime with host height, hits Line-2 sta
     ]),
   };
   assert.equal(findVerticalCaretStop(smallStops, 0, smallGeom, -1), 2);
+});
+
+test("computeInlineFrameRects adapts to tall inline matrices, splits soft-wrapped lines cleanly, and handles empty/short fallback", () => {
+  // 1. Single-line `A = pmatrix`: wraps full 75px matrix height in ONE rounded frame
+  const matrixGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(0, -28, 140, 75, 16),
+    rects: new Map(),
+    atomicBoxes: [
+      mkRect(0, 2, 12, 16, 16), // `A`
+      mkRect(16, 6, 10, 8, 16), // `=`
+      mkRect(30, -28, 110, 75, 16), // 3x3 `pmatrix` mjx-mrow
+    ],
+  };
+  const matrixFrames = computeInlineFrameRects(matrixGeom);
+  assert.equal(matrixFrames.length, 1);
+  assert.equal(matrixFrames[0].left, -3);
+  assert.equal(matrixFrames[0].top, -30);
+  assert.equal(matrixFrames[0].width, 146);
+  assert.equal(matrixFrames[0].height, 79);
+
+  // 2. Multi-line soft-wrapped inline math where tall Line 2 slightly touches Line 1 vertically
+  const wrappedGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(-80, 0, 200, 90, 16),
+    rects: new Map(),
+    atomicBoxes: [
+      mkRect(0, 0, 50, 24, 16), // Line 1: `a + b` (bottom = 24)
+      mkRect(54, 4, 66, 18, 16), // Line 1: `+ c =`
+      mkRect(-80, 22, 110, 68, 16), // Line 2: tall matrix (top = 22, touches Line 1 by 2px!)
+    ],
+  };
+  const wrappedFrames = computeInlineFrameRects(wrappedGeom);
+  assert.equal(wrappedFrames.length, 2);
+  // Line 1 stays compact around its 24px content; Line 2 wraps the full tall matrix
+  assert.ok(wrappedFrames[0].height < 35);
+  assert.ok(wrappedFrames[1].height > 60);
+  // Adjacent frames maintain >= 2px separation so 1px outer box-shadows never collide
+  assert.ok(wrappedFrames[1].top - (wrappedFrames[0].top + wrappedFrames[0].height) >= 1.99);
+
+  // 3. Short symbol `$-$` enforces readable baseFontPx height; empty `atomicBoxes` falls back to contentRect
+  const minusGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(0, 7, 10, 2, 16),
+    rects: new Map(),
+  };
+  const minusFrames = computeInlineFrameRects(minusGeom);
+  assert.equal(minusFrames.length, 1);
+  assert.equal(minusFrames[0].height, 20); // 16 minH + 2*2 padY
+  assert.equal(minusFrames[0].width, 16); // 10 + 2*3 padX
+});
+
+test("measureVisualGeometry collects atomic MathJax boxes across breakable containers while skipping breaks", () => {
+  type FakeNode = {
+    tagName: string;
+    attrs: Record<string, string>;
+    children: FakeNode[];
+    classList: string[];
+    rect: DOMRect;
+    hasAttribute: (name: string) => boolean;
+    getBoundingClientRect: () => DOMRect;
+  };
+  const mkDomRect = (left: number, top: number, width: number, height: number): DOMRect =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+  const mkEl = (
+    tagName: string,
+    rect: DOMRect,
+    children: FakeNode[] = [],
+    attrs: Record<string, string> = {}
+  ): FakeNode => ({
+    tagName,
+    attrs,
+    children,
+    classList: [],
+    rect,
+    hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+    getBoundingClientRect: () => rect,
+  });
+
+  // Simulates `<mjx-container><mjx-math breakable><mjx-mstyle inline-breaks><mjx-mi/><mjx-break/><mjx-mrow (matrix)/></mjx-mstyle><mjx-assistive-mml/></mjx-math></mjx-container>`
+  const mi = mkEl("MJX-MI", mkDomRect(100, 50, 12, 16));
+  const brk = mkEl("MJX-BREAK", mkDomRect(112, 50, 4, 16));
+  const matrixRow = mkEl("MJX-MROW", mkDomRect(120, 20, 90, 76), [
+    mkEl("MJX-MN", mkDomRect(130, 25, 10, 14)),
+    mkEl("MJX-MN", mkDomRect(130, 75, 10, 14)),
+  ]);
+  const mstyle = mkEl("MJX-MSTYLE", mkDomRect(100, 20, 110, 76), [mi, brk, matrixRow], {
+    "inline-breaks": "true",
+  });
+  const assistive = mkEl("MJX-ASSISTIVE-MML", mkDomRect(100, 50, 1, 1));
+  const math = mkEl("MJX-MATH", mkDomRect(100, 20, 110, 76), [mstyle, assistive], {
+    breakable: "true",
+  });
+  const container = mkEl("MJX-CONTAINER", mkDomRect(100, 20, 110, 76), [math]);
+
+  const originEl = {
+    getBoundingClientRect: () => mkDomRect(100, 50, 0, 0),
+  } as unknown as HTMLElement;
+  const rootEl = {
+    ownerDocument: { defaultView: null },
+    getBoundingClientRect: () => mkDomRect(100, 20, 110, 76),
+  } as unknown as HTMLElement;
+  const mathHost = {
+    querySelector: (sel: string) => (sel === "mjx-container" ? container : null),
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => mkDomRect(100, 20, 110, 76),
+  } as unknown as HTMLElement;
+
+  const measured = measureVisualGeometry(rootEl, mathHost, originEl);
+  assert.ok(measured.atomicBoxes);
+  // Only `mi` and outer `matrixRow` (NOT `mjx-break`, NOT `mjx-assistive-mml`, NOT inner matrix cells)
+  assert.equal(measured.atomicBoxes.length, 2);
+  assert.equal(measured.atomicBoxes[0].width, 12);
+  assert.equal(measured.atomicBoxes[1].height, 76);
+  assert.equal(measured.atomicBoxes[1].top, -30);
 });

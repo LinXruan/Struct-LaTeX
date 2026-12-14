@@ -21,6 +21,7 @@ export interface MeasuredGeometry {
   rects: Map<string, RelativeRect>;
   contentRect: RelativeRect;
   baseFontPx: number;
+  atomicBoxes?: RelativeRect[];
 }
 
 function toRelativeRect(raw: DOMRect, origin: DOMRect, fontPx: number): RelativeRect {
@@ -76,6 +77,37 @@ function readElementFontPx(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackPx;
 }
 
+const SKIP_INLINE_ATOMIC_TAGS = new Set(["mjx-break", "mjx-assistive-mml", "mjx-help"]);
+
+function isInlineBreakableContainer(el: Element, tag: string): boolean {
+  if (tag === "mjx-container" || tag === "mjx-math" || tag === "mjx-linebox") return true;
+  if (typeof el.hasAttribute !== "function") return false;
+  return el.hasAttribute("inline-breaks") || el.hasAttribute("breakable");
+}
+
+function collectInlineAtomicBoxes(
+  el: Element,
+  origin: DOMRect,
+  baseFontPx: number,
+  win: Window | null,
+  out: RelativeRect[]
+): void {
+  const tag = el.tagName?.toLowerCase() ?? "";
+  if (SKIP_INLINE_ATOMIC_TAGS.has(tag)) return;
+  if (isInlineBreakableContainer(el, tag)) {
+    const children = el.children;
+    if (children) {
+      for (let i = 0; i < children.length; i++) {
+        collectInlineAtomicBoxes(children[i], origin, baseFontPx, win, out);
+      }
+    }
+    return;
+  }
+  const domRect = el.getBoundingClientRect();
+  if (domRect.width === 0 && domRect.height === 0) return;
+  out.push(toRelativeRect(domRect, origin, readElementFontPx(win, el, baseFontPx)));
+}
+
 /**
  * Measures all MathJax-annotated object, script, space, and placeholder bounding boxes
  * and their MathJax-computed local font sizes relative to `originEl` (defaults to `widgetRoot`;
@@ -94,6 +126,8 @@ export function measureVisualGeometry(
   const baseFontPx = readElementFontPx(win, mjxEl, rootFontPx);
   const contentRect = toRelativeRect(mjxEl.getBoundingClientRect(), origin, baseFontPx);
   const rects = new Map<string, RelativeRect>();
+  const atomicBoxes: RelativeRect[] = [];
+  collectInlineAtomicBoxes(mjxEl, origin, baseFontPx, win, atomicBoxes);
 
   const nodes = mathHost.querySelectorAll(".mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph");
   for (let i = 0; i < nodes.length; i++) {
@@ -110,7 +144,7 @@ export function measureVisualGeometry(
     }
   }
 
-  return { rects, contentRect, baseFontPx };
+  return { rects, contentRect, baseFontPx, atomicBoxes };
 }
 
 function resolveCaretWidth(localFontPx: number, baseFontPx: number): number {

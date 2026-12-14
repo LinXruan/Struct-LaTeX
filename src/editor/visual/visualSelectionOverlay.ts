@@ -10,6 +10,7 @@ import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { CaretRect, hitTestCaretStop, MeasuredGeometry } from "./geometryMap";
 import {
   ActionPillAnchor,
+  computeInlineFrameRects,
   computeOverlayViewportAnchor,
   computeSelectionOverlay,
   SelectionOverlayGeometry,
@@ -137,6 +138,7 @@ export class VisualSelectionOverlay {
     );
   }
 
+  get frameLayerEl(): HTMLElement { return this.renderer.frameLayerEl; }
   get layerEl(): HTMLElement { return this.renderer.layerEl; }
   getOriginRect(): DOMRect { return this.renderer.getOriginRect(); }
   get handleHostEl(): HTMLElement { return this.renderer.handleHostEl; }
@@ -179,6 +181,10 @@ export class VisualSelectionOverlay {
       this.renderer.setTouchHandlesVisible(true);
       this.pendingPillOnSync = true;
     }
+  }
+
+  syncInlineFrame(geom: MeasuredGeometry): void {
+    this.renderer.renderInlineFrame(computeInlineFrameRects(geom));
   }
 
   syncVisual(caretRect: CaretRect, geom: MeasuredGeometry): void {

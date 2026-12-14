@@ -3,10 +3,10 @@ import { t } from "../i18n";
 import { InlineMathPreviewPosition } from "../input/types";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
-import { createSettingCard, renderNavRow } from "./settingNavComponents";
+import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "144";
+export const BUILD_TAG = "145";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" fill="none" aria-label="Struct LaTeX">
@@ -20,26 +20,12 @@ const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" f
 </svg>`;
 
 /**
- * Renders special global parser/editor toggles inside grouped cards,
- * with Visual Math Editing exposed as a dedicated secondary page.
+ * Renders special global parser/editor toggles inside grouped cards.
  */
 export function renderSpecialSettingsPage(
   parent: HTMLElement,
-  host: GeneralSettingsHost,
-  onOpenVisualMath?: () => void
+  host: GeneralSettingsHost
 ): void {
-  const visualCard = createSettingCard(parent);
-  renderNavRow(visualCard, {
-    icon: "eye",
-    title: t("settings.special.visualMath.name"),
-    desc: t("settings.special.visualMath.desc"),
-    summary: host.settings.visualMathEnabled
-      ? t("settings.nav.summaryOn")
-      : t("settings.nav.summaryOff"),
-    statusDot: host.settings.visualMathEnabled ? "on" : "off",
-    onClick: () => onOpenVisualMath?.(),
-  });
-
   const card = createSettingCard(parent);
 
   new Setting(card)
@@ -80,56 +66,6 @@ export function renderSpecialSettingsPage(
     );
 
   renderRainbowBracketsSection(parent, host);
-}
-
-/**
- * Renders the Visual Math Editing secondary settings page.
- */
-export function renderVisualMathSettingsPage(
-  parent: HTMLElement,
-  host: GeneralSettingsHost
-): void {
-  const mainCard = createSettingCard(parent);
-  const subWrap = parent.createDiv({
-    cls: host.settings.visualMathEnabled ? "" : "struct-latex-hidden",
-  });
-
-  new Setting(mainCard)
-    .setName(t("settings.special.visualMath.name"))
-    .setDesc(t("settings.special.visualMath.desc"))
-    .addToggle((toggle) =>
-      toggle.setValue(host.settings.visualMathEnabled).onChange(async (v) => {
-        host.settings.visualMathEnabled = v;
-        subWrap.toggleClass("struct-latex-hidden", !v);
-        await host.saveSettings();
-        host.onSpecialSettingsChanged?.();
-      })
-    );
-
-  const behaviorCard = createSettingCard(
-    subWrap,
-    t("settings.special.visualMath.behaviorSection")
-  );
-
-  new Setting(behaviorCard)
-    .setName(t("settings.special.visualMath.arrowEntry.name"))
-    .setDesc(t("settings.special.visualMath.arrowEntry.desc"))
-    .addToggle((toggle) =>
-      toggle.setValue(host.settings.visualMathArrowEntry).onChange(async (v) => {
-        host.settings.visualMathArrowEntry = v;
-        await host.saveSettings();
-      })
-    );
-
-  new Setting(behaviorCard)
-    .setName(t("settings.special.visualMath.disableJumpTriggers.name"))
-    .setDesc(t("settings.special.visualMath.disableJumpTriggers.desc"))
-    .addToggle((toggle) =>
-      toggle.setValue(host.settings.visualMathDisableSmartJumpTriggers).onChange(async (v) => {
-        host.settings.visualMathDisableSmartJumpTriggers = v;
-        await host.saveSettings();
-      })
-    );
 }
 
 /**

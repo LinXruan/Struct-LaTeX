@@ -148,6 +148,9 @@ describe("I18n — Dictionary Parity, Obsidian Language Resolution & Localized M
       assert.equal(t("settings.nav.input", undefined, "zh"), "智能输入");
       assert.equal(t("settings.nav.delete", undefined, "zh"), "结构删除");
       assert.equal(t("settings.nav.jump", undefined, "zh"), "光标跳转");
+      assert.equal(t("settings.nav.visualMath", undefined, "zh"), "所见即所得");
+      assert.equal(t("settings.nav.visualMath", undefined, "en"), "Visual Math Editing");
+      assert.equal(t("settings.visualMath.behaviorSection", undefined, "zh"), "交互与触发");
       assert.equal(t("settings.nav.special", undefined, "zh"), "特殊设置");
       assert.equal(t("settings.nav.about", undefined, "zh"), "关于");
       assert.equal(t("settings.group.core", undefined, "zh"), "核心功能");

@@ -273,6 +273,33 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     });
 
     assert.equal(overlay.getOriginRect().left, 220);
+    // Syncing inline frame renders per-row frame rects inside frameLayerEl and survives selection clear
+    overlay.syncInlineFrame({
+      ...geom,
+      atomicBoxes: [
+        { left: 0, top: 0, right: 16, bottom: 16, width: 16, height: 16, fontPx: 16 },
+        { left: -200, top: 26, right: -184, bottom: 86, width: 16, height: 60, fontPx: 16 },
+      ],
+    });
+    const frameLayer = overlay.frameLayerEl as unknown as {
+      children: Array<{ className: string; style: Record<string, string> }>;
+    };
+    assert.equal(frameLayer.children.length, 2);
+    assert.equal(frameLayer.children[0].className, "sl-visual-frame-rect");
+    assert.equal(frameLayer.children[1].style.height, "64px");
+
+    // Clearing selection via syncVisual never clears the inline editing frame layer
+    overlay.syncVisual({ left: 0, top: 0, height: 16, width: 1.5 }, geom);
+    assert.equal(frameLayer.children.length, 2);
+
+    // Shrinking back to 1 visual line reuses/trims pooled frame rect elements cleanly
+    overlay.syncInlineFrame({
+      ...geom,
+      atomicBoxes: [{ left: 0, top: -20, right: 90, bottom: 55, width: 90, height: 75, fontPx: 16 }],
+    });
+    assert.equal(frameLayer.children.length, 1);
+    assert.equal(frameLayer.children[0].style.height, "79px");
+
     // Tap at viewport (35, 134) hits end of Line-2 token (offset 2 -> doc pos 3)
     root.emit("touchstart", { touches: [{ clientX: 35, clientY: 134 }], target: root });
     root.emit("touchend", {});

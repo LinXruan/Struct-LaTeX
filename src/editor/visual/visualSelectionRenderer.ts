@@ -3,7 +3,33 @@ import {
   computeHandleLayerOffset,
   HandleAnchor,
   SelectionOverlayGeometry,
+  SelectionVisualRect,
 } from "./selectionGeometry";
+
+function syncRectPool(
+  doc: Document,
+  layer: HTMLElement,
+  pool: HTMLElement[],
+  className: string,
+  rects: readonly SelectionVisualRect[]
+): void {
+  while (pool.length < rects.length) {
+    const el = doc.createElement("span");
+    el.className = className;
+    layer.appendChild(el);
+    pool.push(el);
+  }
+  while (pool.length > rects.length) {
+    pool.pop()?.remove();
+  }
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const el = pool[i];
+    el.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`;
+    el.style.width = `${r.width}px`;
+    el.style.height = `${r.height}px`;
+  }
+}
 
 function createHandleEl(doc: Document, kind: "caret" | "start" | "end"): HTMLElement {
   const el = doc.createElement("span");
@@ -24,12 +50,14 @@ function createHandleEl(doc: Document, kind: "caret" | "start" | "end"): HTMLEle
  * and CSS state classes synchronized cleanly.
  */
 export class VisualSelectionRenderer {
+  readonly frameLayerEl: HTMLElement;
   readonly layerEl: HTMLElement;
   readonly handleHostEl: HTMLElement;
   readonly caretHandleEl: HTMLElement;
   readonly startHandleEl: HTMLElement;
   readonly endHandleEl: HTMLElement;
 
+  private frameRectEls: HTMLElement[] = [];
   private rectEls: HTMLElement[] = [];
   private focused = false;
   private mountedInScroller = false;
@@ -43,6 +71,10 @@ export class VisualSelectionRenderer {
   ) {
     this.showTouchHandles = initialTouchHandles;
     const doc = root.ownerDocument;
+
+    this.frameLayerEl = doc.createElement("span");
+    this.frameLayerEl.className = "sl-visual-frame-layer";
+    this.frameLayerEl.setAttribute("aria-hidden", "true");
 
     this.layerEl = doc.createElement("span");
     this.layerEl.className = "sl-visual-selection-layer";
@@ -112,24 +144,24 @@ export class VisualSelectionRenderer {
     this.caretHandleEl.style.transform = `translate3d(${off.x + caretRect.left}px, ${off.y + caretRect.top + caretRect.height}px, 0)`;
   }
 
+  renderInlineFrame(rects: readonly SelectionVisualRect[]): void {
+    syncRectPool(
+      this.root.ownerDocument,
+      this.frameLayerEl,
+      this.frameRectEls,
+      "sl-visual-frame-rect",
+      rects
+    );
+  }
+
   renderSelection(overlay: SelectionOverlayGeometry): void {
-    const doc = this.root.ownerDocument;
-    while (this.rectEls.length < overlay.rects.length) {
-      const el = doc.createElement("span");
-      el.className = "sl-visual-sel-rect";
-      this.layerEl.appendChild(el);
-      this.rectEls.push(el);
-    }
-    while (this.rectEls.length > overlay.rects.length) {
-      this.rectEls.pop()?.remove();
-    }
-    for (let i = 0; i < overlay.rects.length; i++) {
-      const r = overlay.rects[i];
-      const el = this.rectEls[i];
-      el.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`;
-      el.style.width = `${r.width}px`;
-      el.style.height = `${r.height}px`;
-    }
+    syncRectPool(
+      this.root.ownerDocument,
+      this.layerEl,
+      this.rectEls,
+      "sl-visual-sel-rect",
+      overlay.rects
+    );
 
     const off = this.computeHandleOffset();
     this.startHandleEl.style.transform = `translate3d(${off.x + overlay.startAnchor.x}px, ${off.y + overlay.startAnchor.y}px, 0)`;

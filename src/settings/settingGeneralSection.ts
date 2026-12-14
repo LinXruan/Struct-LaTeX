@@ -14,7 +14,7 @@ import { createSettingCard } from "./settingNavComponents";
 import { renderTriggerRulesSection } from "./settingTriggerList";
 import { TriggerStore } from "./triggerStore";
 
-export type SettingsSubPage = "input" | "delete" | "jump" | "special" | "about";
+export type SettingsSubPage = "input" | "delete" | "jump" | "visualMath" | "special" | "about";
 export type SettingsPage = "home" | SettingsSubPage;
 
 export interface GeneralSettingsHost {

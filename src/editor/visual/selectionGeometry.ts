@@ -60,7 +60,7 @@ function unionSelectionRects(rects: readonly SelectionVisualRect[]): SelectionVi
   };
 }
 
-interface MarkerClusterBox {
+export interface VisualRowBox {
   left: number;
   right: number;
   top: number;
@@ -71,7 +71,7 @@ interface MarkerClusterBox {
 function measureMarkerCluster(
   markers: readonly string[],
   geom: MeasuredGeometry
-): MarkerClusterBox | null {
+): VisualRowBox | null {
   let minL = Infinity;
   let minT = Infinity;
   let maxR = -Infinity;
@@ -95,7 +95,45 @@ function measureMarkerCluster(
     : null;
 }
 
-function finalizeRowRect(row: MarkerClusterBox, baseFontPx: number): SelectionVisualRect {
+/**
+ * Merges ordered visual boxes into per-line bounding boxes, splitting cleanly whenever
+ * a box wraps onto a lower line (handling both small/narrow glyphs and touching tall lines).
+ */
+export function groupBoxesIntoVisualRows(boxes: readonly VisualRowBox[]): VisualRowBox[] {
+  if (boxes.length === 0) return [];
+  const rows: VisualRowBox[] = [];
+  let cur: VisualRowBox = { ...boxes[0] };
+
+  for (let i = 1; i < boxes.length; i++) {
+    const box = boxes[i];
+    const verticalOverlap = Math.min(cur.bottom, box.bottom) - Math.max(cur.top, box.top);
+    const curMidY = (cur.top + cur.bottom) / 2;
+    const boxMidY = (box.top + box.bottom) / 2;
+    const separatedVertically =
+      verticalOverlap <= 2 || (boxMidY > cur.bottom && curMidY < box.top);
+    const startsNewLine =
+      separatedVertically && box.top > cur.top && box.left < cur.right - 1;
+    if (startsNewLine) {
+      rows.push(cur);
+      cur = { ...box };
+    } else {
+      if (box.left < cur.left) cur.left = box.left;
+      if (box.top < cur.top) cur.top = box.top;
+      if (box.right > cur.right) cur.right = box.right;
+      if (box.bottom > cur.bottom) cur.bottom = box.bottom;
+      if (box.fontPx > cur.fontPx) cur.fontPx = box.fontPx;
+    }
+  }
+  rows.push(cur);
+  return rows;
+}
+
+function finalizeRowRect(
+  row: VisualRowBox,
+  baseFontPx: number,
+  padX = 1,
+  padY = 0
+): SelectionVisualRect {
   const fontPx = row.fontPx > 0 ? row.fontPx : baseFontPx;
   const minH = Math.max(6, fontPx);
   let top = row.top;
@@ -105,12 +143,11 @@ function finalizeRowRect(row: MarkerClusterBox, baseFontPx: number): SelectionVi
     top = midY - minH / 2;
     height = minH;
   }
-  const padX = 1;
   return {
     left: row.left - padX,
-    top,
+    top: top - padY,
     width: Math.max(4, row.right - row.left + padX * 2),
-    height,
+    height: height + padY * 2,
   };
 }
 
@@ -124,34 +161,14 @@ function computeRunRects(
       ? run.markerGroups
       : run.markers.map((m) => [m]);
 
-  const boxes: MarkerClusterBox[] = [];
+  const boxes: VisualRowBox[] = [];
   for (const group of groups) {
     const box = measureMarkerCluster(group, geom);
     if (box) boxes.push(box);
   }
 
   if (boxes.length > 0) {
-    const rows: MarkerClusterBox[] = [];
-    let cur: MarkerClusterBox = { ...boxes[0] };
-
-    for (let i = 1; i < boxes.length; i++) {
-      const box = boxes[i];
-      const verticalOverlap = Math.min(cur.bottom, box.bottom) - Math.max(cur.top, box.top);
-      const startsNewLine =
-        verticalOverlap <= 2 && box.top > cur.top && box.left < cur.right;
-      if (startsNewLine) {
-        rows.push(cur);
-        cur = { ...box };
-      } else {
-        if (box.left < cur.left) cur.left = box.left;
-        if (box.top < cur.top) cur.top = box.top;
-        if (box.right > cur.right) cur.right = box.right;
-        if (box.bottom > cur.bottom) cur.bottom = box.bottom;
-        if (box.fontPx > cur.fontPx) cur.fontPx = box.fontPx;
-      }
-    }
-    rows.push(cur);
-    return rows.map((row) => finalizeRowRect(row, geom.baseFontPx));
+    return groupBoxesIntoVisualRows(boxes).map((row) => finalizeRowRect(row, geom.baseFontPx));
   }
 
   // Fallback for marker-less selections (e.g. bare `'` prime or `&` / `\\` separator)
@@ -185,11 +202,12 @@ export interface ActionPillPosition {
 }
 
 /**
- * Prevents translucent multi-row selection rectangles from overlapping vertically
- * (which would create darker double-alpha seams between adjacent equation rows).
+ * Prevents translucent multi-row rectangles from overlapping vertically
+ * (optionally enforcing a `gap` in px so adjacent borders do not collide).
  */
 export function resolveNonOverlappingRowRects(
-  rects: readonly SelectionVisualRect[]
+  rects: readonly SelectionVisualRect[],
+  gap = 0
 ): SelectionVisualRect[] {
   if (rects.length <= 1) return rects.map((r) => ({ ...r }));
   const sorted = rects.map((r) => ({ ...r })).sort((a, b) => a.top - b.top);
@@ -198,15 +216,40 @@ export function resolveNonOverlappingRowRects(
     const cur = sorted[i];
     const next = sorted[i + 1];
     const curBottom = cur.top + cur.height;
-    if (curBottom > next.top) {
+    if (curBottom + gap > next.top) {
       const mid = (curBottom + next.top) / 2;
-      cur.height = Math.max(2, mid - cur.top);
+      const halfGap = gap / 2;
       const nextBottom = next.top + next.height;
-      next.top = mid;
+      cur.height = Math.max(2, mid - halfGap - cur.top);
+      next.top = mid + halfGap;
       next.height = Math.max(2, nextBottom - next.top);
     }
   }
   return sorted;
+}
+
+const INLINE_FRAME_PAD_X = 3;
+const INLINE_FRAME_PAD_Y = 2;
+const INLINE_FRAME_ROW_GAP = 2;
+
+/**
+ * Computes per-line adaptive editing frame rectangles for inline visual math widgets,
+ * tightly wrapping tall structures (matrices, fractions, limits) while splitting cleanly
+ * across soft-wrapped lines.
+ */
+export function computeInlineFrameRects(geom: MeasuredGeometry): SelectionVisualRect[] {
+  const rawBoxes =
+    geom.atomicBoxes && geom.atomicBoxes.length > 0
+      ? geom.atomicBoxes
+      : geom.contentRect.width > 0 || geom.contentRect.height > 0
+        ? [geom.contentRect]
+        : [];
+  if (rawBoxes.length === 0) return [];
+  const rows = groupBoxesIntoVisualRows(rawBoxes);
+  const rects = rows.map((row) =>
+    finalizeRowRect(row, geom.baseFontPx, INLINE_FRAME_PAD_X, INLINE_FRAME_PAD_Y)
+  );
+  return resolveNonOverlappingRowRects(rects, INLINE_FRAME_ROW_GAP);
 }
 
 /**

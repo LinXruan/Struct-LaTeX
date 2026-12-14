@@ -40,6 +40,7 @@ export class VisualWidgetSession {
   private renderedTex: string | null = null;
   private renderedDisplay: boolean | null = null;
   private geom: MeasuredGeometry | null = null;
+  private framedGeom: MeasuredGeometry | null = null;
   private renderSeq = 0;
   private destroyed = false;
 
@@ -105,6 +106,9 @@ export class VisualWidgetSession {
       returnFocusToEditor: () => this.returnFocusToEditor(),
     });
 
+    if (!this.isBlockWidget) {
+      this.root.appendChild(this.overlay.frameLayerEl);
+    }
     this.root.appendChild(this.overlay.layerEl);
     this.root.appendChild(this.contentEl);
     this.root.appendChild(this.caretEl);
@@ -205,6 +209,11 @@ export class VisualWidgetSession {
     if (!this.root.isConnected) return;
     const geom = this.ensureGeometry();
     if (!geom) return;
+
+    if (!this.isBlockWidget && this.framedGeom !== geom) {
+      this.framedGeom = geom;
+      this.overlay.syncInlineFrame(geom);
+    }
 
     const { stops, caretStopIdx, selection } = this.data;
     const stop = stops[caretStopIdx] ?? stops[0];
