@@ -1,6 +1,7 @@
 import { getLocale, t } from "../i18n";
 import { InputRule, OutputDialect } from "../input/types";
 import { LazyMathPreviewManager } from "./mathPreview";
+import { reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, createDraftRule, filterRules, FilterState } from "./ruleFilter";
 import { renderRuleRow, RuleRowCallbacks } from "./ruleRowRenderer";
 import { RuleStore } from "./ruleStore";
@@ -136,15 +137,13 @@ export class RuleListController {
         this.host.onRulesChanged();
       },
       onReorderRule: async (draggedId, beforeId, afterId) => {
-        const next = [...this.host.ruleStore.getRules()];
-        const fromIdx = next.findIndex((r) => r.id === draggedId);
-        if (fromIdx < 0) return;
-        const [moved] = next.splice(fromIdx, 1);
-        const beforeIdx = beforeId ? next.findIndex((r) => r.id === beforeId) : -1;
-        const afterIdx = !beforeId && afterId ? next.findIndex((r) => r.id === afterId) : -1;
-        const targetIdx = beforeIdx >= 0 ? beforeIdx : afterIdx >= 0 ? afterIdx + 1 : fromIdx;
-        if (targetIdx === fromIdx) return;
-        next.splice(targetIdx, 0, moved);
+        const next = reorderItemsById(
+          this.host.ruleStore.getRules(),
+          draggedId,
+          beforeId,
+          afterId
+        );
+        if (!next) return;
         await this.host.ruleStore.save(next);
         this.render();
       },

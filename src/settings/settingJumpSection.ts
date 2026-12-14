@@ -104,6 +104,10 @@ export function getJumpModeSpec(mode: JumpSubPage): JumpModeSpec {
   return JUMP_MODE_SPECS.find((s) => s.mode === mode) ?? JUMP_MODE_SPECS[0];
 }
 
+export function getJumpModeSpecByCategory(category: TriggerCategory): JumpModeSpec | null {
+  return JUMP_MODE_SPECS.find((s) => s.category === category) ?? null;
+}
+
 /**
  * Renders the 4 jump mode navigation rows inside a grouped card.
  */

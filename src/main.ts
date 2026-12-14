@@ -27,19 +27,17 @@ import {
 } from "./editor/visual/visualMathField";
 import { isVisualMathActive } from "./editor/visual/visualRegionLocator";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
-import { resolveFeatureKeybind } from "./input/keybindUtils";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
-import { normalizeRainbowColors } from "./parser/rainbowResolver";
 import {
   addCommandToMobileToolbar,
   SMART_BACKSPACE_COMMAND_ID,
-  SMART_JUMP_COMMAND_ID,
   SMART_JUMP_FULL_CMD_ID,
-  SMART_JUMP_LEFT_MULTI_COMMAND_ID,
-  SMART_JUMP_LEFT_SINGLE_COMMAND_ID,
-  SMART_JUMP_RIGHT_MULTI_COMMAND_ID,
 } from "./settings/mobileToolbarSync";
 import { RuleStore } from "./settings/ruleStore";
+import {
+  JUMP_FEATURE_CONFIGS,
+  normalizePluginSettings,
+} from "./settings/settingsNormalizer";
 import { StructLatexSettingTab } from "./settings/settingTab";
 import { TriggerStore } from "./settings/triggerStore";
 
@@ -90,61 +88,21 @@ export default class StructLatexPlugin extends Plugin {
       this.ruleStore.load(activeLocale),
       this.triggerStore.load(),
     ]);
-    if (loadError) {
-      new Notice(t("notice.loadError", { err: loadError }));
-    }
-    if (trigErr) {
-      new Notice(t("notice.loadError", { err: trigErr }));
-    }
+    if (loadError) new Notice(t("notice.loadError", { err: loadError }));
+    if (trigErr) new Notice(t("notice.loadError", { err: trigErr }));
 
-    const jumpConfigs = [
-      {
-        mode: "rightSingle" as const,
-        defaultKeybind: DEFAULT_PLUGIN_SETTINGS.smartJumpKey,
-        category: "jump" as const,
-        cmdId: SMART_JUMP_COMMAND_ID,
-        cmdNameKey: "command.smartJump" as const,
-        icon: "lucide-arrow-right-to-line",
-        isEnabled: () => this.settings.smartJumpEnabled,
-        getKeybind: () => this.settings.smartJumpKey,
-      },
-      {
-        mode: "rightMulti" as const,
-        defaultKeybind: DEFAULT_PLUGIN_SETTINGS.smartJumpRightMultiKey,
-        category: "jumpRightMulti" as const,
-        cmdId: SMART_JUMP_RIGHT_MULTI_COMMAND_ID,
-        cmdNameKey: "command.smartJumpRightMulti" as const,
-        icon: "lucide-chevrons-right",
-        isEnabled: () => this.settings.smartJumpRightMultiEnabled,
-        getKeybind: () => this.settings.smartJumpRightMultiKey,
-      },
-      {
-        mode: "leftSingle" as const,
-        defaultKeybind: DEFAULT_PLUGIN_SETTINGS.smartJumpLeftSingleKey,
-        category: "jumpLeftSingle" as const,
-        cmdId: SMART_JUMP_LEFT_SINGLE_COMMAND_ID,
-        cmdNameKey: "command.smartJumpLeftSingle" as const,
-        icon: "lucide-arrow-left-to-line",
-        isEnabled: () => this.settings.smartJumpLeftSingleEnabled,
-        getKeybind: () => this.settings.smartJumpLeftSingleKey,
-      },
-      {
-        mode: "leftMulti" as const,
-        defaultKeybind: DEFAULT_PLUGIN_SETTINGS.smartJumpLeftMultiKey,
-        category: "jumpLeftMulti" as const,
-        cmdId: SMART_JUMP_LEFT_MULTI_COMMAND_ID,
-        cmdNameKey: "command.smartJumpLeftMulti" as const,
-        icon: "lucide-chevrons-left",
-        isEnabled: () => this.settings.smartJumpLeftMultiEnabled,
-        getKeybind: () => this.settings.smartJumpLeftMultiKey,
-      },
-    ];
+    this.setupEditorExtensions();
+    this.registerCommands();
+    this.registerFocusBridgeEvents();
+    this.addSettingTab(new StructLatexSettingTab(this.app, this));
+  }
 
-    const jumpOptionsList: SmartJumpOptions[] = jumpConfigs.map((cfg) => ({
+  private setupEditorExtensions(): void {
+    const jumpOptionsList: SmartJumpOptions[] = JUMP_FEATURE_CONFIGS.map((cfg) => ({
       mode: cfg.mode,
-      defaultKeybind: cfg.defaultKeybind,
-      isEnabled: cfg.isEnabled,
-      getKeybind: cfg.getKeybind,
+      defaultKeybind: DEFAULT_PLUGIN_SETTINGS[cfg.keybindKey],
+      isEnabled: () => this.settings[cfg.enabledKey],
+      getKeybind: () => this.settings[cfg.keybindKey],
       getTriggerRules: () => this.triggerStore.getCompiled(cfg.category),
       getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
       isMac: Platform.isMacOS,
@@ -208,14 +166,16 @@ export default class StructLatexPlugin extends Plugin {
     );
 
     this.registerEditorExtension(this.editorExtensions);
+  }
 
-    for (const cfg of jumpConfigs) {
+  private registerCommands(): void {
+    for (const cfg of JUMP_FEATURE_CONFIGS) {
       this.addCommand({
         id: cfg.cmdId,
         name: t(cfg.cmdNameKey),
         icon: cfg.icon,
         editorCallback: (editor) => {
-          if (!cfg.isEnabled()) return;
+          if (!this.settings[cfg.enabledKey]) return;
           const cm = (editor as unknown as { cm?: EditorView })?.cm;
           if (cm) {
             executeSmartJump(
@@ -247,7 +207,9 @@ export default class StructLatexPlugin extends Plugin {
         executeSmartBackspace(cm, this.settings.parseAmbiguousBars, visualActive);
       },
     });
+  }
 
+  private registerFocusBridgeEvents(): void {
     const attachFocusBridge = (): void => {
       if (this.visualFocusBridge.attachToEditor(this.app.workspace.activeEditor?.editor)) return;
       this.app.workspace.iterateAllLeaves((leaf) => {
@@ -273,8 +235,6 @@ export default class StructLatexPlugin extends Plugin {
         void this.saveSettings();
       }
     });
-
-    this.addSettingTab(new StructLatexSettingTab(this.app, this));
   }
 
   onSpecialSettingsChanged(): void {
@@ -294,77 +254,7 @@ export default class StructLatexPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as Partial<PluginSettings> | null;
-    this.settings = { ...DEFAULT_PLUGIN_SETTINGS, ...(loaded ?? {}) };
-    this.settings.smartBackspaceKey = resolveFeatureKeybind(
-      this.settings.smartBackspaceKey,
-      DEFAULT_PLUGIN_SETTINGS.smartBackspaceKey
-    );
-    this.settings.smartJumpKey = resolveFeatureKeybind(
-      this.settings.smartJumpKey,
-      DEFAULT_PLUGIN_SETTINGS.smartJumpKey
-    );
-    this.settings.smartJumpRightMultiEnabled =
-      typeof loaded?.smartJumpRightMultiEnabled === "boolean"
-        ? loaded.smartJumpRightMultiEnabled
-        : DEFAULT_PLUGIN_SETTINGS.smartJumpRightMultiEnabled;
-    this.settings.smartJumpRightMultiKey = resolveFeatureKeybind(
-      this.settings.smartJumpRightMultiKey,
-      DEFAULT_PLUGIN_SETTINGS.smartJumpRightMultiKey
-    );
-    this.settings.smartJumpLeftSingleEnabled =
-      typeof loaded?.smartJumpLeftSingleEnabled === "boolean"
-        ? loaded.smartJumpLeftSingleEnabled
-        : DEFAULT_PLUGIN_SETTINGS.smartJumpLeftSingleEnabled;
-    this.settings.smartJumpLeftSingleKey = resolveFeatureKeybind(
-      this.settings.smartJumpLeftSingleKey,
-      DEFAULT_PLUGIN_SETTINGS.smartJumpLeftSingleKey
-    );
-    this.settings.smartJumpLeftMultiEnabled =
-      typeof loaded?.smartJumpLeftMultiEnabled === "boolean"
-        ? loaded.smartJumpLeftMultiEnabled
-        : DEFAULT_PLUGIN_SETTINGS.smartJumpLeftMultiEnabled;
-    this.settings.smartJumpLeftMultiKey = resolveFeatureKeybind(
-      this.settings.smartJumpLeftMultiKey,
-      DEFAULT_PLUGIN_SETTINGS.smartJumpLeftMultiKey
-    );
-    this.settings.parseAmbiguousBars =
-      typeof loaded?.parseAmbiguousBars === "boolean"
-        ? loaded.parseAmbiguousBars
-        : DEFAULT_PLUGIN_SETTINGS.parseAmbiguousBars;
-    this.settings.autoSizeParens =
-      typeof loaded?.autoSizeParens === "boolean"
-        ? loaded.autoSizeParens
-        : DEFAULT_PLUGIN_SETTINGS.autoSizeParens;
-    this.settings.inlineMathPreview =
-      loaded?.inlineMathPreview === "above" ||
-      loaded?.inlineMathPreview === "below" ||
-      loaded?.inlineMathPreview === "off"
-        ? loaded.inlineMathPreview
-        : DEFAULT_PLUGIN_SETTINGS.inlineMathPreview;
-    this.settings.visualMathEnabled =
-      typeof loaded?.visualMathEnabled === "boolean"
-        ? loaded.visualMathEnabled
-        : DEFAULT_PLUGIN_SETTINGS.visualMathEnabled;
-    this.settings.visualMathArrowEntry =
-      typeof loaded?.visualMathArrowEntry === "boolean"
-        ? loaded.visualMathArrowEntry
-        : DEFAULT_PLUGIN_SETTINGS.visualMathArrowEntry;
-    this.settings.visualMathDisableSmartJumpTriggers =
-      typeof loaded?.visualMathDisableSmartJumpTriggers === "boolean"
-        ? loaded.visualMathDisableSmartJumpTriggers
-        : DEFAULT_PLUGIN_SETTINGS.visualMathDisableSmartJumpTriggers;
-    this.settings.rainbowBracketsEnabled =
-      typeof loaded?.rainbowBracketsEnabled === "boolean"
-        ? loaded.rainbowBracketsEnabled
-        : DEFAULT_PLUGIN_SETTINGS.rainbowBracketsEnabled;
-    this.settings.rainbowBracketColors =
-      typeof loaded?.rainbowBracketColors === "string"
-        ? normalizeRainbowColors(loaded.rainbowBracketColors)
-        : DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors;
-    this.settings.mobileToolbarInitialized =
-      typeof loaded?.mobileToolbarInitialized === "boolean"
-        ? loaded.mobileToolbarInitialized
-        : false;
+    this.settings = normalizePluginSettings(loaded);
   }
 
   async saveSettings(): Promise<void> {

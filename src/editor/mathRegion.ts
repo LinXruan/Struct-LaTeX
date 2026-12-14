@@ -23,12 +23,16 @@ export interface AnalyzedMathBlock {
   jumpSegments: JumpSegment[];
 }
 
-interface DocCacheEntry {
-  parseAmbiguousBars: boolean;
-  blocks: Map<string, AnalyzedMathBlock>;
-}
+const docCache = new WeakMap<Text, Map<string, AnalyzedMathBlock>>();
 
-const docCache = new WeakMap<Text, DocCacheEntry>();
+function computeMathScanBounds(doc: Text, fromPos: number, toPos: number): { from: number; to: number } {
+  const minLine = Math.max(1, doc.lineAt(fromPos).number - MAX_MATH_BLOCK_LINES);
+  const maxLine = Math.min(doc.lines, doc.lineAt(toPos).number + MAX_MATH_BLOCK_LINES);
+  return {
+    from: Math.max(0, Math.max(fromPos - MAX_MATH_BLOCK_CHARS, doc.line(minLine).from)),
+    to: Math.min(doc.length, Math.min(toPos + MAX_MATH_BLOCK_CHARS, doc.line(maxLine).to)),
+  };
+}
 
 function hasNameFragment(node: SyntaxNode | null, fragment: string): boolean {
   let cur = node;
@@ -190,15 +194,8 @@ export function findMathRegion(state: EditorState, pos: number): MathRegion | nu
   if (!isPosInsideMathTree(state, pos)) return null;
 
   const doc = state.doc;
-  const docLen = doc.length;
   const tree = syntaxTree(state);
-
-  const curLineNum = doc.lineAt(pos).number;
-  const minLineNum = Math.max(1, curLineNum - MAX_MATH_BLOCK_LINES);
-  const maxLineNum = Math.min(doc.lines, curLineNum + MAX_MATH_BLOCK_LINES);
-
-  const windowFrom = Math.max(0, Math.max(pos - MAX_MATH_BLOCK_CHARS, doc.line(minLineNum).from));
-  const windowTo = Math.min(docLen, Math.min(pos + MAX_MATH_BLOCK_CHARS, doc.line(maxLineNum).to));
+  const { from: windowFrom, to: windowTo } = computeMathScanBounds(doc, pos, pos);
 
   let beginFrom = -1;
   let beginTo = -1;
@@ -256,21 +253,21 @@ export function analyzeMathRegion(
   parseOptions?: MathParseOptions
 ): AnalyzedMathBlock {
   const parseAmbiguousBars = parseOptions?.parseAmbiguousBars ?? true;
-  let entry = docCache.get(state.doc);
-  if (!entry || entry.parseAmbiguousBars !== parseAmbiguousBars) {
-    entry = { parseAmbiguousBars, blocks: new Map() };
-    docCache.set(state.doc, entry);
+  let blocks = docCache.get(state.doc);
+  if (!blocks) {
+    blocks = new Map();
+    docCache.set(state.doc, blocks);
   }
 
-  const key = `${region.contentFrom}:${region.contentTo}`;
-  const cached = entry.blocks.get(key);
+  const key = `${parseAmbiguousBars ? 1 : 0}:${region.contentFrom}:${region.contentTo}`;
+  const cached = blocks.get(key);
   if (cached) return cached;
 
   const source = state.doc.sliceString(region.contentFrom, region.contentTo);
   const tree = buildMathTree(source, { parseAmbiguousBars });
   const jumpSegments = collectJumpSegments(tree);
   const analyzed: AnalyzedMathBlock = { region, tree, jumpSegments };
-  entry.blocks.set(key, analyzed);
+  blocks.set(key, analyzed);
   return analyzed;
 }
 
@@ -293,7 +290,6 @@ export function collectVisibleMathRegions(
   visibleRanges: readonly { from: number; to: number }[]
 ): MathRegion[] {
   const doc = state.doc;
-  const docLen = doc.length;
   const tree = syntaxTree(state);
   const seenContentFrom = new Set<number>();
   const regions: MathRegion[] = [];
@@ -314,8 +310,7 @@ export function collectVisibleMathRegions(
     }
     if (scanFrom > range.to) continue;
 
-    const endLineNum = Math.min(doc.lines, doc.lineAt(range.to).number + MAX_MATH_BLOCK_LINES);
-    const scanLimit = Math.min(docLen, Math.min(range.to + MAX_MATH_BLOCK_CHARS, doc.line(endLineNum).to));
+    const scanLimit = computeMathScanBounds(doc, range.to, range.to).to;
 
     let beginFrom = -1;
     let beginTo = -1;

@@ -4,6 +4,28 @@ export type ReorderCallback = (
   afterId: string | null
 ) => Promise<void>;
 
+/**
+ * Pure helper returning a reordered copy of `items` with `draggedId` placed immediately
+ * before `beforeId` or after `afterId`, or `null` when order is unchanged.
+ */
+export function reorderItemsById<T extends { id: string }>(
+  items: readonly T[],
+  draggedId: string,
+  beforeId: string | null,
+  afterId: string | null
+): T[] | null {
+  const next = [...items];
+  const fromIdx = next.findIndex((r) => r.id === draggedId);
+  if (fromIdx < 0) return null;
+  const [moved] = next.splice(fromIdx, 1);
+  const beforeIdx = beforeId ? next.findIndex((r) => r.id === beforeId) : -1;
+  const afterIdx = !beforeId && afterId ? next.findIndex((r) => r.id === afterId) : -1;
+  const targetIdx = beforeIdx >= 0 ? beforeIdx : afterIdx >= 0 ? afterIdx + 1 : fromIdx;
+  if (targetIdx === fromIdx) return null;
+  next.splice(targetIdx, 0, moved);
+  return next;
+}
+
 let cancelActiveDrag: (() => void) | null = null;
 
 function findScrollContainer(el: HTMLElement): HTMLElement | null {

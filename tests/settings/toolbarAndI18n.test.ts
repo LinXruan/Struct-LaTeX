@@ -7,7 +7,9 @@ import { formatTriggerBadge, matchesKeyEventCombo, resolveFeatureKeybind } from 
 import { evaluateRulePreview } from "../../src/input/previewEvaluator";
 import { DEFAULT_PLUGIN_SETTINGS, InputRule, RuleType } from "../../src/input/types";
 import { validateRule } from "../../src/input/validation";
+import { reorderItemsById } from "../../src/settings/ruleDragSort";
 import { createDefaultFilterState, filterRules } from "../../src/settings/ruleFilter";
+import { normalizePluginSettings } from "../../src/settings/settingsNormalizer";
 
 const SAMPLE_RULES: InputRule[] = [
   {
@@ -228,5 +230,41 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(matchesKeyEventCombo({ ...baseEv, key: "j", ctrlKey: true }, "Mod+J", "Tab", false), true);
     assert.equal(matchesKeyEventCombo({ ...baseEv, key: "j", metaKey: true }, "Mod+J", "Tab", true), true);
     assert.equal(matchesKeyEventCombo({ ...baseEv, key: "j", ctrlKey: true }, "Mod+J", "Tab", true), false);
+  });
+
+  it("normalizes partial, legacy, and malformed persisted settings cleanly", () => {
+    const emptyNorm = normalizePluginSettings(null);
+    assert.deepEqual(emptyNorm, DEFAULT_PLUGIN_SETTINGS);
+
+    const partial = normalizePluginSettings({
+      smartJumpKey: "shift+space",
+      smartBackspaceKey: "",
+      inlineMathPreview: "invalid" as unknown as "below",
+      visualMathArrowEntry: false,
+      visualMathDisableSmartJumpTriggers: true,
+      rainbowBracketColors: "#ff0000, #00ff00",
+      parseAmbiguousBars: "yes" as unknown as boolean,
+    });
+    assert.equal(partial.smartJumpKey, "Shift+Space");
+    assert.equal(partial.smartBackspaceKey, "Backspace");
+    assert.equal(partial.inlineMathPreview, "below");
+    assert.equal(partial.visualMathArrowEntry, false);
+    assert.equal(partial.visualMathDisableSmartJumpTriggers, true);
+    assert.equal(partial.parseAmbiguousBars, true);
+    assert.equal(partial.rainbowBracketColors, "FF0000,00FF00");
+  });
+
+  it("reorders rule items cleanly by beforeId / afterId and returns null on no-op", () => {
+    const items = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    assert.deepEqual(
+      reorderItemsById(items, "c", "a", null)?.map((x) => x.id),
+      ["c", "a", "b"]
+    );
+    assert.deepEqual(
+      reorderItemsById(items, "a", null, "b")?.map((x) => x.id),
+      ["b", "a", "c"]
+    );
+    assert.equal(reorderItemsById(items, "b", "c", null), null);
+    assert.equal(reorderItemsById(items, "missing", "a", null), null);
   });
 });

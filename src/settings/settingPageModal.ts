@@ -1,10 +1,11 @@
 import { App, Modal, Platform, setIcon } from "obsidian";
 import { t } from "../i18n";
 import {
-  MOBILE_ENTER_DURATION_MS,
-  MOBILE_EXIT_DURATION_MS,
+  playModalEnterTransition,
+  playModalExitTransition,
+  playPagePopTransition,
+  playPagePushTransition,
   prefersReducedMotion,
-  startSlideTransition,
 } from "./mobileTransition";
 
 export interface MobilePageHandle {
@@ -71,17 +72,11 @@ class MobilePageHostModal extends Modal {
     return Platform.isPhone && !prefersReducedMotion(this.getWin());
   }
 
-  private runTransition(
-    targetEl: HTMLElement,
-    durationMs: number,
-    waitPaint: boolean,
-    onStart: () => void,
-    onComplete: () => void
-  ): void {
+  private trackTransition(start: (onComplete: () => void) => () => void, onDone: () => void): void {
     let finalize: (() => void) | null = null;
-    finalize = startSlideTransition(this.getWin(), targetEl, durationMs, waitPaint, onStart, () => {
+    finalize = start(() => {
       if (this.finishActiveTransition === finalize) this.finishActiveTransition = null;
-      onComplete();
+      onDone();
     });
     this.finishActiveTransition = finalize;
   }
@@ -124,18 +119,10 @@ class MobilePageHostModal extends Modal {
       return Promise.resolve();
     }
 
-    this.modalEl.addClass("is-entering");
     return new Promise((resolve) => {
-      this.runTransition(
-        this.modalEl,
-        MOBILE_ENTER_DURATION_MS,
-        true,
+      this.trackTransition(
+        (done) => playModalEnterTransition(this.getWin(), this.modalEl, done),
         () => {
-          this.modalEl.addClass("is-animating-enter");
-          this.modalEl.removeClass("is-entering");
-        },
-        () => {
-          this.modalEl.removeClass("is-entering", "is-animating-enter");
           if (rootEntry && !this.disposed) this.markPageEntered(rootEntry);
           resolve();
         }
@@ -146,15 +133,9 @@ class MobilePageHostModal extends Modal {
   animateClose(): Promise<void> {
     if (this.forceImmediateClose || !this.shouldPlaySlide()) return Promise.resolve();
     return new Promise((resolve) => {
-      this.runTransition(
-        this.modalEl,
-        MOBILE_EXIT_DURATION_MS,
-        false,
-        () => this.modalEl.addClass("is-animating-exit", "is-exiting"),
-        () => {
-          this.modalEl.removeClass("is-animating-exit");
-          resolve();
-        }
+      this.trackTransition(
+        (done) => playModalExitTransition(this.getWin(), this.modalEl, done),
+        resolve
       );
     });
   }
@@ -205,23 +186,9 @@ class MobilePageHostModal extends Modal {
       return;
     }
 
-    next.el.addClass("is-entering");
-    prev.el.removeClass("is-covered", "is-under");
-    this.runTransition(
-      next.el,
-      MOBILE_ENTER_DURATION_MS,
-      true,
-      () => {
-        next.el.addClass("is-animating-enter");
-        prev.el.addClass("is-animating-enter", "is-under");
-        next.el.removeClass("is-entering");
-      },
-      () => {
-        next.el.removeClass("is-entering", "is-animating-enter");
-        prev.el.removeClass("is-animating-enter");
-        prev.el.addClass("is-under", "is-covered");
-        this.markPageEntered(next);
-      }
+    this.trackTransition(
+      (done) => playPagePushTransition(this.getWin(), prev.el, next.el, done),
+      () => this.markPageEntered(next)
     );
   }
 
@@ -242,20 +209,9 @@ class MobilePageHostModal extends Modal {
       return;
     }
 
-    prev.el.addClass("is-under");
-    this.runTransition(
-      top.el,
-      MOBILE_EXIT_DURATION_MS,
-      true,
-      () => {
-        top.el.addClass("is-animating-exit", "is-exiting");
-        prev.el.addClass("is-animating-exit");
-        prev.el.removeClass("is-under");
-      },
-      () => {
-        prev.el.removeClass("is-under", "is-animating-exit");
-        this.disposePageEntry(top);
-      }
+    this.trackTransition(
+      (done) => playPagePopTransition(this.getWin(), top.el, prev.el, done),
+      () => this.disposePageEntry(top)
     );
   }
 

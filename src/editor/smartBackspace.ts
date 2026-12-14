@@ -1,11 +1,7 @@
 import { isolateHistory } from "@codemirror/commands";
 import { Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { buildRuleContext } from "../input/contextBuilder";
-import {
-  evaluateTriggerRules,
-  resolvePureStructuralDeleteWithTrigger,
-} from "../input/triggerEngine";
+import { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
 import { resolveStructuralDelete } from "../parser/deleteResolver";
 import { createKeybindHijackExtension } from "./keybindHijack";
@@ -13,8 +9,8 @@ import {
   AnalyzedMathBlock,
   findEmptyMathBlockDeleteSpan,
   getAnalyzedMathBlock,
-  isInCodeOrFrontmatter,
 } from "./mathRegion";
+import { runMathInputTriggers } from "./mathTriggerRunner";
 
 export { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 
@@ -129,51 +125,17 @@ export function tryExecuteSmartBackspaceTrigger(
   options: SmartBackspaceOptions,
   visualMode = false
 ): boolean {
-  const isEnabled = options.isEnabled ?? (() => true);
-  if (!isEnabled()) return false;
-  const compiled = options.getTriggerRules?.() ?? [];
-  if (compiled.length === 0) return false;
-
-  const { state } = view;
-  if (state.readOnly || view.composing) return false;
-  if (state.selection.ranges.length > 1) return false;
-  if (text.length === 0 || text.length > 2) return false;
-  if (isInCodeOrFrontmatter(state, pos)) return false;
-
-  const parseAmbiguousBars = options.getParseAmbiguousBars?.() ?? true;
-  const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
-  if (!analyzed) return false;
-
-  const ctx = buildRuleContext({
-    key: text,
-    before: state.doc.sliceString(analyzed.region.contentFrom, pos),
-    after: state.doc.sliceString(pos, analyzed.region.contentTo),
-    inMath: true,
-    inBlockMath: analyzed.region.isBlock,
-    inCode: false,
-    tree: analyzed.tree,
-    relPos: pos - analyzed.region.contentFrom,
-  });
-
-  const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);
-  for (const match of matches) {
-    const docDeleteBefore = Math.max(0, match.action.replaceLength - text.length);
-    const docDeleteAfter = Math.max(0, match.action.deleteAfter);
-    if (
-      tryDispatchTriggerDelete(
-        view,
-        analyzed,
-        pos,
-        docDeleteBefore,
-        docDeleteAfter,
-        parseAmbiguousBars,
-        visualMode
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return runMathInputTriggers(view, pos, text, options, (ctx) =>
+    tryDispatchTriggerDelete(
+      view,
+      ctx.analyzed,
+      pos,
+      ctx.docDeleteBefore,
+      ctx.docDeleteAfter,
+      ctx.parseAmbiguousBars,
+      visualMode
+    )
+  );
 }
 
 export function createSmartBackspaceExtension(options: SmartBackspaceOptions = {}): Extension {

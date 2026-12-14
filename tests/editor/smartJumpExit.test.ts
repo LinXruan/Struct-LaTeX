@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { EditorState } from "@codemirror/state";
-import { MathRegion } from "../../src/editor/mathRegion";
+import { analyzeMathRegion, MathRegion } from "../../src/editor/mathRegion";
 import { resolveMathBlockLeftExit } from "../../src/editor/smartJump";
 
 function inlineRegion(blockFrom: number, blockTo: number): MathRegion {
@@ -83,5 +83,18 @@ describe("Smart Jump — Left Math-Block Exit", () => {
       text: "\n",
       anchor: 3,
     });
+  });
+
+  it("caches analyzed math blocks independently per parseAmbiguousBars option on the same document", () => {
+    const state = EditorState.create({ doc: "$|x|$" });
+    const reg = inlineRegion(0, 5);
+    const withBars = analyzeMathRegion(state, reg, { parseAmbiguousBars: true });
+    const withoutBars = analyzeMathRegion(state, reg, { parseAmbiguousBars: false });
+
+    assert.equal(withBars.tree.roots[0].kind, "bracket");
+    assert.equal(withoutBars.tree.roots[0].kind, "atom");
+    // Querying with both options keeps both entries cached without evicting each other
+    assert.equal(analyzeMathRegion(state, reg, { parseAmbiguousBars: true }), withBars);
+    assert.equal(analyzeMathRegion(state, reg, { parseAmbiguousBars: false }), withoutBars);
   });
 });

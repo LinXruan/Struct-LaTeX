@@ -109,3 +109,94 @@ export function startSlideTransition(
 
   return finalize;
 }
+
+export function playModalEnterTransition(
+  win: Window,
+  modalEl: HTMLElement,
+  onComplete: () => void
+): () => void {
+  modalEl.addClass("is-entering");
+  return startSlideTransition(
+    win,
+    modalEl,
+    MOBILE_ENTER_DURATION_MS,
+    true,
+    () => {
+      modalEl.addClass("is-animating-enter");
+      modalEl.removeClass("is-entering");
+    },
+    () => {
+      modalEl.removeClass("is-entering", "is-animating-enter");
+      onComplete();
+    }
+  );
+}
+
+export function playModalExitTransition(
+  win: Window,
+  modalEl: HTMLElement,
+  onComplete: () => void
+): () => void {
+  return startSlideTransition(
+    win,
+    modalEl,
+    MOBILE_EXIT_DURATION_MS,
+    false,
+    () => modalEl.addClass("is-animating-exit", "is-exiting"),
+    () => {
+      modalEl.removeClass("is-animating-exit");
+      onComplete();
+    }
+  );
+}
+
+export function playPagePushTransition(
+  win: Window,
+  prevEl: HTMLElement,
+  nextEl: HTMLElement,
+  onComplete: () => void
+): () => void {
+  nextEl.addClass("is-entering");
+  prevEl.removeClass("is-covered", "is-under");
+  return startSlideTransition(
+    win,
+    nextEl,
+    MOBILE_ENTER_DURATION_MS,
+    true,
+    () => {
+      nextEl.addClass("is-animating-enter");
+      prevEl.addClass("is-animating-enter", "is-under");
+      nextEl.removeClass("is-entering");
+    },
+    () => {
+      nextEl.removeClass("is-entering", "is-animating-enter");
+      prevEl.removeClass("is-animating-enter");
+      prevEl.addClass("is-under", "is-covered");
+      onComplete();
+    }
+  );
+}
+
+export function playPagePopTransition(
+  win: Window,
+  topEl: HTMLElement,
+  prevEl: HTMLElement,
+  onComplete: () => void
+): () => void {
+  prevEl.addClass("is-under");
+  return startSlideTransition(
+    win,
+    topEl,
+    MOBILE_EXIT_DURATION_MS,
+    true,
+    () => {
+      topEl.addClass("is-animating-exit", "is-exiting");
+      prevEl.addClass("is-animating-exit");
+      prevEl.removeClass("is-under");
+    },
+    () => {
+      prevEl.removeClass("is-under", "is-animating-exit");
+      onComplete();
+    }
+  );
+}

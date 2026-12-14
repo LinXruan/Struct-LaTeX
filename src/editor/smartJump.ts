@@ -1,18 +1,15 @@
 import { isolateHistory } from "@codemirror/commands";
 import { ChangeSpec, EditorState, Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { buildRuleContext } from "../input/contextBuilder";
-import {
-  evaluateTriggerRules,
-  resolvePureStructuralJumpWithTrigger,
-} from "../input/triggerEngine";
+import { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
 import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
 import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
 import { createKeybindHijackExtension } from "./keybindHijack";
-import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter, MathRegion } from "./mathRegion";
+import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
+import { runMathInputTriggers } from "./mathTriggerRunner";
 
 export { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
 
@@ -260,52 +257,18 @@ export function tryExecuteSmartJumpTrigger(
   visualMode = false
 ): boolean {
   const mode = options.mode ?? "rightSingle";
-  const isEnabled = options.isEnabled ?? (() => true);
-  if (!isEnabled()) return false;
-  const compiled = options.getTriggerRules?.() ?? [];
-  if (compiled.length === 0) return false;
-
-  const { state } = view;
-  if (state.readOnly || view.composing) return false;
-  if (state.selection.ranges.length > 1) return false;
-  if (text.length === 0 || text.length > 2) return false;
-  if (isInCodeOrFrontmatter(state, pos)) return false;
-
-  const parseAmbiguousBars = options.getParseAmbiguousBars?.() ?? true;
-  const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
-  if (!analyzed) return false;
-
-  const ctx = buildRuleContext({
-    key: text,
-    before: state.doc.sliceString(analyzed.region.contentFrom, pos),
-    after: state.doc.sliceString(pos, analyzed.region.contentTo),
-    inMath: true,
-    inBlockMath: analyzed.region.isBlock,
-    inCode: false,
-    tree: analyzed.tree,
-    relPos: pos - analyzed.region.contentFrom,
-  });
-
-  const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);
-  for (const match of matches) {
-    const docDeleteBefore = Math.max(0, match.action.replaceLength - text.length);
-    const docDeleteAfter = Math.max(0, match.action.deleteAfter);
-    if (
-      tryDispatchTriggerJump(
-        view,
-        analyzed,
-        pos,
-        docDeleteBefore,
-        docDeleteAfter,
-        parseAmbiguousBars,
-        mode,
-        visualMode
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return runMathInputTriggers(view, pos, text, options, (ctx) =>
+    tryDispatchTriggerJump(
+      view,
+      ctx.analyzed,
+      pos,
+      ctx.docDeleteBefore,
+      ctx.docDeleteAfter,
+      ctx.parseAmbiguousBars,
+      mode,
+      visualMode
+    )
+  );
 }
 
 export function createSmartJumpExtension(options: SmartJumpOptions = {}): Extension {
