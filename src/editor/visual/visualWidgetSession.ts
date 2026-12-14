@@ -50,18 +50,13 @@ export class VisualWidgetSession {
     this.isBlockWidget = data.isBlockWidget;
 
     const doc = view.dom.ownerDocument;
-    this.root = doc.createElement(data.isBlockWidget ? "div" : "span");
-    this.root.className = data.isBlockWidget
-      ? "sl-visual-math sl-visual-block"
-      : "sl-visual-math sl-visual-inline";
-    this.root.setAttribute("contenteditable", "false");
+    this.root = data.isBlockWidget
+      ? createDiv({ cls: "sl-visual-math sl-visual-block", attr: { contenteditable: "false" } })
+      : createSpan({ cls: "sl-visual-math sl-visual-inline", attr: { contenteditable: "false" } });
 
-    this.contentEl = doc.createElement("span");
-    this.contentEl.className = "sl-visual-content";
+    this.contentEl = createSpan({ cls: "sl-visual-content" });
 
-    this.caretEl = doc.createElement("span");
-    this.caretEl.className = "sl-visual-caret";
-    this.caretEl.setAttribute("aria-hidden", "true");
+    this.caretEl = createSpan({ cls: "sl-visual-caret", attr: { "aria-hidden": "true" } });
 
     const actionCallbacks = this.createActionCallbacks();
     this.actionPill = new VisualActionPill(doc, this.root, actionCallbacks, (node) =>

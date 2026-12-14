@@ -239,31 +239,38 @@ describe("VisualEditorFocusBridge — Obsidian Mobile Toolbar focus compatibilit
       },
     };
     const doc = { createElement: () => mockTextarea } as unknown as Document;
+    const g = globalThis as unknown as Record<string, unknown>;
+    const prevCreateEl = g.createEl;
+    g.createEl = () => mockTextarea;
 
     let wantsFocus = true;
     let blurCallbacks = 0;
-    const adapter = new VisualProxyAdapter(doc, {
-      getView: () => ({ contentDOM: {} }) as never,
-      getActiveContext: () => ({}) as never,
-      getBridgeConfig: () => ({}) as never,
-      getGeometry: () => null,
-      isOwnedFocusTarget: () => false,
-      ensureFocusBridge: () => undefined,
-      setWantsFocus: (wants) => {
-        wantsFocus = wants;
-      },
-      onFocusChanged: () => {
-        blurCallbacks++;
-      },
-      hideTransientUi: () => undefined,
-      returnFocusToEditor: () => undefined,
-    });
+    try {
+      const adapter = new VisualProxyAdapter(doc, {
+        getView: () => ({ contentDOM: {} }) as never,
+        getActiveContext: () => ({}) as never,
+        getBridgeConfig: () => ({}) as never,
+        getGeometry: () => null,
+        isOwnedFocusTarget: () => false,
+        ensureFocusBridge: () => undefined,
+        setWantsFocus: (wants) => {
+          wantsFocus = wants;
+        },
+        onFocusChanged: () => {
+          blurCallbacks++;
+        },
+        hideTransientUi: () => undefined,
+        returnFocusToEditor: () => undefined,
+      });
 
-    adapter.destroy();
-    for (const fn of listeners.get("blur") ?? []) {
-      fn({ relatedTarget: null });
+      adapter.destroy();
+      for (const fn of listeners.get("blur") ?? []) {
+        fn({ relatedTarget: null });
+      }
+      assert.equal(wantsFocus, true);
+      assert.equal(blurCallbacks, 0);
+    } finally {
+      g.createEl = prevCreateEl;
     }
-    assert.equal(wantsFocus, true);
-    assert.equal(blurCallbacks, 0);
   });
 });

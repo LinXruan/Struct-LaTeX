@@ -6,7 +6,7 @@ import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "148";
+export const BUILD_TAG = "149";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
 const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 343 94" fill="none" aria-label="Struct LaTeX">

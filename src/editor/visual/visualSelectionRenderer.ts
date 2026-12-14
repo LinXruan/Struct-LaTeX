@@ -7,17 +7,13 @@ import {
 } from "./selectionGeometry";
 
 function syncRectPool(
-  doc: Document,
   layer: HTMLElement,
   pool: HTMLElement[],
   className: string,
   rects: readonly SelectionVisualRect[]
 ): void {
   while (pool.length < rects.length) {
-    const el = doc.createElement("span");
-    el.className = className;
-    layer.appendChild(el);
-    pool.push(el);
+    pool.push(layer.createSpan({ cls: className }));
   }
   while (pool.length > rects.length) {
     pool.pop()?.remove();
@@ -31,16 +27,15 @@ function syncRectPool(
   }
 }
 
-function createHandleEl(doc: Document, kind: "caret" | "start" | "end"): HTMLElement {
-  const el = doc.createElement("span");
-  el.className =
-    kind === "caret"
-      ? "sl-visual-handle sl-visual-caret-handle"
-      : `sl-visual-handle sl-visual-handle-${kind}`;
-  el.setAttribute("aria-hidden", "true");
-  const pin = doc.createElement("span");
-  pin.className = "sl-visual-handle-pin";
-  el.appendChild(pin);
+function createHandleEl(host: HTMLElement, kind: "caret" | "start" | "end"): HTMLElement {
+  const el = host.createSpan({
+    cls:
+      kind === "caret"
+        ? "sl-visual-handle sl-visual-caret-handle"
+        : `sl-visual-handle sl-visual-handle-${kind}`,
+    attr: { "aria-hidden": "true" },
+  });
+  el.createSpan({ cls: "sl-visual-handle-pin" });
   return el;
 }
 
@@ -70,26 +65,25 @@ export class VisualSelectionRenderer {
     initialTouchHandles: boolean
   ) {
     this.showTouchHandles = initialTouchHandles;
-    const doc = root.ownerDocument;
 
-    this.frameLayerEl = doc.createElement("span");
-    this.frameLayerEl.className = "sl-visual-frame-layer";
-    this.frameLayerEl.setAttribute("aria-hidden", "true");
+    this.frameLayerEl = createSpan({
+      cls: "sl-visual-frame-layer",
+      attr: { "aria-hidden": "true" },
+    });
 
-    this.layerEl = doc.createElement("span");
-    this.layerEl.className = "sl-visual-selection-layer";
-    this.layerEl.setAttribute("aria-hidden", "true");
+    this.layerEl = createSpan({
+      cls: "sl-visual-selection-layer",
+      attr: { "aria-hidden": "true" },
+    });
 
-    this.handleHostEl = doc.createElement("div");
-    this.handleHostEl.className = "sl-visual-handle-layer";
-    this.handleHostEl.setAttribute("aria-hidden", "true");
+    this.handleHostEl = createDiv({
+      cls: "sl-visual-handle-layer",
+      attr: { "aria-hidden": "true" },
+    });
 
-    this.caretHandleEl = createHandleEl(doc, "caret");
-    this.startHandleEl = createHandleEl(doc, "start");
-    this.endHandleEl = createHandleEl(doc, "end");
-    this.handleHostEl.appendChild(this.caretHandleEl);
-    this.handleHostEl.appendChild(this.startHandleEl);
-    this.handleHostEl.appendChild(this.endHandleEl);
+    this.caretHandleEl = createHandleEl(this.handleHostEl, "caret");
+    this.startHandleEl = createHandleEl(this.handleHostEl, "start");
+    this.endHandleEl = createHandleEl(this.handleHostEl, "end");
   }
 
   mountHandles(): void {
@@ -146,7 +140,6 @@ export class VisualSelectionRenderer {
 
   renderInlineFrame(rects: readonly SelectionVisualRect[]): void {
     syncRectPool(
-      this.root.ownerDocument,
       this.frameLayerEl,
       this.frameRectEls,
       "sl-visual-frame-rect",
@@ -156,7 +149,6 @@ export class VisualSelectionRenderer {
 
   renderSelection(overlay: SelectionOverlayGeometry): void {
     syncRectPool(
-      this.root.ownerDocument,
       this.layerEl,
       this.rectEls,
       "sl-visual-sel-rect",

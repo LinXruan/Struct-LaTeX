@@ -130,10 +130,10 @@ export class VisualActionPill {
 
   private ensureDom(): void {
     if (this.pillEl) return;
-    const pill = this.doc.createElement("div");
-    pill.className = "sl-visual-action-pill";
-    pill.setAttribute("role", "toolbar");
-    pill.setAttribute("aria-label", "Math selection actions");
+    const pill = createDiv({
+      cls: "sl-visual-action-pill",
+      attr: { role: "toolbar", "aria-label": "Math selection actions" },
+    });
 
     // Preserve focus on `.sl-visual-proxy` so mobile keyboard & toolbar stay open
     const keepFocus = (ev: Event): void => {
@@ -145,10 +145,10 @@ export class VisualActionPill {
 
     let lastTouchTriggerAt = 0;
     const makeBtn = (onTrigger: () => void): HTMLElement => {
-      const btn = this.doc.createElement("span");
-      btn.className = "sl-visual-action-btn";
-      btn.setAttribute("role", "button");
-      btn.setAttribute("tabindex", "-1");
+      const btn = pill.createSpan({
+        cls: "sl-visual-action-btn",
+        attr: { role: "button", tabindex: "-1" },
+      });
       btn.addEventListener("touchend", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -194,7 +194,6 @@ export class VisualActionPill {
         if (spec.hideOnTrigger) this.hide();
         spec.run();
       });
-      pill.appendChild(el);
       return { el, labelKey: spec.labelKey, selectionOnly: spec.selectionOnly };
     });
     this.pillEl = pill;

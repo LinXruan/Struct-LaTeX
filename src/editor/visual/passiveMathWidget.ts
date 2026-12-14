@@ -28,12 +28,10 @@ export class PassiveMathWidget extends WidgetType {
     );
   }
 
-  toDOM(view: EditorView): HTMLElement {
-    const doc = view.dom.ownerDocument;
-    const el = doc.createElement(this.isBlockWidget ? "div" : "span");
-    el.className = this.isBlockWidget
-      ? "sl-passive-math sl-passive-block"
-      : "sl-passive-math sl-passive-inline";
+  toDOM(_view: EditorView): HTMLElement {
+    const el = this.isBlockWidget
+      ? createDiv({ cls: "sl-passive-math sl-passive-block" })
+      : createSpan({ cls: "sl-passive-math sl-passive-inline" });
 
     const render = (): void => {
       el.replaceChildren();

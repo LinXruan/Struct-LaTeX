@@ -24,6 +24,7 @@ interface MockEl {
     contains: (c: string) => boolean;
   };
   setAttribute: () => void;
+  createSpan: (info?: { cls?: string }) => MockEl;
   appendChild: (child: MockEl) => MockEl;
   remove: () => void;
   replaceChildren: () => void;
@@ -64,6 +65,12 @@ function makeMockEl(
       contains: (c: string) => classes.has(c),
     },
     setAttribute: () => undefined,
+    createSpan: (info?: { cls?: string }) => {
+      const child = makeMockEl(rect);
+      if (info?.cls) child.className = info.cls;
+      el.appendChild(child);
+      return child;
+    },
     appendChild: (child: MockEl) => {
       child.parentNode = el;
       if (!el.children.includes(child)) el.children.push(child);
@@ -100,8 +107,30 @@ function makeMockEl(
   return el;
 }
 
+function withObsidianDomStubs(
+  createStub: (tag: string, info?: { cls?: string; attr?: Record<string, string> }) => unknown,
+  fn: () => void
+): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevDiv = g.createDiv;
+  const prevSpan = g.createSpan;
+  const prevEl = g.createEl;
+  g.createDiv = (info?: { cls?: string; attr?: Record<string, string> }) => createStub("div", info);
+  g.createSpan = (info?: { cls?: string; attr?: Record<string, string> }) => createStub("span", info);
+  g.createEl = (tag: string, info?: { cls?: string; attr?: Record<string, string> }) =>
+    createStub(tag, info);
+  try {
+    fn();
+  } finally {
+    g.createDiv = prevDiv;
+    g.createSpan = prevSpan;
+    g.createEl = prevEl;
+  }
+}
+
 describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
   it("mounts handles onto scrollDOM overlay, removes on destroy, and collapses selection on inside tap", () => {
+    withObsidianDomStubs(() => makeMockEl(), () => {
     const win = {
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
@@ -210,9 +239,11 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
 
     overlay.destroy();
     assert.equal(overlay.handleHostEl.parentNode, null);
+    });
   });
 
   it("prevents synthetic mousedown focus loss after touch tap and refreshes caret handle transform on same-offset tap", () => {
+    withObsidianDomStubs(() => makeMockEl(), () => {
     const win = {
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
@@ -332,14 +363,16 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     assert.equal(handleStopped, true);
 
     overlay.destroy();
+    });
   });
 
   it("uses layerEl origin rect rather than union root rect for multi-line wrapped inline math hit-testing", () => {
+    const layerRect = { left: 220, top: 100, right: 220, bottom: 100, width: 0, height: 0 };
+    withObsidianDomStubs(() => makeMockEl(layerRect), () => {
     const win = {
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
     };
-    const layerRect = { left: 220, top: 100, right: 220, bottom: 100, width: 0, height: 0 };
     const doc = {
       defaultView: win,
       createElement: () => makeMockEl(layerRect),
@@ -428,6 +461,7 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     assert.deepEqual(dispatched, [{ anchor: 3 }]);
 
     overlay.destroy();
+    });
   });
 
   it("supports long-press into live slide selection, cancels on >8px scroll, and removes 350ms tap dead zone", async () => {
@@ -523,14 +557,20 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
   it("renders VisualActionPill items as minimalist <span role='button'> elements and respects owned handle nodes", () => {
     const createdTags: Array<{ tag: string; role?: string }> = [];
     const docListeners = new Map<string, Listener[]>();
-    const makeNode = (tag: string) => {
+    const itemListeners: Array<Map<string, Listener[]>> = [];
+    const makeNode = (
+      tag: string,
+      info?: { cls?: string; attr?: Record<string, string> }
+    ) => {
       const attrs = new Map<string, string>();
       const entry: { tag: string; role?: string } = { tag };
       createdTags.push(entry);
       const classes = new Set<string>();
+      const map = new Map<string, Listener[]>();
+      if (tag === "span") itemListeners.push(map);
       const node = {
         tagName: tag.toUpperCase(),
-        className: "",
+        className: info?.cls ?? "",
         textContent: "",
         isConnected: true,
         style: { transform: "" },
@@ -544,8 +584,14 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
           attrs.set(k, v);
           if (k === "role") entry.role = v;
         },
+        createSpan: (childInfo?: { cls?: string; attr?: Record<string, string> }) =>
+          makeNode("span", childInfo),
         appendChild: () => undefined,
-        addEventListener: (_type: string, _fn: Listener) => undefined,
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
         removeEventListener: (_type: string, _fn: Listener) => undefined,
         getBoundingClientRect: () => ({
           width: 140,
@@ -558,6 +604,11 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
         contains: (target: unknown) => target === node,
         remove: () => undefined,
       };
+      if (info?.attr) {
+        for (const [k, v] of Object.entries(info.attr)) {
+          node.setAttribute(k, v);
+        }
+      }
       return node;
     };
 
@@ -587,7 +638,6 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
     const detachedHandle = makeNode("span");
     const outsideNode = makeNode("div");
     let sourceCalls = 0;
-    const itemListeners: Array<Map<string, Listener[]>> = [];
     const pill = new VisualActionPill(
       doc as unknown as Document,
       makeNode("div") as unknown as HTMLElement,
@@ -602,46 +652,37 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
       },
       (target) => target === (detachedHandle as unknown as Node)
     );
-    const origCreate = doc.createElement;
-    doc.createElement = (tag: string) => {
-      const node = origCreate(tag);
-      const map = new Map<string, Listener[]>();
-      node.addEventListener = (type: string, fn: Listener) => {
-        const list = map.get(type) ?? [];
-        list.push(fn);
-        map.set(type, list);
-      };
-      if (tag === "span") itemListeners.push(map);
-      return node;
-    };
+    itemListeners.length = 0;
 
-    pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, true);
-    assert.equal(
-      createdTags.some((t) => t.tag === "button"),
-      false
-    );
-    const pillButtons = createdTags.filter((t) => t.tag === "span" && t.role === "button");
-    assert.equal(pillButtons.length, 5);
+    withObsidianDomStubs(makeNode, () => {
+      pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, true);
+      assert.equal(
+        createdTags.some((t) => t.tag === "button"),
+        false
+      );
+      const pillButtons = createdTags.filter((t) => t.tag === "span" && t.role === "button");
+      assert.equal(pillButtons.length, 5);
 
-    for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
-      fn({ target: detachedHandle });
-    }
-    assert.equal(pill.isVisible(), true);
+      for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
+        fn({ target: detachedHandle });
+      }
+      assert.equal(pill.isVisible(), true);
 
-    pill.reposition({ left: 40, right: 140, top: 100, bottom: 130 }, false);
-    // Triggering the 5th item ("Source") hides the pill and invokes onShowSource
-    const sourceClick = itemListeners[4]?.get("click") ?? [];
-    assert.equal(sourceClick.length, 1);
-    sourceClick[0]({ preventDefault: () => undefined, stopPropagation: () => undefined });
-    assert.equal(sourceCalls, 1);
-    assert.equal(pill.isVisible(), false);
+      pill.reposition({ left: 40, right: 140, top: 100, bottom: 130 }, false);
+      // Triggering the 5th item ("Source") hides the pill and invokes onShowSource
+      const sourceClick = itemListeners[4]?.get("click") ?? [];
+      assert.equal(sourceClick.length, 1);
+      sourceClick[0]({ preventDefault: () => undefined, stopPropagation: () => undefined });
+      assert.equal(sourceCalls, 1);
+      assert.equal(pill.isVisible(), false);
 
-    pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, false);
-    for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
-      fn({ target: outsideNode });
-    }
-    assert.equal(pill.isVisible(), false);
+      pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, false);
+      for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
+        fn({ target: outsideNode });
+      }
+      assert.equal(pill.isVisible(), false);
 
-    pill.destroy();
+      pill.destroy();
+    });
   });
 });

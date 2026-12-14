@@ -23,7 +23,6 @@
   box-shadow: var(--shadow-s, 0 4px 14px rgba(0, 0, 0, 0.14));
   max-width: min(48em, calc(100vw - 24px));
   overflow: hidden;
-  scrollbar-width: none;
   z-index: var(--layer-popover, 30);
 }
 
@@ -36,7 +35,6 @@
   font-size: 1em;
   max-width: 100%;
   overflow: hidden;
-  scrollbar-width: none;
 }
 
 .cm-tooltip.struct-latex-inline-preview-tooltip .MathJax.MathJax > svg {
@@ -1333,12 +1331,12 @@ body.struct-latex-is-dragging * {
   word-break: normal;
 }
 
-.sl-passive-math.sl-passive-inline mjx-container {
+.sl-passive-math.sl-passive-inline .MathJax.MathJax {
   margin: 0;
 }
 
-.sl-passive-math.sl-passive-block mjx-container,
-.sl-passive-math.sl-passive-block mjx-container[display] {
+.sl-passive-math.sl-passive-block .MathJax.MathJax,
+.sl-passive-math.sl-passive-block .MathJax.MathJax[display] {
   margin: 0;
   padding: 1em 0;
   overflow-x: auto;
@@ -1414,12 +1412,12 @@ body.struct-latex-is-dragging * {
   pointer-events: none;
 }
 
-.sl-visual-math.sl-visual-inline .sl-visual-content mjx-container {
+.sl-visual-math.sl-visual-inline .sl-visual-content .MathJax.MathJax {
   margin: 0;
 }
 
-.sl-visual-math.sl-visual-block .sl-visual-content mjx-container,
-.sl-visual-math.sl-visual-block .sl-visual-content mjx-container[display] {
+.sl-visual-math.sl-visual-block .sl-visual-content .MathJax.MathJax,
+.sl-visual-math.sl-visual-block .sl-visual-content .MathJax.MathJax[display] {
   margin: 0;
   padding: 1em 0;
   overflow-x: auto;

@@ -40,19 +40,23 @@ export class VisualProxyAdapter {
   private suppressNextInputKind: ProxyActionKind | null = null;
 
   constructor(
-    doc: Document,
+    _doc: Document,
     private readonly host: VisualProxyHost
   ) {
-    const el = doc.createElement("textarea");
-    el.className = VISUAL_PROXY_CLASS;
+    const el = createEl("textarea", {
+      cls: VISUAL_PROXY_CLASS,
+      attr: {
+        rows: "1",
+        autocapitalize: "off",
+        autocomplete: "off",
+        autocorrect: "off",
+        spellcheck: "false",
+        enterkeyhint: "enter",
+        inputmode: "text",
+        "aria-label": "Math input",
+      },
+    });
     el.rows = 1;
-    el.setAttribute("autocapitalize", "off");
-    el.setAttribute("autocomplete", "off");
-    el.setAttribute("autocorrect", "off");
-    el.setAttribute("spellcheck", "false");
-    el.setAttribute("enterkeyhint", "enter");
-    el.setAttribute("inputmode", "text");
-    el.setAttribute("aria-label", "Math input");
     resetProxyTextarea(el);
     this.element = el;
     this.bindEvents();
@@ -176,7 +180,8 @@ export class VisualProxyAdapter {
 
     el.addEventListener("input", (event) => {
       if (this.destroyed) return;
-      const inputType = (event as InputEvent).inputType ?? "";
+      const inputType =
+        "inputType" in event && typeof event.inputType === "string" ? event.inputType : "";
       const decision = classifyProxyInput(
         el.value,
         inputType,
