@@ -240,22 +240,25 @@ export function computeOverlayViewportAnchor(
   };
 }
 
+export interface ScrollContainerMetrics {
+  left: number;
+  top: number;
+  clientLeft: number;
+  clientTop: number;
+  scrollLeft: number;
+  scrollTop: number;
+}
+
 /**
- * Returns true when viewport pointer `(clientX, clientY)` falls within `overlay.bounds` plus `pad`.
+ * Computes the translation offset converting `root`-relative coordinates into
+ * a scrolling ancestor's (`view.scrollDOM`) positioned content coordinates.
  */
-export function isPointInsideOverlay(
-  rootRect: DOMRect,
-  overlay: SelectionOverlayGeometry | null,
-  clientX: number,
-  clientY: number,
-  pad = 6
-): boolean {
-  if (!overlay) return false;
-  const b = overlay.bounds;
-  return (
-    clientX >= rootRect.left + b.left - pad &&
-    clientX <= rootRect.left + b.left + b.width + pad &&
-    clientY >= rootRect.top + b.top - pad &&
-    clientY <= rootRect.top + b.top + b.height + pad
-  );
+export function computeHandleLayerOffset(
+  rootRect: Pick<DOMRect, "left" | "top">,
+  scroll: ScrollContainerMetrics
+): HandleAnchor {
+  return {
+    x: rootRect.left - scroll.left - scroll.clientLeft + scroll.scrollLeft,
+    y: rootRect.top - scroll.top - scroll.clientTop + scroll.scrollTop,
+  };
 }

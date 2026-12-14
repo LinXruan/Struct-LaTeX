@@ -1346,6 +1346,7 @@ body.struct-latex-is-dragging * {
 
 .sl-visual-math {
   position: relative;
+  overflow: visible;
   border-radius: 4px;
   cursor: text;
   user-select: none;
@@ -1489,6 +1490,16 @@ body.struct-latex-is-dragging * {
   z-index: 1;
 }
 
+.sl-visual-handle-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 210;
+}
+
 .sl-visual-handle {
   position: absolute;
   left: 0;
@@ -1499,6 +1510,7 @@ body.struct-latex-is-dragging * {
   display: none;
   align-items: flex-start;
   box-sizing: border-box;
+  pointer-events: auto;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1525,13 +1537,13 @@ body.struct-latex-is-dragging * {
   justify-content: flex-start;
 }
 
-.sl-visual-math.is-focused.is-caret-handle:not(.has-selection) .sl-visual-caret-handle {
+.sl-visual-handle-layer.is-focused.is-caret-handle:not(.has-selection) > .sl-visual-caret-handle {
   display: flex;
   cursor: grab;
 }
 
-.sl-visual-math.has-selection.is-touch-handles .sl-visual-handle-start,
-.sl-visual-math.has-selection.is-touch-handles .sl-visual-handle-end {
+.sl-visual-handle-layer.has-selection.is-touch-handles > .sl-visual-handle-start,
+.sl-visual-handle-layer.has-selection.is-touch-handles > .sl-visual-handle-end {
   display: flex;
 }
 

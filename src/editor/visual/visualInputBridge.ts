@@ -1,5 +1,5 @@
 import { cursorLineDown, cursorLineUp, isolateHistory, redo, selectAll, undo } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { matchesKeyEventCombo } from "../../input/keybindUtils";
 import {
@@ -46,6 +46,7 @@ export interface VisualBridgeConfig {
   getParseAmbiguousBars: () => boolean;
   isMac?: boolean;
   isMobile?: boolean;
+  isSmartJumpTriggerDisabled?: () => boolean;
   smartInput: SmartInputProvider;
   smartJumps: readonly SmartJumpOptions[];
   smartBackspace: SmartBackspaceOptions;
@@ -432,8 +433,10 @@ export function handleVisualTextInput(
   }
 
   // 1. Four-way jump input triggers
-  for (const jumpOpt of config.smartJumps) {
-    if (tryExecuteSmartJumpTrigger(view, sel.head, text, jumpOpt, true)) return;
+  if (!config.isSmartJumpTriggerDisabled?.()) {
+    for (const jumpOpt of config.smartJumps) {
+      if (tryExecuteSmartJumpTrigger(view, sel.head, text, jumpOpt, true)) return;
+    }
   }
 
   // 2. Delete input triggers
@@ -465,6 +468,36 @@ function resolveVisualHorizontalStep(
   );
 }
 
+/**
+ * Returns true when a block math region spans full line(s) and is replaced as a CM6 block widget.
+ */
+export function isStandaloneBlockMath(doc: Text, region: MathRegion): boolean {
+  if (!region.isBlock) return false;
+  const startLine = doc.lineAt(region.blockFrom);
+  const endLine = doc.lineAt(region.blockTo);
+  return region.blockFrom === startLine.from && region.blockTo === endLine.to;
+}
+
+/**
+ * Resolves the outer cursor destination when skipping over a rendered math region
+ * via `ArrowLeft` / `ArrowRight` while arrow-key entry is disabled.
+ */
+export function resolveArrowSkipTarget(
+  doc: Text,
+  region: MathRegion,
+  dir: -1 | 1
+): number {
+  if (isStandaloneBlockMath(doc, region)) {
+    if (dir === 1) {
+      const endLine = doc.lineAt(region.blockTo);
+      return endLine.number < doc.lines ? doc.line(endLine.number + 1).from : region.blockTo;
+    }
+    const startLine = doc.lineAt(region.blockFrom);
+    return startLine.number > 1 ? doc.line(startLine.number - 1).to : region.blockFrom;
+  }
+  return dir === 1 ? region.blockTo : region.blockFrom;
+}
+
 function exitMathHorizontally(
   view: EditorView,
   region: MathRegion,
@@ -472,20 +505,18 @@ function exitMathHorizontally(
   returnFocus: () => void
 ): void {
   const { doc } = view.state;
-  if (region.isBlock) {
+  if (isStandaloneBlockMath(doc, region)) {
     const startLine = doc.lineAt(region.blockFrom);
     const endLine = doc.lineAt(region.blockTo);
-    if (region.blockFrom === startLine.from && region.blockTo === endLine.to) {
-      if (dir === -1) {
-        const target = startLine.number > 1 ? doc.line(startLine.number - 1).to : 0;
-        dispatchCursor(view, target);
-      } else {
-        const target = endLine.number < doc.lines ? doc.line(endLine.number + 1).from : doc.length;
-        dispatchCursor(view, target);
-      }
-      returnFocus();
-      return;
+    if (dir === -1) {
+      const target = startLine.number > 1 ? doc.line(startLine.number - 1).to : 0;
+      dispatchCursor(view, target);
+    } else {
+      const target = endLine.number < doc.lines ? doc.line(endLine.number + 1).from : doc.length;
+      dispatchCursor(view, target);
     }
+    returnFocus();
+    return;
   }
   dispatchCursor(view, dir === -1 ? region.blockFrom : region.blockTo);
   returnFocus();
@@ -699,7 +730,9 @@ export function handleVisualKeydown(
     if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();
-      dispatchCursor(view, event.shiftKey ? sel.from : sel.to);
+      if (!config.isSmartJumpTriggerDisabled?.()) {
+        dispatchCursor(view, event.shiftKey ? sel.from : sel.to);
+      }
       return;
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
@@ -744,20 +777,22 @@ export function handleVisualKeydown(
   const curIdx = findCaretStopIndex(active.stops, relPos);
 
   // 1. Four-way Smart Jump keybinds (Tab, Shift+Tab, custom)
-  for (const jumpOpt of config.smartJumps) {
-    if (!(jumpOpt.isEnabled?.() ?? true)) continue;
-    const keybind = jumpOpt.getKeybind?.() ?? jumpOpt.defaultKeybind ?? "Tab";
-    if (!matchesKeyEventCombo(event, keybind, jumpOpt.defaultKeybind ?? "Tab", isMac)) continue;
+  if (!config.isSmartJumpTriggerDisabled?.()) {
+    for (const jumpOpt of config.smartJumps) {
+      if (!(jumpOpt.isEnabled?.() ?? true)) continue;
+      const keybind = jumpOpt.getKeybind?.() ?? jumpOpt.defaultKeybind ?? "Tab";
+      if (!matchesKeyEventCombo(event, keybind, jumpOpt.defaultKeybind ?? "Tab", isMac)) continue;
 
-    event.preventDefault();
-    event.stopPropagation();
-    const mode = jumpOpt.mode ?? "rightSingle";
-    executeSmartJump(view, parseBars, mode, true);
-    const afterHead = view.state.selection.main.head;
-    if (afterHead < active.region.contentFrom || afterHead > active.region.contentTo) {
-      returnFocus();
+      event.preventDefault();
+      event.stopPropagation();
+      const mode = jumpOpt.mode ?? "rightSingle";
+      executeSmartJump(view, parseBars, mode, true);
+      const afterHead = view.state.selection.main.head;
+      if (afterHead < active.region.contentFrom || afterHead > active.region.contentTo) {
+        returnFocus();
+      }
+      return;
     }
-    return;
   }
 
   // 2. Smart Backspace keybind
@@ -773,6 +808,13 @@ export function handleVisualKeydown(
 
   // 3. Smart Input hotkeys, confirm keys, and chords
   if (tryExecuteSmartInputKeydown(event, view, config.smartInput)) {
+    return;
+  }
+
+  // Never let unhandled Tab / Shift+Tab escape the hidden proxy textarea to UI chrome
+  if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    event.stopPropagation();
     return;
   }
 

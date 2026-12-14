@@ -28,12 +28,18 @@ export class VisualActionPill {
   constructor(
     private readonly doc: Document,
     private readonly ownerRoot: HTMLElement,
-    private readonly callbacks: VisualActionCallbacks
+    private readonly callbacks: VisualActionCallbacks,
+    private readonly isExtraOwnedNode?: (node: Node) => boolean
   ) {
     this.onGlobalDismiss = (ev: Event) => {
       if (!this.visible) return;
       const target = ev.target as Node | null;
-      if (target && (this.pillEl?.contains(target) || this.ownerRoot.contains(target))) {
+      if (
+        target &&
+        (this.pillEl?.contains(target) ||
+          this.ownerRoot.contains(target) ||
+          this.isExtraOwnedNode?.(target))
+      ) {
         return;
       }
       this.hide();

@@ -175,6 +175,7 @@ export default class StructLatexPlugin extends Plugin {
       createSmartInputExtension(smartInputProvider),
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,
+        isArrowEntryEnabled: () => this.settings.visualMathArrowEntry,
         ensureFocusBridge: (view) => {
           const editor = view.state.field(editorInfoField, false)?.editor;
           this.visualFocusBridge.attachToEditor(editor);
@@ -183,6 +184,7 @@ export default class StructLatexPlugin extends Plugin {
           getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
           isMac: Platform.isMacOS,
           isMobile: Platform.isMobile,
+          isSmartJumpTriggerDisabled: () => this.settings.visualMathDisableSmartJumpTriggers,
           smartInput: smartInputProvider,
           smartJumps: jumpOptionsList,
           smartBackspace: backspaceOptions,
@@ -343,6 +345,14 @@ export default class StructLatexPlugin extends Plugin {
       typeof loaded?.visualMathEnabled === "boolean"
         ? loaded.visualMathEnabled
         : DEFAULT_PLUGIN_SETTINGS.visualMathEnabled;
+    this.settings.visualMathArrowEntry =
+      typeof loaded?.visualMathArrowEntry === "boolean"
+        ? loaded.visualMathArrowEntry
+        : DEFAULT_PLUGIN_SETTINGS.visualMathArrowEntry;
+    this.settings.visualMathDisableSmartJumpTriggers =
+      typeof loaded?.visualMathDisableSmartJumpTriggers === "boolean"
+        ? loaded.visualMathDisableSmartJumpTriggers
+        : DEFAULT_PLUGIN_SETTINGS.visualMathDisableSmartJumpTriggers;
     this.settings.rainbowBracketsEnabled =
       typeof loaded?.rainbowBracketsEnabled === "boolean"
         ? loaded.rainbowBracketsEnabled

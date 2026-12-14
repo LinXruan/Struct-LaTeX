@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import { EditorState, Extension, Prec, Range, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
+import { EditorState, Extension, Prec, Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { convertOutputDialect } from "../../input/dialectConverter";
@@ -18,7 +18,11 @@ import {
   MathRegion,
 } from "../mathRegion";
 import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
-import { VisualBridgeConfig } from "./visualInputBridge";
+import {
+  isStandaloneBlockMath,
+  resolveArrowSkipTarget,
+  VisualBridgeConfig,
+} from "./visualInputBridge";
 import {
   PassiveMathWidget,
   PendingClickCoords,
@@ -31,6 +35,7 @@ const visualMathFallbackEffect = StateEffect.define<string>();
 
 export interface VisualMathExtensionOptions {
   isEnabled: () => boolean;
+  isArrowEntryEnabled?: () => boolean;
   bridgeConfig: VisualBridgeConfig;
   ensureFocusBridge?: (view: EditorView) => void;
 }
@@ -89,13 +94,6 @@ function findActiveVisualRegion(state: EditorState, pos: number): MathRegion | n
   return findEmptyInlinePairRegion(state, pos);
 }
 
-function shouldUseBlockReplace(doc: Text, region: MathRegion): boolean {
-  if (!region.isBlock) return false;
-  const startLine = doc.lineAt(region.blockFrom);
-  const endLine = doc.lineAt(region.blockTo);
-  return region.blockFrom === startLine.from && region.blockTo === endLine.to;
-}
-
 function findAdjacentClosedMathRegion(
   state: EditorState,
   pos: number,
@@ -151,7 +149,7 @@ function buildPassiveBoundaryFieldValue(
     if (!buildAnnotatedRenderTex(tree).ok) continue;
 
     const tex = convertOutputDialect(raw.trim(), raw.trim().length, "latex").insert;
-    const isBlockWidget = shouldUseBlockReplace(state.doc, region);
+    const isBlockWidget = isStandaloneBlockMath(state.doc, region);
     if (isBlockWidget) hasBlockWidget = true;
     const widget = new PassiveMathWidget(tex, region.isBlock, isBlockWidget);
     decos.push(Decoration.replace({ widget, block: isBlockWidget }).range(region.blockFrom, region.blockTo));
@@ -219,7 +217,7 @@ function computeVisualFieldValue(
   const selection = normSel
     ? { anchor: normSel.anchor, head: normSel.head, from: normSel.from, to: normSel.to }
     : null;
-  const isBlockWidget = shouldUseBlockReplace(state.doc, region);
+  const isBlockWidget = isStandaloneBlockMath(state.doc, region);
 
   const widget = new VisualMathWidget({
     region,
@@ -283,12 +281,12 @@ function findEntryRegionForArrow(state: EditorState, pos: number, dir: -1 | 1): 
   const line = state.doc.lineAt(pos);
   if (dir === 1 && pos === line.to && pos < state.doc.length) {
     const nextLineBlock = findAdjacentClosedMathRegion(state, pos + 1, 1);
-    if (nextLineBlock && shouldUseBlockReplace(state.doc, nextLineBlock)) {
+    if (nextLineBlock && isStandaloneBlockMath(state.doc, nextLineBlock)) {
       return nextLineBlock;
     }
   } else if (dir === -1 && pos === line.from && pos > 0) {
     const prevLineBlock = findAdjacentClosedMathRegion(state, pos - 1, -1);
-    if (prevLineBlock && shouldUseBlockReplace(state.doc, prevLineBlock)) {
+    if (prevLineBlock && isStandaloneBlockMath(state.doc, prevLineBlock)) {
       return prevLineBlock;
     }
   }
@@ -422,8 +420,22 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         if (state.field(visualField, false)?.active) return false;
 
         const dir: -1 | 1 = event.key === "ArrowRight" ? 1 : -1;
-        const region = findEntryRegionForArrow(state, state.selection.main.head, dir);
+        const head = state.selection.main.head;
+        const region = findEntryRegionForArrow(state, head, dir);
         if (!region) return false;
+
+        if (!(options.isArrowEntryEnabled?.() ?? true)) {
+          const skipTarget = resolveArrowSkipTarget(state.doc, region, dir);
+          if (skipTarget === head) return false;
+          view.dispatch({
+            selection: { anchor: skipTarget },
+            scrollIntoView: true,
+            userEvent: "select.struct-latex",
+          });
+          event.preventDefault();
+          event.stopPropagation();
+          return true;
+        }
 
         if (!enterRegionAtBoundary(view, region, dir === -1)) return false;
         event.preventDefault();

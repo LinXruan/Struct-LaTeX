@@ -59,6 +59,12 @@ export interface I18nMessages {
   "settings.nav.aboutDesc": string;
   "settings.special.visualMath.name": string;
   "settings.special.visualMath.desc": string;
+  "settings.special.visualMath.navTitle": string;
+  "settings.special.visualMath.behaviorSection": string;
+  "settings.special.visualMath.arrowEntry.name": string;
+  "settings.special.visualMath.arrowEntry.desc": string;
+  "settings.special.visualMath.disableJumpTriggers.name": string;
+  "settings.special.visualMath.disableJumpTriggers.desc": string;
   "settings.special.parseAmbiguousBars.name": string;
   "settings.special.parseAmbiguousBars.desc": string;
   "settings.special.autoSizeParens.name": string;

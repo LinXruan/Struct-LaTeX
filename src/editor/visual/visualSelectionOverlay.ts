@@ -11,9 +11,10 @@ import { ActiveDragSession, bindHandlePointerStart, startDragSession } from "./d
 import { CaretRect, hitTestCaretStop, MeasuredGeometry } from "./geometryMap";
 import {
   ActionPillAnchor,
+  computeHandleLayerOffset,
   computeOverlayViewportAnchor,
   computeSelectionOverlay,
-  isPointInsideOverlay,
+  HandleAnchor,
   SelectionOverlayGeometry,
 } from "./selectionGeometry";
 import { attachTouchGesture, TouchGestureHandle } from "./touchGesture";
@@ -25,6 +26,7 @@ export interface OverlayHostContext {
   getSelectionRange: () => { anchor: number; head: number; from: number; to: number } | null;
   getParseAmbiguousBars: () => boolean;
   isMobile: () => boolean;
+  getScrollContainer?: () => HTMLElement | null;
   ensureGeometry: () => MeasuredGeometry | null;
   focusProxy: () => void;
   markWantsFocus: () => void;
@@ -55,12 +57,15 @@ function createHandleEl(doc: Document, kind: "caret" | "start" | "end"): HTMLEle
 
 export class VisualSelectionOverlay {
   readonly layerEl: HTMLElement;
+  readonly handleHostEl: HTMLElement;
   readonly caretHandleEl: HTMLElement;
   readonly startHandleEl: HTMLElement;
   readonly endHandleEl: HTMLElement;
   private rectEls: HTMLElement[] = [];
   private lastCaretRect: CaretRect | null = null;
   private lastOverlay: SelectionOverlayGeometry | null = null;
+  private focused = false;
+  private mountedInScroller = false;
   private showCaretHandle = false;
   private showTouchHandles: boolean;
   private pendingPillOnSync = false;
@@ -80,18 +85,41 @@ export class VisualSelectionOverlay {
     this.layerEl.className = "sl-visual-selection-layer";
     this.layerEl.setAttribute("aria-hidden", "true");
 
+    this.handleHostEl = doc.createElement("div");
+    this.handleHostEl.className = "sl-visual-handle-layer";
+    this.handleHostEl.setAttribute("aria-hidden", "true");
+
     this.caretHandleEl = createHandleEl(doc, "caret");
     this.startHandleEl = createHandleEl(doc, "start");
     this.endHandleEl = createHandleEl(doc, "end");
+    this.handleHostEl.appendChild(this.caretHandleEl);
+    this.handleHostEl.appendChild(this.startHandleEl);
+    this.handleHostEl.appendChild(this.endHandleEl);
 
     this.bindDesktopMouseEvents();
     this.touchGesture = this.createTouchGesture();
     this.bindHandleDrags();
   }
 
+  mountHandles(): void {
+    const scroller = this.host.getScrollContainer?.() ?? null;
+    const useScroller = Boolean(scroller && scroller.isConnected !== false);
+    const targetParent = useScroller && scroller ? scroller : this.root;
+    if (this.handleHostEl.parentNode !== targetParent) {
+      targetParent.appendChild(this.handleHostEl);
+    }
+    this.mountedInScroller = useScroller;
+  }
+
+  setFocused(focused: boolean): void {
+    this.focused = focused;
+    this.handleHostEl.classList.toggle("is-focused", focused);
+  }
+
   isHandleNode(node: Node | null): boolean {
     if (!node) return false;
     return (
+      this.handleHostEl.contains(node) ||
       this.caretHandleEl.contains(node) ||
       this.startHandleEl.contains(node) ||
       this.endHandleEl.contains(node)
@@ -101,14 +129,19 @@ export class VisualSelectionOverlay {
   hideTransientUi(): void {
     this.showCaretHandle = false;
     this.pendingPillOnSync = false;
-    this.root.classList.remove("is-caret-handle");
+    this.handleHostEl.classList.remove("is-caret-handle");
     this.host.hideActionPill();
   }
 
   revealTouchCaretHandle(): void {
     if (!this.host.isMobile() && Date.now() - this.lastTouchAt > 3000) return;
     this.showCaretHandle = true;
-    this.root.classList.add("is-caret-handle");
+    this.mountHandles();
+    this.syncHandleClasses(this.lastOverlay !== null);
+    if (this.lastCaretRect) {
+      const off = this.computeHandleOffset();
+      this.caretHandleEl.style.transform = `translate3d(${off.x + this.lastCaretRect.left}px, ${off.y + this.lastCaretRect.top + this.lastCaretRect.height}px, 0)`;
+    }
   }
 
   requestActionPillRefresh(): void {
@@ -120,7 +153,9 @@ export class VisualSelectionOverlay {
 
   syncVisual(caretRect: CaretRect, geom: MeasuredGeometry): void {
     this.lastCaretRect = caretRect;
-    this.caretHandleEl.style.transform = `translate3d(${caretRect.left}px, ${caretRect.top + caretRect.height}px, 0)`;
+    this.mountHandles();
+    const off = this.computeHandleOffset();
+    this.caretHandleEl.style.transform = `translate3d(${off.x + caretRect.left}px, ${off.y + caretRect.top + caretRect.height}px, 0)`;
 
     const sel = this.host.getSelectionRange();
     if (!sel || sel.to <= sel.from) {
@@ -138,11 +173,10 @@ export class VisualSelectionOverlay {
 
     this.lastOverlay = overlay;
     this.renderSelectionRects(overlay);
-    this.startHandleEl.style.transform = `translate3d(${overlay.startAnchor.x}px, ${overlay.startAnchor.y}px, 0)`;
-    this.endHandleEl.style.transform = `translate3d(${overlay.endAnchor.x}px, ${overlay.endAnchor.y}px, 0)`;
+    this.startHandleEl.style.transform = `translate3d(${off.x + overlay.startAnchor.x}px, ${off.y + overlay.startAnchor.y}px, 0)`;
+    this.endHandleEl.style.transform = `translate3d(${off.x + overlay.endAnchor.x}px, ${off.y + overlay.endAnchor.y}px, 0)`;
     this.root.classList.add("has-selection");
-    this.root.classList.remove("is-caret-handle");
-    this.root.classList.toggle("is-touch-handles", this.showTouchHandles);
+    this.syncHandleClasses(true);
     this.syncActionPill(true);
   }
 
@@ -156,7 +190,7 @@ export class VisualSelectionOverlay {
     this.stopDrag();
     this.showCaretHandle = false;
     this.showTouchHandles = false;
-    this.root.classList.remove("is-caret-handle", "is-touch-handles");
+    this.syncHandleClasses(this.lastOverlay !== null);
     this.host.hideActionPill();
 
     this.activeDrag = startDragSession({
@@ -179,6 +213,31 @@ export class VisualSelectionOverlay {
     this.touchGesture.destroy();
     this.stopDrag();
     this.host.hideActionPill();
+    this.handleHostEl.remove?.();
+    this.mountedInScroller = false;
+  }
+
+  private syncHandleClasses(hasSelection: boolean): void {
+    this.handleHostEl.classList.toggle("is-focused", this.focused);
+    this.handleHostEl.classList.toggle("has-selection", hasSelection);
+    this.handleHostEl.classList.toggle("is-caret-handle", !hasSelection && this.showCaretHandle);
+    this.handleHostEl.classList.toggle("is-touch-handles", hasSelection && this.showTouchHandles);
+  }
+
+  private computeHandleOffset(): HandleAnchor {
+    if (!this.mountedInScroller) return { x: 0, y: 0 };
+    const scroller = this.host.getScrollContainer?.();
+    if (!scroller) return { x: 0, y: 0 };
+    const rootRect = this.root.getBoundingClientRect();
+    const scrollRect = scroller.getBoundingClientRect();
+    return computeHandleLayerOffset(rootRect, {
+      left: scrollRect.left,
+      top: scrollRect.top,
+      clientLeft: scroller.clientLeft || 0,
+      clientTop: scroller.clientTop || 0,
+      scrollLeft: scroller.scrollLeft || 0,
+      scrollTop: scroller.scrollTop || 0,
+    });
   }
 
   private getWindow(): Window {
@@ -200,8 +259,8 @@ export class VisualSelectionOverlay {
 
   private clearSelection(): void {
     this.lastOverlay = null;
-    this.root.classList.remove("has-selection", "is-touch-handles");
-    this.root.classList.toggle("is-caret-handle", this.showCaretHandle);
+    this.root.classList.remove("has-selection");
+    this.syncHandleClasses(false);
     if (this.rectEls.length > 0) {
       this.layerEl.replaceChildren();
       this.rectEls = [];
@@ -371,22 +430,17 @@ export class VisualSelectionOverlay {
       },
       onTap: (x, y) => {
         const curSel = this.host.getSelectionRange();
-        const hasSel = curSel !== null && curSel.to > curSel.from;
-        if (
-          hasSel &&
-          this.root.isConnected &&
-          isPointInsideOverlay(this.root.getBoundingClientRect(), this.lastOverlay, x, y)
-        ) {
-          if (this.host.isActionPillVisible()) this.host.hideActionPill();
-          else this.openPill(true);
-          return;
-        }
         this.host.markWantsFocus();
         this.host.hideActionPill();
         this.showCaretHandle = true;
-        this.root.classList.add("is-caret-handle");
         const hit = this.hitStopOffset(x, y);
-        if (hit !== null) this.dispatchSelection(hit);
+        if (hit !== null) {
+          this.dispatchSelection(hit);
+        } else if (curSel && curSel.to > curSel.from) {
+          this.dispatchSelection(curSel.head);
+        }
+        this.mountHandles();
+        this.syncHandleClasses(false);
         this.host.focusProxy();
       },
       onDoubleTap: (x, y) => {
@@ -409,7 +463,7 @@ export class VisualSelectionOverlay {
         const seed = this.selectObjectAtPoint(x, y, true, false);
         if (!seed) {
           this.showCaretHandle = true;
-          this.root.classList.add("is-caret-handle");
+          this.syncHandleClasses(false);
           this.openPill(false);
           return false;
         }

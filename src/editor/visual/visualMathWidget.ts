@@ -235,6 +235,7 @@ function focusProxyElement(state: WidgetDomState): void {
     resetProxyTextarea(proxyEl);
   }
   root.classList.add("is-focused");
+  state.overlay.setFocused(true);
 }
 
 function focusProxyIfWanted(state: WidgetDomState): void {
@@ -345,15 +346,17 @@ function bindWidgetEvents(state: WidgetDomState): void {
   proxyEl.addEventListener("focus", () => {
     state.widget.data.runtime.ensureFocusBridge(state.view);
     root.classList.add("is-focused");
+    overlay.setFocused(true);
     state.widget.data.runtime.setWantsFocus(state.view, true);
     if (!state.composing) resetProxyTextarea(proxyEl);
   });
 
   proxyEl.addEventListener("blur", (event) => {
     const next = event.relatedTarget as (Node & { closest?: (sel: string) => Element | null }) | null;
-    if (next && root.contains(next)) return;
+    if (next && (root.contains(next) || overlay.isHandleNode(next))) return;
     if (next && typeof next.closest === "function" && next.closest(".mobile-toolbar")) return;
     overlay.hideTransientUi();
+    overlay.setFocused(false);
     root.classList.remove("is-focused");
     if (next === state.view.contentDOM) return;
     state.widget.data.runtime.setWantsFocus(state.view, false);
@@ -560,9 +563,12 @@ export class VisualMathWidget extends WidgetType {
     resetProxyTextarea(proxyEl);
 
     let state: WidgetDomState | null = null;
+    let overlayRef: VisualSelectionOverlay | null = null;
     const bridgeConfig = this.data.runtime.bridgeConfig;
     const actionCallbacks = createActionCallbacks(() => state);
-    const actionPill = new VisualActionPill(doc, root, actionCallbacks);
+    const actionPill = new VisualActionPill(doc, root, actionCallbacks, (node) =>
+      overlayRef ? overlayRef.isHandleNode(node) : false
+    );
 
     const overlay = new VisualSelectionOverlay(root, {
       getView: () => state?.view ?? view,
@@ -571,6 +577,7 @@ export class VisualMathWidget extends WidgetType {
       getSelectionRange: () => (state ? state.widget.data.selection : this.data.selection),
       getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
       isMobile: () => Boolean(bridgeConfig.isMobile),
+      getScrollContainer: () => (state?.view ?? view).scrollDOM ?? null,
       ensureGeometry: () => {
         if (!state) return null;
         if (!state.geom && root.isConnected) {
@@ -599,13 +606,12 @@ export class VisualMathWidget extends WidgetType {
       isActionPillVisible: () => actionPill.isVisible(),
     });
 
+    overlayRef = overlay;
     root.appendChild(overlay.layerEl);
     root.appendChild(contentEl);
     root.appendChild(caretEl);
     root.appendChild(proxyEl);
-    root.appendChild(overlay.caretHandleEl);
-    root.appendChild(overlay.startHandleEl);
-    root.appendChild(overlay.endHandleEl);
+    overlay.mountHandles();
 
     const initializedState: WidgetDomState = {
       widget: this,
@@ -634,6 +640,8 @@ export class VisualMathWidget extends WidgetType {
         positionCaretAndProxy(initializedState);
       });
       ro.observe(root);
+      if (view.contentDOM) ro.observe(view.contentDOM);
+      if (view.scrollDOM) ro.observe(view.scrollDOM);
       initializedState.resizeObserver = ro;
     }
 

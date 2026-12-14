@@ -3,6 +3,7 @@ import test from "node:test";
 import { computeCaretRect, MeasuredGeometry, RelativeRect } from "../../src/editor/visual/geometryMap";
 import {
   computeActionPillPosition,
+  computeHandleLayerOffset,
   computeSelectionOverlay,
   resolveNonOverlappingRowRects,
 } from "../../src/editor/visual/selectionGeometry";
@@ -225,4 +226,19 @@ test("computeActionPillPosition prefers above, flips below near top edge, and cl
     844
   );
   assert.equal(rightClamped.left, 202);
+});
+
+test("computeHandleLayerOffset maps root coordinates into scrollDOM content space", () => {
+  const off = computeHandleLayerOffset(
+    { left: 32, top: 170 },
+    { left: 10, top: 50, clientLeft: 2, clientTop: 1, scrollLeft: 15, scrollTop: 300 }
+  );
+  assert.deepEqual(off, { x: 35, y: 419 });
+
+  // Vertical scroll invariance: rootRect.top decreases by delta while scrollTop increases by delta
+  const scrolled = computeHandleLayerOffset(
+    { left: 32, top: 70 },
+    { left: 10, top: 50, clientLeft: 2, clientTop: 1, scrollLeft: 15, scrollTop: 400 }
+  );
+  assert.deepEqual(scrolled, off);
 });

@@ -6,7 +6,11 @@ import { openConfirmResetModal, openExportJsonModal, openImportJsonModal } from 
 import { renderRuleEditorView } from "./ruleEditorView";
 import { createDraftRule } from "./ruleFilter";
 import { RuleStore } from "./ruleStore";
-import { renderAboutPage, renderSpecialSettingsPage } from "./settingAboutAndSpecial";
+import {
+  renderAboutPage,
+  renderSpecialSettingsPage,
+  renderVisualMathSettingsPage,
+} from "./settingAboutAndSpecial";
 import {
   renderFeatureCategoryPage,
   renderSmartInputSettings,
@@ -43,6 +47,7 @@ function formatRuleEditorTitle(type: "text" | "regex" | "js", isNew: boolean, is
 export class StructLatexSettingTab extends PluginSettingTab {
   private activePage: SettingsPage = "home";
   private activeJumpMode: JumpSubPage | null = null;
+  private activeSpecialSubPage: "visualMath" | null = null;
   private homeViewEl: HTMLElement | null = null;
   private subPageEl: HTMLElement | null = null;
   private editorViewEl: HTMLElement | null = null;
@@ -51,6 +56,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
   private disposeEditor: (() => void) | null = null;
   private savedEditorScrollTop = 0;
   private savedJumpScrollTop = 0;
+  private savedSpecialScrollTop = 0;
   private readonly mobileStack: MobileModalStack;
   private navScope: Scope | null = null;
   private scopePushed = false;
@@ -113,6 +119,12 @@ export class StructLatexSettingTab extends PluginSettingTab {
       this.activeJumpMode = null;
       this.renderSubPage("jump");
       this.scrollToY(this.savedJumpScrollTop);
+      return;
+    }
+    if (this.activePage === "special" && this.activeSpecialSubPage) {
+      this.activeSpecialSubPage = null;
+      this.renderSubPage("special");
+      this.scrollToY(this.savedSpecialScrollTop);
       return;
     }
     if (this.activePage !== "home") this.backToHome();
@@ -298,11 +310,26 @@ export class StructLatexSettingTab extends PluginSettingTab {
         });
         return;
       }
+      if (page === "special") {
+        this.mobileStack.push(title, (bodyEl) => {
+          const renderSpecial = () => {
+            bodyEl.empty();
+            renderSpecialSettingsPage(bodyEl, this.host, () => {
+              this.mobileStack.push(
+                t("settings.special.visualMath.navTitle"),
+                (detailEl) => renderVisualMathSettingsPage(detailEl, this.host),
+                renderSpecial
+              );
+            });
+          };
+          renderSpecial();
+        });
+        return;
+      }
       this.mobileStack.push(title, (bodyEl, pageHandle) => {
         if (page === "input") return this.renderInputSubPage(bodyEl, (cb) => pageHandle.afterEnter(cb));
         if (page === "delete") return renderFeatureCategoryPage(bodyEl, "delete", this.host, openTrig);
-        if (page === "special") renderSpecialSettingsPage(bodyEl, this.host);
-        else renderAboutPage(bodyEl, this.host.manifest);
+        renderAboutPage(bodyEl, this.host.manifest);
       });
       return;
     }
@@ -319,6 +346,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
     this.clearSubPageState();
     this.ruleList.pendingNewTextDraft = null;
     this.activeJumpMode = null;
+    this.activeSpecialSubPage = null;
     this.activePage = "home";
     this.subPageEl?.empty();
     this.subPageEl?.addClass("struct-latex-hidden");
@@ -357,10 +385,33 @@ export class StructLatexSettingTab extends PluginSettingTab {
       return;
     }
 
+    if (page === "special") {
+      if (!this.activeSpecialSubPage) {
+        renderBreadcrumbHeader(container, [t("settings.nav.special")], () => this.backToHome());
+        renderSpecialSettingsPage(container, this.host, () => {
+          this.savedSpecialScrollTop = this.scrollToY(0);
+          this.activeSpecialSubPage = "visualMath";
+          this.renderSubPage("special");
+        });
+      } else {
+        renderBreadcrumbHeader(
+          container,
+          [t("settings.nav.special"), t("settings.special.visualMath.navTitle")],
+          () => {
+            this.activeSpecialSubPage = null;
+            this.renderSubPage("special");
+            this.scrollToY(this.savedSpecialScrollTop);
+          }
+        );
+        renderVisualMathSettingsPage(container, this.host);
+      }
+      this.syncNavScope();
+      return;
+    }
+
     renderBreadcrumbHeader(container, [t(`settings.nav.${page}` as const)], () => this.backToHome());
     if (page === "input") this.disposeSubPage = this.renderInputSubPage(container);
     else if (page === "delete") this.disposeSubPage = renderFeatureCategoryPage(container, "delete", this.host, openTrig);
-    else if (page === "special") renderSpecialSettingsPage(container, this.host);
     else renderAboutPage(container, this.host.manifest);
     this.syncNavScope();
   }
@@ -396,6 +447,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
     this.resetTransientState();
     this.ruleList.pendingNewTextDraft = null;
     this.activeJumpMode = null;
+    this.activeSpecialSubPage = null;
     this.activePage = "home";
   }
 }
