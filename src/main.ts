@@ -20,12 +20,12 @@ import {
 import { createSmartInputExtension, SmartInputProvider } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
 import { VisualEditorFocusBridge } from "./editor/visual/visualEditorFocusBridge";
-import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualInputBridge";
+import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
 import {
   createVisualMathExtension,
-  isVisualMathActive,
   refreshVisualMathEffect,
 } from "./editor/visual/visualMathField";
+import { isVisualMathActive } from "./editor/visual/visualRegionLocator";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
 import { resolveFeatureKeybind } from "./input/keybindUtils";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";

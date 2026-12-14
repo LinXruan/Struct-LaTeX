@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { EditorView } from "@codemirror/view";
+import { attachTouchGesture } from "../../src/editor/visual/touchGesture";
+import { VisualActionPill } from "../../src/editor/visual/visualActionPill";
+import { VisualSelectionOverlay } from "../../src/editor/visual/visualSelectionOverlay";
+
+type Listener = (ev: unknown) => void;
+
+interface MockEl {
+  className: string;
+  isConnected: boolean;
+  parentNode: MockEl | null;
+  children: MockEl[];
+  clientLeft: number;
+  clientTop: number;
+  scrollLeft: number;
+  scrollTop: number;
+  style: { setProperty: () => void; transform: string; width: string; height: string };
+  classList: {
+    add: (...c: string[]) => void;
+    remove: (...c: string[]) => void;
+    toggle: (c: string, force?: boolean) => void;
+    contains: (c: string) => boolean;
+  };
+  setAttribute: () => void;
+  appendChild: (child: MockEl) => MockEl;
+  remove: () => void;
+  replaceChildren: () => void;
+  contains: (node: unknown) => boolean;
+  addEventListener: (type: string, fn: Listener) => void;
+  removeEventListener: (type: string, fn: Listener) => void;
+  emit: (type: string, ev: unknown) => void;
+  getBoundingClientRect: () => {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+  ownerDocument: unknown;
+}
+
+function makeMockEl(
+  rect = { left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 }
+): MockEl {
+  const classes = new Set<string>();
+  const listeners = new Map<string, Listener[]>();
+  const el: MockEl = {
+    className: "",
+    isConnected: true,
+    parentNode: null,
+    children: [],
+    clientLeft: 0,
+    clientTop: 0,
+    scrollLeft: 0,
+    scrollTop: 0,
+    style: { setProperty: () => undefined, transform: "", width: "", height: "" },
+    classList: {
+      add: (...c: string[]) => c.forEach((x) => classes.add(x)),
+      remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+      toggle: (c: string, force?: boolean) => (force ? classes.add(c) : classes.delete(c)),
+      contains: (c: string) => classes.has(c),
+    },
+    setAttribute: () => undefined,
+    appendChild: (child: MockEl) => {
+      child.parentNode = el;
+      if (!el.children.includes(child)) el.children.push(child);
+      return child;
+    },
+    remove: () => {
+      if (el.parentNode) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      }
+    },
+    replaceChildren: () => {
+      el.children.length = 0;
+    },
+    contains: (node: unknown) => node === el || el.children.some((c) => c.contains(node)),
+    addEventListener: (type: string, fn: Listener) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: Listener) => {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    emit: (type: string, ev: unknown) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+    },
+    getBoundingClientRect: () => rect,
+    ownerDocument: null,
+  };
+  return el;
+}
+
+describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
+  it("mounts handles onto scrollDOM overlay, removes on destroy, and collapses selection on inside tap", () => {
+    const win = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    const doc = {
+      defaultView: win,
+      createElement: () => makeMockEl(),
+    };
+    const scroller = makeMockEl({ left: 0, top: 40, right: 390, bottom: 800, width: 390, height: 760 });
+    scroller.scrollTop = 120;
+    scroller.ownerDocument = doc;
+    const root = makeMockEl({ left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 });
+    root.ownerDocument = doc;
+
+    const dispatched: Array<{ anchor: number; head?: number }> = [];
+    let pillHiddenCount = 0;
+    let pillVisible = true;
+    const repositionCalls: boolean[] = [];
+    let activeSelection: { anchor: number; head: number; from: number; to: number } | null = {
+      anchor: 0,
+      head: 2,
+      from: 0,
+      to: 2,
+    };
+    const stops = [
+      { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+      { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+      { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-2"] },
+    ];
+    const geom = {
+      baseFontPx: 16,
+      contentRect: { left: 0, top: 0, right: 40, bottom: 20, width: 40, height: 20, fontPx: 16 },
+      rects: new Map([
+        ["mjx-sl-id-1", { left: 0, top: 2, right: 16, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+        ["mjx-sl-id-2", { left: 18, top: 2, right: 34, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+      ]),
+    };
+
+    const overlay = new VisualSelectionOverlay(root as unknown as HTMLElement, {
+      getView: () =>
+        ({
+          state: { doc: { sliceString: () => "" } },
+          dispatch: (spec: { selection?: { anchor: number; head?: number } }) => {
+            if (spec.selection) dispatched.push(spec.selection);
+          },
+        }) as unknown as EditorView,
+      getRegion: () => ({
+        blockFrom: 0,
+        blockTo: 4,
+        contentFrom: 1,
+        contentTo: 3,
+        isBlock: false,
+        isClosed: true,
+      }),
+      getStops: () => stops,
+      getSelectionRange: () => activeSelection,
+      getParseAmbiguousBars: () => true,
+      isMobile: () => true,
+      getScrollContainer: () => scroller as unknown as HTMLElement,
+      ensureGeometry: () => geom,
+      focusProxy: () => undefined,
+      markWantsFocus: () => undefined,
+      openContextMenu: () => undefined,
+      showActionPill: () => {
+        pillVisible = true;
+      },
+      repositionActionPill: (_anchor, hasSelection) => {
+        repositionCalls.push(hasSelection);
+      },
+      hideActionPill: () => {
+        pillVisible = false;
+        pillHiddenCount++;
+      },
+      isActionPillVisible: () => pillVisible,
+    });
+
+    overlay.mountHandles();
+    assert.equal(overlay.handleHostEl.parentNode, scroller);
+    assert.equal(overlay.isHandleNode(overlay.caretHandleEl), true);
+    assert.equal(overlay.isHandleNode(overlay.startHandleEl), true);
+    assert.equal(overlay.isHandleNode(overlay.endHandleEl), true);
+
+    overlay.setFocused(true);
+    assert.equal(overlay.handleHostEl.classList.contains("is-focused"), true);
+
+    // Syncing when selection becomes empty updates visible action pill to collapsed mode
+    activeSelection = null;
+    overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, geom);
+    assert.deepEqual(repositionCalls, [false]);
+    activeSelection = { anchor: 0, head: 2, from: 0, to: 2 };
+
+    overlay.revealTouchCaretHandle();
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), true);
+
+    // Tapping inside an active selection immediately hides the pill and collapses to tapped stop
+    root.emit("touchstart", { touches: [{ clientX: 37, clientY: 110 }], target: root });
+    root.emit("touchend", {});
+    assert.equal(pillVisible, false);
+    assert.equal(pillHiddenCount, 1);
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), true);
+    assert.deepEqual(dispatched, [{ anchor: 2 }]);
+
+    overlay.hideTransientUi();
+    assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), false);
+    assert.equal(pillHiddenCount, 2);
+
+    overlay.destroy();
+    assert.equal(overlay.handleHostEl.parentNode, null);
+  });
+
+  it("supports long-press into live slide selection, cancels on >8px scroll, and removes 350ms tap dead zone", async () => {
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    const win = {
+      ...makeEmitter(),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    const rootEmitter = makeEmitter();
+    const root = {
+      ...rootEmitter,
+      ownerDocument: { defaultView: win },
+    };
+
+    const events: string[] = [];
+    const gesture = attachTouchGesture({
+      root: root as unknown as HTMLElement,
+      isIgnoredTarget: () => false,
+      onTouchActivity: () => undefined,
+      onTap: (x, y) => events.push(`tap:${x},${y}`),
+      onDoubleTap: (x, y) => {
+        events.push(`dbl:${x},${y}`);
+        return true;
+      },
+      onLongPressStart: (x, y) => {
+        events.push(`lp-start:${x},${y}`);
+        return true;
+      },
+      onLongPressMove: (x, y) => events.push(`lp-move:${x},${y}`),
+      onLongPressEnd: () => events.push("lp-end"),
+      longPressMs: 30,
+      moveCancelPx: 8,
+    });
+
+    rootEmitter.emit("touchstart", { touches: [{ clientX: 50, clientY: 20 }], target: root });
+    await new Promise((r) => setTimeout(r, 45));
+    let prevented = false;
+    win.emit("touchmove", {
+      touches: [{ clientX: 20, clientY: 20 }],
+      cancelable: true,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    win.emit("touchend", {});
+    rootEmitter.emit("touchend", {});
+    assert.equal(prevented, true);
+    assert.deepEqual(events, ["lp-start:50,20", "lp-move:20,20", "lp-end"]);
+
+    events.length = 0;
+    let scrollBlocked = false;
+    rootEmitter.emit("touchstart", { touches: [{ clientX: 50, clientY: 20 }], target: root });
+    rootEmitter.emit("touchmove", {
+      touches: [{ clientX: 50, clientY: 35 }],
+      cancelable: true,
+      preventDefault: () => {
+        scrollBlocked = true;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 45));
+    rootEmitter.emit("touchend", {});
+    assert.equal(scrollBlocked, false);
+    assert.deepEqual(events, []);
+
+    rootEmitter.emit("touchstart", { touches: [{ clientX: 10, clientY: 10 }], target: root });
+    await new Promise((r) => setTimeout(r, 15));
+    rootEmitter.emit("touchend", {});
+    assert.deepEqual(events, ["tap:10,10"]);
+
+    gesture.destroy();
+  });
+
+  it("renders VisualActionPill items as minimalist <span role='button'> elements and respects owned handle nodes", () => {
+    const createdTags: Array<{ tag: string; role?: string }> = [];
+    const docListeners = new Map<string, Listener[]>();
+    const makeNode = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const entry: { tag: string; role?: string } = { tag };
+      createdTags.push(entry);
+      const classes = new Set<string>();
+      const node = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        textContent: "",
+        isConnected: true,
+        style: { transform: "" },
+        classList: {
+          add: (...c: string[]) => c.forEach((x) => classes.add(x)),
+          remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+          toggle: (c: string, force?: boolean) => (force ? classes.add(c) : classes.delete(c)),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+          if (k === "role") entry.role = v;
+        },
+        appendChild: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        getBoundingClientRect: () => ({
+          width: 140,
+          height: 32,
+          left: 0,
+          right: 140,
+          top: 0,
+          bottom: 32,
+        }),
+        contains: (target: unknown) => target === node,
+        remove: () => undefined,
+      };
+      return node;
+    };
+
+    const win = {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const doc = {
+      defaultView: win,
+      body: makeNode("body"),
+      createElement: (tag: string) => makeNode(tag),
+      addEventListener: (type: string, fn: Listener) => {
+        const list = docListeners.get(type) ?? [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      removeEventListener: (type: string, fn: Listener) => {
+        const list = docListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    };
+
+    const detachedHandle = makeNode("span");
+    const outsideNode = makeNode("div");
+    const pill = new VisualActionPill(
+      doc as unknown as Document,
+      makeNode("div") as unknown as HTMLElement,
+      {
+        onCut: () => undefined,
+        onCopy: () => undefined,
+        onPaste: () => undefined,
+        onSelectAll: () => undefined,
+      },
+      (target) => target === (detachedHandle as unknown as Node)
+    );
+    pill.show({ left: 40, right: 140, top: 100, bottom: 130 }, true);
+    assert.equal(
+      createdTags.some((t) => t.tag === "button"),
+      false
+    );
+    assert.equal(
+      createdTags.filter((t) => t.tag === "span" && t.role === "button").length,
+      4
+    );
+
+    for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
+      fn({ target: detachedHandle });
+    }
+    assert.equal(pill.isVisible(), true);
+
+    for (const fn of [...(docListeners.get("touchstart") ?? [])]) {
+      fn({ target: outsideNode });
+    }
+    assert.equal(pill.isVisible(), false);
+
+    pill.destroy();
+  });
+});

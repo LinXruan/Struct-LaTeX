@@ -1,0 +1,374 @@
+import { EditorView } from "@codemirror/view";
+import {
+  ensureMathJax,
+  flushFinishRenderMath,
+  isMathJaxLoaded,
+  renderTexToElement,
+} from "../mathJaxCache";
+import {
+  computeCaretRect,
+  hitTestCaretStop,
+  MeasuredGeometry,
+  measureVisualGeometry,
+} from "./geometryMap";
+import { readClipboardText, writeClipboardText } from "./proxyInputProtocol";
+import { showVisualContextMenu } from "./visualActionMenu";
+import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
+import { VisualActiveContext, VisualEditSession } from "./visualEditSession";
+import type { VisualMathWidgetData } from "./visualMathWidget";
+import { VisualProxyAdapter } from "./visualProxyAdapter";
+import { VisualSelectionOverlay } from "./visualSelectionOverlay";
+
+/**
+ * Owns the live mounted DOM instance of a `VisualMathWidget`, encapsulating MathJax
+ * rendering, geometry measurement, caret/proxy alignment, pending click handoff,
+ * selection overlay, floating action pill, and teardown lifecycle.
+ */
+export class VisualWidgetSession {
+  readonly root: HTMLElement;
+  private readonly contentEl: HTMLElement;
+  private readonly caretEl: HTMLElement;
+  private readonly proxy: VisualProxyAdapter;
+  private readonly overlay: VisualSelectionOverlay;
+  private readonly actionPill: VisualActionPill;
+  private readonly isBlockWidget: boolean;
+  private readonly resizeObserver: ResizeObserver | null;
+
+  private data: VisualMathWidgetData;
+  private view: EditorView;
+  private renderedTex: string | null = null;
+  private renderedDisplay: boolean | null = null;
+  private geom: MeasuredGeometry | null = null;
+  private renderSeq = 0;
+  private destroyed = false;
+
+  constructor(data: VisualMathWidgetData, view: EditorView) {
+    this.data = data;
+    this.view = view;
+    this.isBlockWidget = data.isBlockWidget;
+
+    const doc = view.dom.ownerDocument;
+    this.root = doc.createElement(data.isBlockWidget ? "div" : "span");
+    this.root.className = data.isBlockWidget
+      ? "sl-visual-math sl-visual-block"
+      : "sl-visual-math sl-visual-inline";
+    this.root.setAttribute("contenteditable", "false");
+
+    this.contentEl = doc.createElement("span");
+    this.contentEl.className = "sl-visual-content";
+
+    this.caretEl = doc.createElement("span");
+    this.caretEl.className = "sl-visual-caret";
+    this.caretEl.setAttribute("aria-hidden", "true");
+
+    const actionCallbacks = this.createActionCallbacks();
+    this.actionPill = new VisualActionPill(doc, this.root, actionCallbacks, (node) =>
+      this.overlay.isHandleNode(node)
+    );
+
+    const bridgeConfig = data.runtime.bridgeConfig;
+    this.overlay = new VisualSelectionOverlay(this.root, {
+      getView: () => this.view,
+      getRegion: () => this.data.region,
+      getStops: () => this.data.stops,
+      getSelectionRange: () => this.data.selection,
+      getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
+      isMobile: () => Boolean(bridgeConfig.isMobile),
+      getScrollContainer: () => this.view.scrollDOM ?? null,
+      ensureGeometry: () => this.ensureGeometry(),
+      focusProxy: () => this.proxy.focus(),
+      markWantsFocus: () => this.data.runtime.setWantsFocus(this.view, true),
+      openContextMenu: (ev, hasSelection) => {
+        showVisualContextMenu(ev, hasSelection, actionCallbacks);
+      },
+      showActionPill: (anchor, hasSelection) => this.actionPill.show(anchor, hasSelection),
+      repositionActionPill: (anchor, hasSelection) =>
+        this.actionPill.reposition(anchor, hasSelection),
+      hideActionPill: () => this.actionPill.hide(),
+      isActionPillVisible: () => this.actionPill.isVisible(),
+    });
+
+    this.proxy = new VisualProxyAdapter(doc, {
+      getView: () => this.view,
+      getActiveContext: () => this.activeContext(),
+      getBridgeConfig: () => this.data.runtime.bridgeConfig,
+      getGeometry: () => this.geom,
+      isOwnedFocusTarget: (node) => this.root.contains(node) || this.overlay.isHandleNode(node),
+      ensureFocusBridge: () => this.data.runtime.ensureFocusBridge(this.view),
+      setWantsFocus: (wants) => this.data.runtime.setWantsFocus(this.view, wants),
+      onFocusChanged: (focused) => {
+        this.root.classList.toggle("is-focused", focused);
+        this.overlay.setFocused(focused);
+      },
+      hideTransientUi: () => this.overlay.hideTransientUi(),
+      returnFocusToEditor: () => this.returnFocusToEditor(),
+    });
+
+    this.root.appendChild(this.overlay.layerEl);
+    this.root.appendChild(this.contentEl);
+    this.root.appendChild(this.caretEl);
+    this.root.appendChild(this.proxy.element);
+    this.overlay.mountHandles();
+
+    this.resizeObserver = this.createResizeObserver();
+    this.bindRootEvents();
+    this.renderMath();
+    this.focusProxyIfWanted();
+  }
+
+  canReuseFor(next: VisualMathWidgetData, prevBlockFrom: number): boolean {
+    return (
+      this.isBlockWidget === next.isBlockWidget &&
+      prevBlockFrom === next.region.blockFrom
+    );
+  }
+
+  update(nextData: VisualMathWidgetData, view: EditorView): void {
+    this.data = nextData;
+    this.view = view;
+
+    const texChanged =
+      this.renderedTex !== nextData.annotatedTex ||
+      this.renderedDisplay !== nextData.region.isBlock;
+
+    if (texChanged) this.renderMath();
+    else this.positionCaretAndProxy();
+
+    this.focusProxyIfWanted();
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.renderSeq++;
+    this.resizeObserver?.disconnect();
+    this.overlay.destroy();
+    this.actionPill.destroy();
+
+    const { view, data } = this;
+    const { runtime } = data;
+    if (runtime.getWantsFocus(view)) {
+      queueMicrotask(() => {
+        if (!runtime.isVisualActive(view) && runtime.getWantsFocus(view)) {
+          runtime.setWantsFocus(view, false);
+          view.focus();
+        }
+      });
+    }
+  }
+
+  private getWindow(): Window {
+    return this.root.ownerDocument.defaultView ?? window;
+  }
+
+  private activeContext(): VisualActiveContext {
+    return {
+      region: this.data.region,
+      source: this.data.source,
+      stops: this.data.stops,
+    };
+  }
+
+  private createEditSession(): VisualEditSession {
+    return new VisualEditSession(
+      this.view,
+      this.activeContext(),
+      this.data.runtime.bridgeConfig
+    );
+  }
+
+  private ensureGeometry(): MeasuredGeometry | null {
+    if (!this.geom && this.root.isConnected) {
+      this.geom = measureVisualGeometry(this.root, this.contentEl);
+    }
+    return this.geom;
+  }
+
+  private returnFocusToEditor(): void {
+    this.overlay.hideTransientUi();
+    this.data.runtime.setWantsFocus(this.view, false);
+    this.view.focus();
+  }
+
+  private focusProxyIfWanted(): void {
+    const shouldFocus = this.view.hasFocus || this.data.runtime.getWantsFocus(this.view);
+    if (!shouldFocus) return;
+    queueMicrotask(() => {
+      if (!this.destroyed) this.proxy.focus();
+    });
+  }
+
+  private positionCaretAndProxy(): void {
+    if (!this.root.isConnected) return;
+    const geom = this.ensureGeometry();
+    if (!geom) return;
+
+    const { stops, caretStopIdx, selection } = this.data;
+    const stop = stops[caretStopIdx] ?? stops[0];
+    if (!stop) return;
+
+    const rect = computeCaretRect(stop, geom);
+    this.caretEl.style.setProperty("--sl-caret-x", `${rect.left}px`);
+    this.caretEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
+    this.caretEl.style.setProperty("--sl-caret-h", `${rect.height}px`);
+    this.caretEl.style.setProperty("--sl-caret-w", `${rect.width}px`);
+    this.proxy.positionAt(rect);
+    this.overlay.syncVisual(rect, geom);
+
+    if (selection) {
+      this.caretEl.classList.remove("sl-caret-blink");
+    } else {
+      this.caretEl.classList.remove("sl-caret-blink");
+      void this.caretEl.offsetWidth;
+      this.caretEl.classList.add("sl-caret-blink");
+    }
+  }
+
+  private consumePendingClickIfAny(): void {
+    const pending = this.data.runtime.getPendingClick(this.view);
+    if (!pending) return;
+    this.data.runtime.clearPendingClick(this.view);
+    if (Date.now() - pending.at > 400 || !this.geom) return;
+
+    const idx = hitTestCaretStop(
+      this.data.stops,
+      this.geom,
+      this.root.getBoundingClientRect(),
+      pending.clientX,
+      pending.clientY
+    );
+    if (idx < 0) return;
+
+    const stop = this.data.stops[idx];
+    if (idx !== this.data.caretStopIdx) {
+      this.view.dispatch({
+        selection: { anchor: this.data.region.contentFrom + stop.offset },
+        scrollIntoView: true,
+        userEvent: "select.struct-latex",
+      });
+    }
+
+    if (this.data.runtime.bridgeConfig.isMobile) {
+      this.overlay.revealTouchCaretHandle();
+    } else if (pending.pointerDown) {
+      this.overlay.startMouseDrag(
+        stop.offset,
+        pending.clientX,
+        pending.clientY,
+        pending.dragClientX,
+        pending.dragClientY
+      );
+    }
+  }
+
+  private renderMath(): void {
+    const { annotatedTex, region, blockKey, runtime } = this.data;
+    const seq = ++this.renderSeq;
+
+    const apply = (): void => {
+      if (seq !== this.renderSeq) return;
+      this.contentEl.replaceChildren();
+      const res = renderTexToElement(this.contentEl, annotatedTex, region.isBlock);
+      if (!res.ok || this.contentEl.querySelector("mjx-merror") !== null) {
+        queueMicrotask(() => runtime.triggerFallback(this.view, blockKey));
+        return;
+      }
+
+      this.renderedTex = annotatedTex;
+      this.renderedDisplay = region.isBlock;
+      this.geom = null;
+
+      const finalizeMeasure = (allowConsumeClick: boolean): void => {
+        if (seq !== this.renderSeq || !this.root.isConnected) return;
+        this.geom = measureVisualGeometry(this.root, this.contentEl);
+        this.positionCaretAndProxy();
+        if (allowConsumeClick) this.consumePendingClickIfAny();
+      };
+
+      if (this.root.isConnected) finalizeMeasure(false);
+      const scheduleFrame = (): void => {
+        this.getWindow().requestAnimationFrame(() => finalizeMeasure(true));
+      };
+      if (!res.cached) {
+        void flushFinishRenderMath().then(scheduleFrame);
+      } else {
+        scheduleFrame();
+      }
+    };
+
+    if (isMathJaxLoaded()) {
+      apply();
+      return;
+    }
+    void ensureMathJax().then(apply);
+  }
+
+  private createResizeObserver(): ResizeObserver | null {
+    if (typeof ResizeObserver === "undefined") return null;
+    const ro = new ResizeObserver(() => {
+      if (!this.root.isConnected) return;
+      this.geom = null;
+      this.positionCaretAndProxy();
+    });
+    ro.observe(this.root);
+    if (this.view.contentDOM) ro.observe(this.view.contentDOM);
+    if (this.view.scrollDOM) ro.observe(this.view.scrollDOM);
+    return ro;
+  }
+
+  private bindRootEvents(): void {
+    // Fallback for mobile WebViews (e.g. iOS WKWebView) that only honor `.focus()` during `click`
+    this.root.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (this.overlay.isHandleNode(event.target as Node | null)) return;
+      if (!this.proxy.isActiveElement()) {
+        this.data.runtime.setWantsFocus(this.view, true);
+        this.proxy.focus();
+      }
+    });
+
+    // Reposition caret and selection highlights when wide block formulas scroll horizontally
+    this.contentEl.addEventListener(
+      "scroll",
+      () => {
+        if (!this.root.isConnected) return;
+        this.overlay.hideTransientUi();
+        this.geom = null;
+        this.positionCaretAndProxy();
+      },
+      { capture: true, passive: true }
+    );
+  }
+
+  private createActionCallbacks(): VisualActionCallbacks {
+    return {
+      onCut: () => {
+        if (this.destroyed) return;
+        const cutText = this.createEditSession().cutSelection();
+        if (cutText !== null) void writeClipboardText(cutText);
+        this.overlay.hideTransientUi();
+        this.proxy.focus();
+      },
+      onCopy: () => {
+        if (this.destroyed) return;
+        const copied = this.createEditSession().getCopyText();
+        if (copied !== null) void writeClipboardText(copied);
+        this.proxy.focus();
+      },
+      onPaste: () => {
+        if (this.destroyed) return;
+        this.overlay.hideTransientUi();
+        void readClipboardText().then((text) => {
+          if (this.destroyed || !this.root.isConnected || !text) return;
+          this.createEditSession().commitTextInput(text, true);
+          this.proxy.focus();
+        });
+      },
+      onSelectAll: () => {
+        if (this.destroyed) return;
+        this.overlay.requestActionPillRefresh();
+        this.createEditSession().selectAll(() => this.returnFocusToEditor());
+      },
+    };
+  }
+}

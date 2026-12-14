@@ -1,0 +1,301 @@
+import { Extension, Prec, StateField, Transaction } from "@codemirror/state";
+import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
+import { editorLivePreviewField } from "obsidian";
+import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
+import { collectCaretStops } from "../../visual/caretModel";
+import { canRenderVisualTree } from "../../visual/renderTexBuilder";
+import { ensureMathJax } from "../mathJaxCache";
+import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
+import type {
+  VisualFieldValue,
+  VisualMathExtensionOptions,
+  VisualMathRuntime,
+} from "./visualMathField";
+import { PendingClickCoords } from "./visualMathWidget";
+import { resolveArrowSkipTarget } from "./visualNavigation";
+import {
+  findEntryRegionForArrow,
+  resolveRegionFromClickedMathEl,
+} from "./visualRegionLocator";
+
+export function enterVisualRegionAtBoundary(
+  view: EditorView,
+  region: MathRegion,
+  options: VisualMathExtensionOptions,
+  runtime: VisualMathRuntime,
+  preferEnd: boolean,
+  focusSync = false
+): boolean {
+  const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
+  const tree = analyzeMathRegion(view.state, region, { parseAmbiguousBars }).tree;
+  if (!canRenderVisualTree(tree)) return false;
+
+  const stops = collectCaretStops(tree);
+  if (stops.length === 0) return false;
+  const initialRelPos = preferEnd ? stops[stops.length - 1].offset : stops[0].offset;
+  const norm = !view.state.readOnly
+    ? planBracelessScriptNormalization(tree, initialRelPos)
+    : null;
+
+  runtime.ensureFocusBridge(view);
+  runtime.setWantsFocus(view, true);
+  if (norm) {
+    view.dispatch({
+      changes: norm.edits.map((e) => ({
+        from: region.contentFrom + e.from,
+        to: region.contentFrom + e.to,
+        insert: e.insert,
+      })),
+      selection: { anchor: region.contentFrom + norm.mappedRelPos },
+      scrollIntoView: true,
+      annotations: [Transaction.addToHistory.of(false)],
+      userEvent: "select.struct-latex",
+    });
+  } else {
+    view.dispatch({
+      selection: { anchor: region.contentFrom + initialRelPos },
+      scrollIntoView: true,
+      userEvent: "select.struct-latex",
+    });
+  }
+
+  if (focusSync) {
+    const proxy = view.contentDOM.querySelector<HTMLTextAreaElement>(`.${VISUAL_PROXY_CLASS}`);
+    if (proxy && proxy.isConnected && view.dom.ownerDocument.activeElement !== proxy) {
+      proxy.focus({ preventScroll: true });
+    }
+  }
+  return true;
+}
+
+/**
+ * Intercepts outer `ArrowLeft` / `ArrowRight` at closed formula boundaries to either enter
+ * visual math editing or skip cleanly across the formula when arrow entry is disabled.
+ */
+export function createBoundaryArrowExtension(
+  options: VisualMathExtensionOptions,
+  runtime: VisualMathRuntime,
+  visualField: StateField<VisualFieldValue>
+): Extension {
+  return Prec.highest(
+    EditorView.domEventHandlers({
+      keydown(event, view) {
+        if (!options.isEnabled()) return false;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return false;
+
+        const { state } = view;
+        if (state.readOnly || view.composing || event.isComposing) return false;
+        if (!state.field(editorLivePreviewField, false)) return false;
+        if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
+        if (state.field(visualField, false)?.active) return false;
+
+        const dir: -1 | 1 = event.key === "ArrowRight" ? 1 : -1;
+        const head = state.selection.main.head;
+        const region = findEntryRegionForArrow(state, head, dir);
+        if (!region) return false;
+
+        if (!(options.isArrowEntryEnabled?.() ?? true)) {
+          const skipTarget = resolveArrowSkipTarget(state.doc, region, dir);
+          if (skipTarget === head) return false;
+          view.dispatch({
+            selection: { anchor: skipTarget },
+            scrollIntoView: true,
+            userEvent: "select.struct-latex",
+          });
+          event.preventDefault();
+          event.stopPropagation();
+          return true;
+        }
+
+        if (!enterVisualRegionAtBoundary(view, region, options, runtime, dir === -1)) {
+          return false;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      },
+    })
+  );
+}
+
+/**
+ * Handles click-to-enter capture over rendered Obsidian math, visual active CSS classes,
+ * and asynchronous braceless-script normalization while inside visual math editing.
+ */
+class VisualMathInteractionPlugin {
+  private readonly onMouseDownCapture: (event: MouseEvent) => void;
+  private readonly onClickCapture: (event: MouseEvent) => void;
+  private pendingDragCleanup: (() => void) | null = null;
+  private normalizeScheduled = false;
+
+  constructor(
+    private readonly view: EditorView,
+    private readonly options: VisualMathExtensionOptions,
+    private readonly runtime: VisualMathRuntime,
+    private readonly visualField: StateField<VisualFieldValue>
+  ) {
+    void ensureMathJax();
+    this.syncClasses(view);
+    this.scheduleActiveNormalization(view, false);
+
+    this.onMouseDownCapture = (e) => this.interceptMathPointer(e, false);
+    this.onClickCapture = (e) => this.interceptMathPointer(e, true);
+    view.contentDOM.addEventListener("mousedown", this.onMouseDownCapture, true);
+    view.contentDOM.addEventListener("click", this.onClickCapture, true);
+  }
+
+  update(update: ViewUpdate): void {
+    this.syncClasses(update.view);
+    const isHistoryNav = update.transactions.some(
+      (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
+    );
+    if (!isHistoryNav) {
+      this.scheduleActiveNormalization(update.view, update.docChanged);
+    }
+  }
+
+  destroy(): void {
+    this.clearPendingDrag();
+    this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
+    this.view.contentDOM.removeEventListener("click", this.onClickCapture, true);
+  }
+
+  private clearPendingDrag(): void {
+    this.pendingDragCleanup?.();
+    this.pendingDragCleanup = null;
+  }
+
+  private interceptMathPointer(event: MouseEvent, isClick: boolean): void {
+    if (!this.options.isEnabled() || event.button !== 0) return;
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (this.view.state.readOnly || !this.view.state.field(editorLivePreviewField, false)) return;
+
+    const target = event.target as Element | null;
+    if (!target || target.closest(".sl-visual-math") || target.closest(".edit-block-button")) {
+      return;
+    }
+
+    const mathEl = target.closest(".sl-passive-math, .math, .math-block");
+    if (!mathEl) {
+      if (!isClick) {
+        this.clearPendingDrag();
+        this.runtime.clearPendingClick(this.view);
+        this.runtime.setWantsFocus(this.view, false);
+      }
+      return;
+    }
+
+    const region = resolveRegionFromClickedMathEl(this.view, mathEl, event.clientX, event.clientY);
+    if (!region) return;
+
+    const parseAmbiguousBars = this.options.bridgeConfig.getParseAmbiguousBars();
+    const tree = analyzeMathRegion(this.view.state, region, { parseAmbiguousBars }).tree;
+    if (!canRenderVisualTree(tree)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    if (isClick) return;
+
+    this.clearPendingDrag();
+    const pending: PendingClickCoords = {
+      clientX: event.clientX,
+      clientY: event.clientY,
+      at: Date.now(),
+      pointerDown: !this.options.bridgeConfig.isMobile,
+    };
+    this.runtime.setPendingClick(this.view, pending);
+
+    if (pending.pointerDown) {
+      const win = this.view.dom.ownerDocument.defaultView ?? window;
+      const onUp = (): void => {
+        pending.pointerDown = false;
+        this.clearPendingDrag();
+      };
+      const onMove = (ev: MouseEvent): void => {
+        if ((ev.buttons & 1) === 0) {
+          onUp();
+          return;
+        }
+        pending.dragClientX = ev.clientX;
+        pending.dragClientY = ev.clientY;
+      };
+      win.addEventListener("mousemove", onMove, true);
+      win.addEventListener("mouseup", onUp, true);
+      win.addEventListener("blur", onUp);
+      this.pendingDragCleanup = () => {
+        win.removeEventListener("mousemove", onMove, true);
+        win.removeEventListener("mouseup", onUp, true);
+        win.removeEventListener("blur", onUp);
+      };
+    }
+
+    enterVisualRegionAtBoundary(this.view, region, this.options, this.runtime, false, true);
+  }
+
+  private syncClasses(view: EditorView): void {
+    const val = view.state.field(this.visualField, false);
+    view.dom.classList.toggle("sl-visual-active", Boolean(val?.active));
+    view.dom.classList.toggle("sl-visual-block-active", Boolean(val?.hasBlockWidget));
+  }
+
+  private scheduleActiveNormalization(view: EditorView, fromDocChange: boolean): void {
+    if (this.normalizeScheduled) return;
+    const val = view.state.field(this.visualField, false);
+    if (!val?.active || !val.region || view.state.readOnly || view.composing) return;
+    if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
+    if (val.region.contentFrom === val.region.contentTo) return;
+
+    const parseAmbiguousBars = this.options.bridgeConfig.getParseAmbiguousBars();
+    const tree = analyzeMathRegion(view.state, val.region, { parseAmbiguousBars }).tree;
+    const relPos = view.state.selection.main.head - val.region.contentFrom;
+    if (!planBracelessScriptNormalization(tree, relPos, { deferUnknownCommandAtCursor: fromDocChange })) {
+      return;
+    }
+
+    this.normalizeScheduled = true;
+    queueMicrotask(() => {
+      this.normalizeScheduled = false;
+      if (!view.dom.isConnected || view.state.readOnly || view.composing) return;
+      const cur = view.state.field(this.visualField, false);
+      if (!cur?.active || !cur.region) return;
+      if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
+      if (cur.region.contentFrom === cur.region.contentTo) return;
+
+      const curTree = analyzeMathRegion(view.state, cur.region, { parseAmbiguousBars }).tree;
+      const curRelPos = view.state.selection.main.head - cur.region.contentFrom;
+      const plan = planBracelessScriptNormalization(curTree, curRelPos, {
+        deferUnknownCommandAtCursor: fromDocChange,
+      });
+      if (!plan) return;
+
+      const region = cur.region;
+      view.dispatch({
+        changes: plan.edits.map((e) => ({
+          from: region.contentFrom + e.from,
+          to: region.contentFrom + e.to,
+          insert: e.insert,
+        })),
+        selection: { anchor: region.contentFrom + plan.mappedRelPos },
+        scrollIntoView: true,
+        annotations: fromDocChange ? undefined : [Transaction.addToHistory.of(false)],
+        userEvent: fromDocChange ? "input.type" : "struct-latex.normalize",
+      });
+    });
+  }
+}
+
+export function createVisualInteractionPlugin(
+  options: VisualMathExtensionOptions,
+  runtime: VisualMathRuntime,
+  visualField: StateField<VisualFieldValue>
+): Extension {
+  return ViewPlugin.fromClass(
+    class extends VisualMathInteractionPlugin {
+      constructor(view: EditorView) {
+        super(view, options, runtime, visualField);
+      }
+    }
+  );
+}

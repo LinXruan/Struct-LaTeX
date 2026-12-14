@@ -23,7 +23,7 @@ import {
   isMathJaxLoaded,
   renderTexToElement,
 } from "./mathJaxCache";
-import { isVisualMathActive } from "./visual/visualMathField";
+import { isVisualMathActive } from "./visual/visualRegionLocator";
 
 export const refreshInlineMathPreviewEffect = StateEffect.define<null>();
 

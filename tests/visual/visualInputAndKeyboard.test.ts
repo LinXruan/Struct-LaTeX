@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { EditorState, Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { MathRegion } from "../../src/editor/mathRegion";
+import {
+  classifyProxyBeforeInput,
+  classifyProxyInput,
+  PROXY_SENTINEL,
+} from "../../src/editor/visual/proxyInputProtocol";
+import {
+  nextCodePointPos,
+  prevCodePointPos,
+  VisualBridgeConfig,
+  VisualEditSession,
+} from "../../src/editor/visual/visualEditSession";
+import { VisualKeyboardController } from "../../src/editor/visual/visualKeyboardController";
+import {
+  isVisualMathActive,
+  visualMathActiveFacet,
+} from "../../src/editor/visual/visualRegionLocator";
+import { resolveArrowSkipTarget } from "../../src/editor/visual/visualNavigation";
+import { compileRules } from "../../src/input/ruleCompiler";
+import { compileTriggerRules } from "../../src/input/triggerEngine";
+import { buildMathTree } from "../../src/parser/builder";
+import { collectCaretStops } from "../../src/visual/caretModel";
+
+function makeMockView(docStr: string, anchor: number, head = anchor) {
+  let state = EditorState.create({
+    doc: docStr,
+    selection: { anchor, head },
+  });
+  const dispatches: unknown[] = [];
+  const view = {
+    get state() {
+      return state;
+    },
+    composing: false,
+    dispatch(spec: Parameters<EditorState["update"]>[0]) {
+      dispatches.push(spec);
+      state = state.update(spec).state;
+    },
+  };
+  return { view: view as unknown as EditorView, dispatches, getState: () => state };
+}
+
+function makeKeyEvent(key: string, shiftKey = false) {
+  let prevented = false;
+  let stopped = false;
+  const ev = {
+    key,
+    code: key,
+    shiftKey,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    preventDefault: () => {
+      prevented = true;
+    },
+    stopPropagation: () => {
+      stopped = true;
+    },
+  } as unknown as KeyboardEvent;
+  return { ev, isPrevented: () => prevented, isStopped: () => stopped };
+}
+
+describe("Proxy textarea mobile input classification & deduplication", () => {
+  it("handles cancelable beforeinput once and suppresses duplicate ensuing input event", () => {
+    const beforeDel = classifyProxyBeforeInput("deleteContentBackward", true, false);
+    assert.deepEqual(beforeDel, {
+      kind: "handle",
+      action: "backspace",
+      suppressInput: "backspace",
+    });
+    assert.deepEqual(classifyProxyInput("", "deleteContentBackward", false, "backspace"), {
+      kind: "ignore",
+    });
+    assert.deepEqual(classifyProxyInput("", "", false, "backspace"), {
+      kind: "ignore",
+    });
+
+    const beforeEnter = classifyProxyBeforeInput("insertLineBreak", true, false);
+    assert.deepEqual(beforeEnter, {
+      kind: "handle",
+      action: "enter",
+      suppressInput: "enter",
+    });
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\n`, "insertLineBreak", false, "enter"), {
+      kind: "ignore",
+    });
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\n`, "", false, "enter"), {
+      kind: "ignore",
+    });
+  });
+
+  it("defers non-cancelable Android IME beforeinput to the ensuing input event", () => {
+    assert.deepEqual(classifyProxyBeforeInput("deleteContentBackward", false, false), {
+      kind: "none",
+    });
+    assert.deepEqual(classifyProxyInput("", "deleteContentBackward", false, null), {
+      kind: "backspace",
+    });
+
+    assert.deepEqual(classifyProxyBeforeInput("insertParagraph", false, false), {
+      kind: "none",
+    });
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\n`, "insertParagraph", false, null), {
+      kind: "enter",
+    });
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\r\n`, "", false, null), {
+      kind: "enter",
+    });
+  });
+
+  it("passes normal text through and ignores events during IME composition", () => {
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}x`, "insertText", false, null), {
+      kind: "text",
+      text: "x",
+    });
+    assert.deepEqual(classifyProxyBeforeInput("deleteContentBackward", true, true), {
+      kind: "none",
+    });
+    assert.deepEqual(classifyProxyInput("", "deleteContentBackward", true, null), {
+      kind: "ignore",
+    });
+  });
+});
+
+describe("VisualNavigator & VisualKeyboardController — skip, trigger suppression & surrogate safety", () => {
+  it("resolveArrowSkipTarget skips inline, standalone block, consecutive block, and boundary formulas", () => {
+    const inlineDoc = Text.of(["a $x$ b"]);
+    const inlineRegion: MathRegion = {
+      blockFrom: 2,
+      blockTo: 5,
+      contentFrom: 3,
+      contentTo: 4,
+      isBlock: false,
+      isClosed: true,
+    };
+    assert.equal(resolveArrowSkipTarget(inlineDoc, inlineRegion, 1), 5);
+    assert.equal(resolveArrowSkipTarget(inlineDoc, inlineRegion, -1), 2);
+
+    const blockDoc = Text.of(["hello", "$$", "x", "$$", "world"]);
+    const blockFrom = blockDoc.line(2).from;
+    const blockTo = blockDoc.line(4).to;
+    const blockRegion: MathRegion = {
+      blockFrom,
+      blockTo,
+      contentFrom: blockFrom + 2,
+      contentTo: blockTo - 2,
+      isBlock: true,
+      isClosed: true,
+    };
+    assert.equal(resolveArrowSkipTarget(blockDoc, blockRegion, 1), blockDoc.line(5).from);
+    assert.equal(resolveArrowSkipTarget(blockDoc, blockRegion, -1), blockDoc.line(1).to);
+
+    const edgeDoc = Text.of(["$$", "x", "$$"]);
+    const edgeRegion: MathRegion = {
+      blockFrom: 0,
+      blockTo: edgeDoc.length,
+      contentFrom: 2,
+      contentTo: edgeDoc.length - 2,
+      isBlock: true,
+      isClosed: true,
+    };
+    assert.equal(resolveArrowSkipTarget(edgeDoc, edgeRegion, 1), edgeDoc.length);
+    assert.equal(resolveArrowSkipTarget(edgeDoc, edgeRegion, -1), 0);
+
+    const quotedDoc = Text.of(["> $$x$$"]);
+    const quotedRegion: MathRegion = {
+      blockFrom: 2,
+      blockTo: 7,
+      contentFrom: 4,
+      contentTo: 5,
+      isBlock: true,
+      isClosed: true,
+    };
+    assert.equal(resolveArrowSkipTarget(quotedDoc, quotedRegion, 1), 7);
+    assert.equal(resolveArrowSkipTarget(quotedDoc, quotedRegion, -1), 2);
+  });
+
+  it("suppresses Tab keybind and input triggers in visual mode when disabled while guarding Tab focus escape", () => {
+    const docStr = "$a+b$";
+    const region: MathRegion = {
+      blockFrom: 0,
+      blockTo: docStr.length,
+      contentFrom: 1,
+      contentTo: docStr.length - 1,
+      isBlock: false,
+      isClosed: true,
+    };
+    const source = "a+b";
+    const stops = collectCaretStops(buildMathTree(source, { parseAmbiguousBars: true }));
+    const active = { region, source, stops };
+
+    const compiledJumpTrigger = compileTriggerRules([
+      {
+        id: "t1",
+        name: "Space jump",
+        group: "Test",
+        type: "text",
+        enabled: true,
+        trigger: " ",
+      },
+    ]);
+
+    const makeConfig = (disableTriggers: boolean): VisualBridgeConfig => ({
+      getParseAmbiguousBars: () => true,
+      isSmartJumpTriggerDisabled: () => disableTriggers,
+      smartInput: {
+        isEnabled: () => false,
+        getCompiledRules: () => compileRules([]),
+        getDialect: () => "latex",
+      },
+      smartJumps: [
+        {
+          mode: "rightSingle",
+          defaultKeybind: "Tab",
+          isEnabled: () => true,
+          getKeybind: () => "Tab",
+          getTriggerRules: () => compiledJumpTrigger,
+          getParseAmbiguousBars: () => true,
+        },
+      ],
+      smartBackspace: { isEnabled: () => false },
+    });
+
+    // 1. Collapsed Tab with triggers disabled: does not jump, still prevents focus escape
+    const v1 = makeMockView(docStr, 1);
+    const tab1 = makeKeyEvent("Tab", false);
+    new VisualKeyboardController(v1.view, active, null, makeConfig(true), () => undefined).handleKeydown(tab1.ev);
+    assert.equal(v1.dispatches.length, 0);
+    assert.equal(tab1.isPrevented(), true);
+    assert.equal(tab1.isStopped(), true);
+
+    // 2. Non-empty selection Tab with triggers disabled: does not collapse, still prevents focus escape
+    const v2 = makeMockView(docStr, 1, 3);
+    const tab2 = makeKeyEvent("Tab", false);
+    new VisualKeyboardController(v2.view, active, null, makeConfig(true), () => undefined).handleKeydown(tab2.ev);
+    assert.equal(v2.dispatches.length, 0);
+    assert.equal(tab2.isPrevented(), true);
+
+    // 3. Input trigger rule with triggers disabled: falls through to plain character insertion
+    const v3 = makeMockView(docStr, 2);
+    new VisualEditSession(v3.view, active, makeConfig(true)).commitTextInput(" ", false);
+    assert.equal(v3.getState().doc.toString(), "$a +b$");
+    assert.equal(v3.getState().selection.main.head, 3);
+  });
+
+  it("deletes astral-plane Unicode math symbols cleanly as whole UTF-16 surrogate pairs on Backspace and Delete", () => {
+    const docStr = "$x+𝔸$";
+    const symStart = docStr.indexOf("𝔸");
+    const symEnd = symStart + "𝔸".length;
+    assert.equal(symEnd - symStart, 2);
+
+    const textDoc = Text.of([docStr]);
+    assert.equal(prevCodePointPos(textDoc, symEnd), symStart);
+    assert.equal(nextCodePointPos(textDoc, symStart), symEnd);
+
+    const region: MathRegion = {
+      blockFrom: 0,
+      blockTo: docStr.length,
+      contentFrom: 1,
+      contentTo: docStr.length - 1,
+      isBlock: false,
+      isClosed: true,
+    };
+    const source = "x+𝔸";
+    const stops = collectCaretStops(buildMathTree(source, { parseAmbiguousBars: true }));
+    const active = { region, source, stops };
+    const config: VisualBridgeConfig = {
+      getParseAmbiguousBars: () => true,
+      smartInput: {
+        isEnabled: () => false,
+        getCompiledRules: () => compileRules([]),
+        getDialect: () => "unicode",
+      },
+      smartJumps: [],
+      smartBackspace: { isEnabled: () => false },
+    };
+
+    // Fallback Backspace after `𝔸` removes the entire surrogate pair without leaving a lone surrogate
+    const vBs = makeMockView(docStr, symEnd);
+    new VisualKeyboardController(vBs.view, active, null, config, () => undefined).handleKeydown(
+      makeKeyEvent("Backspace").ev
+    );
+    assert.equal(vBs.getState().doc.toString(), "$x+$");
+    assert.equal(vBs.getState().selection.main.head, symStart);
+
+    // Forward Delete before `𝔸` removes the entire surrogate pair cleanly
+    const vDel = makeMockView(docStr, symStart);
+    new VisualKeyboardController(vDel.view, active, null, config, () => undefined).handleKeydown(
+      makeKeyEvent("Delete").ev
+    );
+    assert.equal(vDel.getState().doc.toString(), "$x+$");
+    assert.equal(vDel.getState().selection.main.head, symStart);
+  });
+
+  it("reports visual math active state per EditorState via Facet without cross-instance interference", () => {
+    const inactiveState = EditorState.create({ doc: "$x$" });
+    const activeState = EditorState.create({
+      doc: "$x$",
+      extensions: [visualMathActiveFacet.of(true)],
+    });
+    const secondInactive = EditorState.create({
+      doc: "$y$",
+      extensions: [visualMathActiveFacet.of(false)],
+    });
+
+    assert.equal(isVisualMathActive(inactiveState), false);
+    assert.equal(isVisualMathActive(activeState), true);
+    assert.equal(isVisualMathActive(secondInactive), false);
+    // Earlier state remains unaffected after later states are created
+    assert.equal(isVisualMathActive(activeState), true);
+  });
+});

@@ -1,0 +1,353 @@
+import { isolateHistory, selectAll } from "@codemirror/commands";
+import { EditorState, Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import {
+  isPosInTextOrRawSlot,
+  normalizeBracelessScriptsInText,
+} from "../../visual/bracelessNormalizer";
+import { CaretStop } from "../../visual/caretModel";
+import { resolveVisualSelectAll } from "../../visual/selectionCommands";
+import {
+  extractSelectionLatex,
+  resolveSelectionDeleteSpan,
+  resolveSelectionReplaceSpan,
+} from "../../visual/selectionOps";
+import { analyzeMathRegion, findMathRegion, MathRegion } from "../mathRegion";
+import {
+  executeSmartBackspace,
+  SmartBackspaceOptions,
+  tryExecuteSmartBackspaceTrigger,
+} from "../smartBackspace";
+import { SmartInputProvider, tryExecuteSmartInputAuto } from "../smartInput";
+import { SmartJumpOptions, tryExecuteSmartJumpTrigger } from "../smartJump";
+
+export interface VisualActiveContext {
+  region: MathRegion;
+  source: string;
+  stops: readonly CaretStop[];
+}
+
+export interface VisualBridgeConfig {
+  getParseAmbiguousBars: () => boolean;
+  isMac?: boolean;
+  isMobile?: boolean;
+  isSmartJumpTriggerDisabled?: () => boolean;
+  smartInput: SmartInputProvider;
+  smartJumps: readonly SmartJumpOptions[];
+  smartBackspace: SmartBackspaceOptions;
+}
+
+export interface RelativeSelectionSpan {
+  anchor: number;
+  head: number;
+  from: number;
+  to: number;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Returns the code-point-aligned offset immediately before `pos` so fallback single-unit
+ * deletion never splits an astral Unicode symbol (e.g. `ℝ`, `𝒜`, or text emoji).
+ */
+export function prevCodePointPos(doc: Text, pos: number): number {
+  if (pos <= 0) return 0;
+  if (pos >= 2) {
+    const pair = doc.sliceString(pos - 2, pos);
+    if (isHighSurrogate(pair.charCodeAt(0)) && isLowSurrogate(pair.charCodeAt(1))) {
+      return pos - 2;
+    }
+  }
+  return pos - 1;
+}
+
+/**
+ * Returns the code-point-aligned offset immediately after `pos`.
+ */
+export function nextCodePointPos(doc: Text, pos: number): number {
+  if (pos >= doc.length) return doc.length;
+  if (pos + 2 <= doc.length) {
+    const pair = doc.sliceString(pos, pos + 2);
+    if (isHighSurrogate(pair.charCodeAt(0)) && isLowSurrogate(pair.charCodeAt(1))) {
+      return pos + 2;
+    }
+  }
+  return pos + 1;
+}
+
+function getRelativeSelectionInsideRegion(
+  state: EditorState,
+  region: MathRegion
+): RelativeSelectionSpan | null {
+  if (state.selection.ranges.length !== 1) return null;
+  const sel = state.selection.main;
+  if (sel.empty) return null;
+  if (sel.from < region.contentFrom || sel.to > region.contentTo) return null;
+  return {
+    anchor: sel.anchor - region.contentFrom,
+    head: sel.head - region.contentFrom,
+    from: sel.from - region.contentFrom,
+    to: sel.to - region.contentFrom,
+  };
+}
+
+/**
+ * Deletes the currently selected range inside `region` atomically (with dangling-separator
+ * absorption). Returns true if a non-empty visual selection was deleted.
+ */
+export function executeVisualDeleteSelection(
+  view: EditorView,
+  region: MathRegion,
+  parseAmbiguousBars: boolean
+): boolean {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const relSel = getRelativeSelectionInsideRegion(state, region);
+  if (!relSel) return false;
+
+  const tree = analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
+  const span = resolveSelectionDeleteSpan(tree, relSel.from, relSel.to) ?? {
+    from: relSel.from,
+    to: relSel.to,
+  };
+  const absFrom = region.contentFrom + span.from;
+  const absTo = region.contentFrom + span.to;
+
+  view.dispatch({
+    changes: { from: absFrom, to: absTo, insert: "" },
+    selection: { anchor: absFrom },
+    scrollIntoView: true,
+    annotations: [isolateHistory.of("full")],
+    userEvent: "delete.struct-latex",
+  });
+  return true;
+}
+
+/**
+ * Convenience entry for editor commands (e.g. Mobile Toolbar delete button) when
+ * a non-empty selection sits inside an active visual math formula.
+ */
+export function executeVisualDeleteSelectionIfInsideMath(
+  view: EditorView,
+  parseAmbiguousBars: boolean
+): boolean {
+  const { state } = view;
+  if (state.readOnly || state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
+  if (sel.empty) return false;
+  const region = findMathRegion(state, sel.from);
+  if (!region || !region.isClosed || sel.to > region.contentTo) return false;
+  return executeVisualDeleteSelection(view, region, parseAmbiguousBars);
+}
+
+/**
+ * Encapsulates document mutations, selection edits, clipboard extraction, and text/trigger
+ * commits for an active visual math editing context.
+ */
+export class VisualEditSession {
+  constructor(
+    private readonly view: EditorView,
+    private readonly active: VisualActiveContext,
+    private readonly config: VisualBridgeConfig
+  ) {}
+
+  private parseBars(): boolean {
+    return this.config.getParseAmbiguousBars();
+  }
+
+  private dispatchPlainInsert(pos: number, text: string, userEvent = "input.type"): void {
+    this.view.dispatch({
+      changes: { from: pos, to: pos, insert: text },
+      selection: { anchor: pos + text.length },
+      scrollIntoView: true,
+      userEvent,
+    });
+  }
+
+  deleteSelection(): boolean {
+    return executeVisualDeleteSelection(this.view, this.active.region, this.parseBars());
+  }
+
+  replaceSelection(text: string, isPaste: boolean): boolean {
+    const { state } = this.view;
+    const region = this.active.region;
+    const relSel = getRelativeSelectionInsideRegion(state, region);
+    if (!relSel) return false;
+
+    const parseBars = this.parseBars();
+    const tree = analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree;
+    const span = resolveSelectionReplaceSpan(tree, relSel.from, relSel.to) ?? {
+      from: relSel.from,
+      to: relSel.to,
+    };
+    const inTextOrRaw = isPosInTextOrRawSlot(tree, span.from);
+    const insertText =
+      (isPaste || text.length > 2) && !inTextOrRaw
+        ? normalizeBracelessScriptsInText(text, parseBars)
+        : text;
+
+    const absFrom = region.contentFrom + span.from;
+    const absTo = region.contentFrom + span.to;
+    this.view.dispatch({
+      changes: { from: absFrom, to: absTo, insert: insertText },
+      selection: { anchor: absFrom + insertText.length },
+      scrollIntoView: true,
+      annotations: [isolateHistory.of("full")],
+      userEvent: isPaste ? "input.paste" : "input.type",
+    });
+    return true;
+  }
+
+  getCopyText(): string | null {
+    const relSel = getRelativeSelectionInsideRegion(this.view.state, this.active.region);
+    if (!relSel) return null;
+    const tree = analyzeMathRegion(this.view.state, this.active.region, {
+      parseAmbiguousBars: this.parseBars(),
+    }).tree;
+    return extractSelectionLatex(tree, relSel.from, relSel.to);
+  }
+
+  cutSelection(): string | null {
+    const copied = this.getCopyText();
+    if (copied === null) return null;
+    this.deleteSelection();
+    return copied;
+  }
+
+  selectAll(returnFocus: () => void): void {
+    const { state } = this.view;
+    if (state.selection.ranges.length > 1) return;
+    const sel = state.selection.main;
+    const { region } = this.active;
+
+    if (region.contentFrom === region.contentTo) {
+      returnFocus();
+      selectAll(this.view);
+      return;
+    }
+
+    const tree = analyzeMathRegion(state, region, { parseAmbiguousBars: this.parseBars() }).tree;
+    const relFrom = Math.max(0, sel.from - region.contentFrom);
+    const relTo = Math.max(0, sel.to - region.contentFrom);
+    const decision = resolveVisualSelectAll(tree, relFrom, relTo);
+
+    if (decision.kind === "document") {
+      returnFocus();
+      selectAll(this.view);
+      return;
+    }
+
+    this.view.dispatch({
+      selection: {
+        anchor: region.contentFrom + decision.from,
+        head: region.contentFrom + decision.to,
+      },
+      scrollIntoView: true,
+      userEvent: "select.struct-latex",
+    });
+  }
+
+  insertEnter(): void {
+    const { state } = this.view;
+    if (state.readOnly || state.selection.ranges.length > 1) return;
+    const sel = state.selection.main;
+    const insert = this.active.region.isBlock ? "\\\\\n" : "\\\\";
+    if (!sel.empty) {
+      this.replaceSelection(insert, false);
+      return;
+    }
+    this.dispatchPlainInsert(sel.head, insert);
+  }
+
+  deleteBackwardFallback(): void {
+    const { state } = this.view;
+    const head = state.selection.main.head;
+    const from = prevCodePointPos(state.doc, head);
+    if (from >= head) return;
+    this.view.dispatch({
+      changes: { from, to: head, insert: "" },
+      selection: { anchor: from },
+      scrollIntoView: true,
+      userEvent: "delete.backward",
+    });
+  }
+
+  deleteForwardFallback(): void {
+    const { state } = this.view;
+    const head = state.selection.main.head;
+    const to = nextCodePointPos(state.doc, head);
+    if (to <= head) return;
+    this.view.dispatch({
+      changes: { from: head, to, insert: "" },
+      selection: { anchor: head },
+      scrollIntoView: true,
+      userEvent: "delete.forward",
+    });
+  }
+
+  backspace(): void {
+    const { state } = this.view;
+    if (state.readOnly || state.selection.ranges.length > 1) return;
+    const sel = state.selection.main;
+    if (!sel.empty) {
+      this.deleteSelection();
+      return;
+    }
+    if (this.config.smartBackspace.isEnabled?.() ?? true) {
+      if (executeSmartBackspace(this.view, this.parseBars(), true)) return;
+    }
+    this.deleteBackwardFallback();
+  }
+
+  /**
+   * Processes text committed via the visual proxy textarea (typing, IME commit, or paste),
+   * replacing any active visual selection atomically or running the trigger -> delete -> smartInput
+   * pipeline when collapsed.
+   */
+  commitTextInput(text: string, isPaste = false): void {
+    if (!text) return;
+    const { state } = this.view;
+    if (state.readOnly || state.selection.ranges.length > 1) return;
+    const sel = state.selection.main;
+    const parseBars = this.parseBars();
+
+    if (!sel.empty) {
+      this.replaceSelection(text, isPaste);
+      return;
+    }
+
+    if (isPaste || text.length > 2) {
+      const region = this.active.region;
+      const relPos = sel.head - region.contentFrom;
+      const inTextOrRaw =
+        region.contentFrom < region.contentTo &&
+        isPosInTextOrRawSlot(
+          analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree,
+          relPos
+        );
+      const insertText = inTextOrRaw ? text : normalizeBracelessScriptsInText(text, parseBars);
+      this.dispatchPlainInsert(sel.head, insertText, isPaste ? "input.paste" : "input.type");
+      return;
+    }
+
+    if (!this.config.isSmartJumpTriggerDisabled?.()) {
+      for (const jumpOpt of this.config.smartJumps) {
+        if (tryExecuteSmartJumpTrigger(this.view, sel.head, text, jumpOpt, true)) return;
+      }
+    }
+
+    if (tryExecuteSmartBackspaceTrigger(this.view, sel.head, text, this.config.smartBackspace, true)) {
+      return;
+    }
+
+    if (tryExecuteSmartInputAuto(this.view, sel.head, text, this.config.smartInput)) return;
+
+    this.dispatchPlainInsert(sel.head, text);
+  }
+}
