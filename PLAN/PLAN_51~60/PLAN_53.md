@@ -1,69 +1,61 @@
-# PLAN 53 — 搭建 Struct LaTeX 宣传片 Remotion 制作工作流
+# PLAN 53 — 搭建 Struct LaTeX 宣传片 Remotion 制作工作流（v2 路线 1 成片版）
 
 日期：2026-12-15
 
 ## 1. 需求与根因
 
-- **需求**：为 `Struct LaTeX` 插件制作一支 60 秒、1080p60、支持中英双语的 16:9 横屏宣传片（Linear/Raycast 快节奏纯视觉风格，配合 BGM 与交互音效卡点），并搭建可长期复用的代码化制作工作流（覆盖 `v1.2` 及后续版本迭代）。
-- **现状**：插件核心能力（所见即所得公式编辑、基于解析树的结构删除与双向光标跳转、智能输入与括号自适应、彩虹括号、行内悬浮预览、移动端水滴手柄与 JavaScript API）已完善，且仓库内置了 `assets/logo-dark.svg` 与无线 ADB 脚本 `tools/wifi_adb.bat`，但缺乏独立的视频合成工程、分镜配置、录屏占位与一键渲染流程。
+- **需求**：为 `Struct LaTeX` 插件制作高节奏、强视觉引导的 1080p60 宣传片（支持中英双语 `StructLatexPromo-ZH` / `StructLatexPromo-EN`），完全采用 **路线 1（零手录，纯代码 + 真实截图 + 真实 KaTeX + 自合成配乐音效）**，对齐 `sources/149/洛链映射 新一代公益.mp4` 的镜头语言与节拍张力。
+- **初稿复盘与重构**：v1 60 秒初稿采用大卡片 + 标题框的 PPT 式结构，缺少强焦点与节奏起伏；v2 全面重构为 **36.00 秒（2160 帧 @ 60fps，严格对齐 120 BPM 节拍网格，1 拍 = 30 帧）的 9 幕高对比度动效成片**。
 
 ---
 
 ## 2. 目标语义与方案
 
 1. **独立 `promo/` Remotion 工程（零侵入插件本体）**：
-   - 在 `promo/` 下建立独立的 `package.json`、`tsconfig.json`、`remotion.config.ts`，锁定 `remotion@4.0.550`（含 `@remotion/cli`、`@remotion/transitions`、`@remotion/media-utils`），不修改 `src/`、`tests/`、`manifest.json` 及根目录 `package.json`（不触发插件发版或 `BUILD_TAG` 变更）。
-   - 忽略 `promo/node_modules/`、`promo/out/`、`promo/.remotion/` 及大体积音视频素材文件，避免污染 Git 仓库；在根目录 `eslint.config.mjs` 中忽略 `promo`。
-2. **双模机制（Real Clip + High-Craft Fallback）**：
-   - `promo/scripts/sync-assets.mjs` 自动扫描 `promo/public/clips/` 与 `promo/public/audio/`，生成 `promo/src/generated/assetManifest.ts`。
-   - 当某镜头已放入实机录屏（`.mp4` / `.webm` / `.mov`）时，`ObsidianWindowFrame` 使用 `<OffthreadVideo>` 配合 `trimStartSec`、`playbackRate`、`ZoomKeyframe` 镜头推拉与 `KeycapHud` 按键气泡包装输出。
-   - 当对应录屏尚未录制时，自动渲染基于 `../src/parser/` 真实解析树引擎（`buildMathTree`、`collectRainbowBracketSpans`、`buildRainbowPreviewTex`）驱动的高品质模拟画面，并标注 `REC SLOT · clips/<id>.mp4`，保证第 0 天即可预览与渲染完整 60 秒成片。
-3. **8 幕 60.00 秒时间线（3600 帧 @ 60fps，7 处 15 帧转场）**：
-   - `Scene01PainHook`（345 帧）：原生嵌套 LaTeX 痛点与疯狂回退 → Smash-Cut 主题金句；
-   - `Scene02ParseTree`（465 帧）：告别正则，实时运行 `buildMathTree` 绘制真实 AST 节点与连接线；
-   - `Scene03Wysiwyg`（615 帧）：所见即所得公式编辑与一键临时源码切换；
-   - `Scene04SmartInput`（585 帧）：智能输入规则（`sm1n`、`it-+`）与括号自适应伸缩；
-   - `Scene05StructOps`（585 帧）：解析树层级 `Tab` / `Shift+Tab` 跳转与单次 `Backspace` 整块删除；
-   - `Scene06RainbowPreview`（405 帧）：6 层彩虹括号与行内公式悬浮实时预览；
-   - `Scene07MobileAndJsApi`（375 帧）：JavaScript API 扩展能力 + 手机端 Obsidian 实机框（含水滴手柄）；
-   - `Scene08BrandOutro`（330 帧）：基于 `assets/logo-dark.svg` 原生路径的紫色 `\underbrace` 描边动效与社区插件库检索引导。
-4. **摄影棚配套脚本与文档**：
-   - 提供 `promo/scripts/record-mobile.bat`（复用 `tools/wifi_adb.bat` 无线录屏并自动拉取为 `07-mobile.mp4`）、`promo/scripts/render-all.mjs`、`promo/vault-template/Promo-Demo-Sheet.md` 录制专用演示笔记与 `promo/WORKFLOW.md` 中文制作手册。
+   - 依赖：`remotion@4.0.550`、`@remotion/cli`、`@remotion/transitions`、`@remotion/media-utils`、`katex@0.19.1`；不修改根目录 `src/`、`tests/`、`manifest.json` 与 `package.json`。
+   - `.gitignore` 忽略 `promo/node_modules/`、`promo/out/`、`promo/.remotion/`、`promo/public/screenshots/` 及音视频产物；根目录 `eslint.config.mjs` 忽略 `promo`。
+2. **真实截图同步与 120 BPM 原创配乐/音效**：
+   - `promo/scripts/sync-assets.mjs` 自动将 `sources/149/` 与 `assets/` 中的桌面/移动端实机截图同步至 `promo/public/screenshots/`，并扫描音频生成 `promo/src/generated/assetManifest.ts`。
+   - `promo/scripts/generate-soundtrack.py`（由 Conda `gemini` Python 环境驱动 `numpy`/`scipy`）合成 **36.00 秒 48kHz 立体声 120 BPM 电子科技配乐 `bgm.wav`**（0–4 秒悬念铺垫 → 4.0 秒整点 Drop → 律动脉冲与侧链抽吸 → 32–36 秒尾声收束）及 7 种分层交互音效（`shatter` / `impact` / `whoosh` / `key` / `pop` / `click` / `chime`）。
+3. **9 幕 120 BPM 节拍编排（2160 帧，零连续同构版式）**：
+   - `Beat01BreakWall`（0–330f）：左侧发光公式节点撞击 `Regex · 嵌套高墙` 弹回 ×2 → 第 240 帧（4.0s）Drop 激光击碎 39 块物理飞溅砖块，点亮右侧 `MathTree · AST` 节点；
+   - `Beat02BrandSlam`（330–540f）：`BrandLogoSvg` 矢量入场 + 紫色荧光笔扫过「新一代」+ 解码乱码副标题；
+   - `Beat03ColorInversion`（540–660f）：2 秒高反差亮紫反色爆发（4 层反向滚动描边水印 + 黑体巨字「所见即所得」）；
+   - `Beat04Wysiwyg3D`（660–930f）：左侧极简导引 + 右侧 3D 透视浮卡轮播 `sources/149/` 真实桌面截图，向量指针滑向并点击 `</> 源码` 切换双态；
+   - `Beat05SmartInput`（930–1170f）：4 卡片错峰弹入展示真实 **KaTeX** 公式（`sm1n`、`it-+`、`eye3`、`(\frac{a}{b})`）+ 底部实时演示小括号自适应升级为 `\left...\right`；
+   - `Beat06ParseTreeMetric`（1170–1410f）：`< 0.1 ms` 巨型渐变指标 + 正则 vs 解析树双进度条 + 调用真实 `buildMathTree` / `resolveStructuralDelete` 的单次 `Backspace` 整块删除演示；
+   - `Beat07RuleWallSpotlight`（1410–1650f）：3D 斜向滚动 KaTeX 规则马赛克背景墙 + 前景聚光灯展示真实行内悬浮预览截图 `assets/3.png` 与 6 色彩虹色盘；
+   - `Beat08MobileDesktop`（1650–1890f）：3D 扇形三联屏（左 JS API 代码卡 + 中手机真机框轮播 `sources/149/` 移动端水滴手柄截图 + 右 `assets/2.png` 规则列表）；
+   - `Beat09OutroCta`（1890–2160f）：双层冲击波光环 + Logo + 指针精准滑落并点击 `立即安装 →`（触发物理按压回弹、发光波纹与 `click.wav`）。
 
 ---
 
 ## 3. 文件清单
 
-### 新增
-- `PLAN/PLAN_51~60/PLAN_53.md`：本计划文档。
-- `promo/package.json`、`promo/tsconfig.json`、`promo/remotion.config.ts`
-- `promo/WORKFLOW.md`、`promo/vault-template/Promo-Demo-Sheet.md`
-- `promo/scripts/sync-assets.mjs`、`promo/scripts/render-all.mjs`、`promo/scripts/record-mobile.bat`
-- `promo/public/clips/.gitkeep`、`promo/public/audio/.gitkeep`、`promo/public/audio/sfx/.gitkeep`
+### 新增 / 重构
+- `PLAN/PLAN_51~60/PLAN_53.md`
+- `promo/package.json`、`promo/tsconfig.json`、`promo/remotion.config.ts`、`promo/WORKFLOW.md`
+- `promo/scripts/generate-soundtrack.py`、`promo/scripts/sync-assets.mjs`、`promo/scripts/render-all.mjs`
 - `promo/src/index.ts`、`promo/src/Root.tsx`、`promo/src/PromoVideo.tsx`
-- `promo/src/generated/assetManifest.ts`（由 `sync-assets.mjs` 生成）
-- `promo/src/config/theme.ts`、`promo/src/config/storyboard.ts`、`promo/src/config/i18n.ts`
-- `promo/src/utils/treeLayout.ts`
-- `promo/src/components/StageBackground.tsx`、`KineticTitle.tsx`、`RainbowTexCode.tsx`、`KeycapHud.tsx`、`ObsidianWindowFrame.tsx`、`BrandLogoSvg.tsx`、`AudioLayer.tsx`
-- `promo/src/scenes/Scene01PainHook.tsx` ~ `Scene08BrandOutro.tsx`
+- `promo/src/config/theme.ts`、`storyboard.ts`、`i18n.ts`
+- `promo/src/components/AudioLayer.tsx`、`BrandLogoSvg.tsx`、`StageBackground.tsx`、`RainbowTexCode.tsx`、`KaTeXMath.tsx`、`ScrambleText.tsx`、`HighlightSweep.tsx`、`AnimatedCursor.tsx`、`RegexWall.tsx`
+- `promo/src/scenes/Beat01BreakWall.tsx` ~ `Beat09OutroCta.tsx`
 
-### 修改
-- `.gitignore`：忽略 `promo` 依赖、输出产物与大体积媒体文件。
-- `eslint.config.mjs`：在 `globalIgnores` 中忽略 `promo`。
+### 修改 / 清理
+- `.gitignore`、`eslint.config.mjs`
+- 删除已被 v2 取代的 v1 场景与录屏占位文件（`Scene01~08`、`ObsidianWindowFrame.tsx`、`KineticTitle.tsx`、`KeycapHud.tsx`、`treeLayout.ts`、`record-mobile.bat`、`Promo-Demo-Sheet.md`）。
 
 ---
 
 ## 4. 验证方式
 
-1. `promo/` 内执行 `npm run sync-assets` 与 `npm run typecheck`，确认零报错且正确生成 `assetManifest.ts`。
-2. 使用 Remotion CLI 实际渲染两帧关键静帧验证打包与真实 `../src/parser/` 编译、双语渲染与 SVG Logo：
-   - `npx remotion still src/index.ts StructLatexPromo-ZH out/_smoke_ast_zh.png --frame=540`
-   - `npx remotion still src/index.ts StructLatexPromo-EN out/_smoke_outro_en.png --frame=3450`
-   验证生成非空图片后清理临时 `_smoke_*.png`。
-3. 根目录执行 `npm run typecheck`、`npm test`、`npm run build` 与 `npm run lint`，确认插件本体构建、单测与 lint 全绿。
+1. `promo/` 内执行 `npm run gen-audio` 与 `npm run typecheck`，确认音频合成与 TS 编译零报错。
+2. 逐帧渲染并人工检查全部 9 幕关键静帧，确认 KaTeX 字体渲染、真实截图融合、光标命中点与对比度无误后清理临时静帧。
+3. 渲染完整 36 秒 1080p60 成片 `npm run render:zh`，用 `ffprobe` 校验音视频流完整。
+4. 插件根目录运行 `npm run typecheck`、`npm test`、`npm run build`、`npm run lint` 确认插件本体零回归。
 
 ---
 
 ## 5. 回退方案
 
-- 删除 `promo/` 目录并还原 `.gitignore` 与 `eslint.config.mjs` 即可完全移除宣传片工作流，对插件本体零影响。
+- 删除 `promo/` 目录并还原 `.gitignore` 与 `eslint.config.mjs` 即可完全移除宣传片工程。
