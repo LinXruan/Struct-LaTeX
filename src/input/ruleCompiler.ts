@@ -1,6 +1,6 @@
 import { isValidConfirmKey, normalizeHotkey, normalizeKeyCombo } from "./keybindUtils";
 import { InputRule, JsInputRule, JsRuleFn, RegexInputRule, TextInputRule } from "./types";
-import { validateRule } from "./validation";
+import { compileJsCallback, validateRule } from "./validation";
 
 export interface CompiledTextRule {
   kind: "text";
@@ -50,7 +50,7 @@ function compileSingleRule(rule: InputRule): CompiledRule | null {
     return { kind: "regex", rule, pattern };
   }
 
-  const fn = new Function("ctx", rule.code) as JsRuleFn;
+  const fn = compileJsCallback<JsRuleFn>(rule.code);
   return { kind: "js", rule, fn };
 }
 

@@ -5,7 +5,7 @@ import { buildRuleContext, expandTemplate } from "./contextBuilder";
 import { convertOutputDialect } from "./dialectConverter";
 import { expandRegexTemplate } from "./ruleEngine";
 import { InputRule, JsRuleFn, OutputDialect, RulePreviewResult } from "./types";
-import { validateRule } from "./validation";
+import { compileJsCallback, validateRule } from "./validation";
 
 function formatTexForMathJax(rawTex: string): string {
   let tex = rawTex.trim();
@@ -152,7 +152,7 @@ export function evaluateRulePreview(
   }
 
   try {
-    const fn = new Function("ctx", rule.code) as JsRuleFn;
+    const fn = compileJsCallback<JsRuleFn>(rule.code);
     const isAuto = rule.triggerMode === "auto";
     const before = isAuto ? sample.slice(0, -1) : sample;
     const key = isAuto ? sample.slice(-1) : "";

@@ -14,6 +14,7 @@ import {
   TriggerRule,
 } from "./triggerTypes";
 import { InputRuleContext, ValidationResult } from "./types";
+import { compileJsCallback } from "./validation";
 
 const VALID_TYPES = new Set(["text", "regex", "js"]);
 const VALID_REGEX_FLAGS = /^[ius]*$/;
@@ -69,7 +70,7 @@ export function validateTriggerRule(raw: unknown): ValidationResult {
       errors.push(t("val.jsEmptyCode"));
     } else {
       try {
-        new Function("ctx", code);
+        compileJsCallback(code);
       } catch (err) {
         errors.push(t("val.jsSyntax", { msg: (err as Error).message }));
       }
@@ -128,7 +129,7 @@ export function compileTriggerRules(rules: readonly TriggerRule[]): CompiledTrig
     } else if (rule.type === "regex") {
       compiled.push({ kind: "regex", rule, pattern: new RegExp(`(?:${rule.trigger})$`, rule.flags ?? "") });
     } else {
-      compiled.push({ kind: "js", rule, fn: new Function("ctx", rule.code) as JsTriggerFn });
+      compiled.push({ kind: "js", rule, fn: compileJsCallback<JsTriggerFn>(rule.code) });
     }
   }
   return compiled;

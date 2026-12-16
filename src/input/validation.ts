@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { isValidConfirmKey, normalizeHotkey } from "./keybindUtils";
-import { InputRule, RulesFileData, ValidationResult } from "./types";
+import { InputRule, InputRuleContext, RulesFileData, ValidationResult } from "./types";
 
 const VALID_TYPES = new Set(["text", "regex", "js"]);
 const VALID_SCOPES = new Set(["math", "text", "any"]);
@@ -9,6 +9,13 @@ const VALID_REGEX_FLAGS = /^[ius]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Compiles a JS rule or trigger snippet into a callable `(ctx) => ...` function.
+ */
+export function compileJsCallback<T extends (ctx: InputRuleContext) => unknown>(code: string): T {
+  return new Function("ctx", code) as T;
 }
 
 /**
@@ -86,7 +93,7 @@ export function validateRule(raw: unknown): ValidationResult {
       errors.push(t("val.jsEmptyCode"));
     } else {
       try {
-        new Function("ctx", code);
+        compileJsCallback(code);
       } catch (err) {
         errors.push(t("val.jsSyntax", { msg: (err as Error).message }));
       }

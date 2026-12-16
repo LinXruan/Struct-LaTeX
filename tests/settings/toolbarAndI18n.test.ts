@@ -6,7 +6,7 @@ import { ZH_MESSAGES } from "../../src/i18n/zh";
 import { formatTriggerBadge, matchesKeyEventCombo, resolveFeatureKeybind } from "../../src/input/keybindUtils";
 import { evaluateRulePreview } from "../../src/input/previewEvaluator";
 import { DEFAULT_PLUGIN_SETTINGS, InputRule, RuleType } from "../../src/input/types";
-import { validateRule } from "../../src/input/validation";
+import { compileJsCallback, validateRule } from "../../src/input/validation";
 import { reorderItemsById } from "../../src/settings/ruleDragSort";
 import { createDefaultFilterState, filterRules } from "../../src/settings/ruleFilter";
 import { normalizePluginSettings } from "../../src/settings/settingsNormalizer";
@@ -269,5 +269,11 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     );
     assert.equal(reorderItemsById(items, "b", "c", null), null);
     assert.equal(reorderItemsById(items, "missing", "a", null), null);
+  });
+
+  it("compiles valid JS callbacks and throws SyntaxError on malformed code via compileJsCallback", () => {
+    const fn = compileJsCallback<(ctx: { key: string }) => string>('return "k:" + ctx.key;');
+    assert.equal(fn({ key: "$" }), "k:$");
+    assert.throws(() => compileJsCallback("return {;"), SyntaxError);
   });
 });
