@@ -28,15 +28,11 @@ import {
 import { isVisualMathActive } from "./editor/visual/visualRegionLocator";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
-import {
-  addCommandToMobileToolbar,
-  SMART_BACKSPACE_COMMAND_ID,
-  SMART_JUMP_FULL_CMD_ID,
-} from "./settings/mobileToolbarSync";
 import { RuleStore } from "./settings/ruleStore";
 import {
   JUMP_FEATURE_CONFIGS,
   normalizePluginSettings,
+  SMART_BACKSPACE_COMMAND_ID,
 } from "./settings/settingsNormalizer";
 import { StructLatexSettingTab } from "./settings/settingTab";
 import { TriggerStore } from "./settings/triggerStore";
@@ -229,11 +225,6 @@ export default class StructLatexPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(() => {
       attachFocusBridge();
-      if (!this.settings.mobileToolbarInitialized) {
-        addCommandToMobileToolbar(this.app, SMART_JUMP_FULL_CMD_ID);
-        this.settings.mobileToolbarInitialized = true;
-        void this.saveSettings();
-      }
     });
   }
 

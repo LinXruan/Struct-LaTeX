@@ -1,14 +1,8 @@
-import { App, Notice, Platform, PluginManifest, setIcon, Setting } from "obsidian";
+import { App, Platform, PluginManifest, setIcon, Setting } from "obsidian";
 import { t } from "../i18n";
 import { keyboardEventToCombo, normalizeKeyCombo, resolveFeatureKeybind } from "../input/keybindUtils";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { DEFAULT_PLUGIN_SETTINGS, OutputDialect, PluginSettings } from "../input/types";
-import {
-  addCommandToMobileToolbar,
-  getFullCommandIdForCategory,
-  isCommandInMobileToolbar,
-  removeCommandFromMobileToolbar,
-} from "./mobileToolbarSync";
 import { attachKeyRecorder } from "./ruleInlinePanels";
 import { createSettingCard } from "./settingNavComponents";
 import { renderTriggerRulesSection } from "./settingTriggerList";
@@ -87,29 +81,8 @@ export function renderSmartInputSettings(
     );
 }
 
-function renderMobileToolbarSection(parent: HTMLElement, app: App | undefined, category: TriggerCategory): void {
-  if (!app) return;
-  const fullCmdId = getFullCommandIdForCategory(category);
-  new Setting(parent)
-    .setName(t("trigger.mobileToolbar.name"))
-    .setDesc(t("trigger.mobileToolbar.desc"))
-    .addToggle((toggle) => {
-      toggle.setValue(isCommandInMobileToolbar(app, fullCmdId));
-      toggle.onChange((checked) => {
-        if (checked) {
-          addCommandToMobileToolbar(app, fullCmdId);
-          new Notice(t("trigger.mobileToolbar.addedNotice"));
-        } else {
-          removeCommandFromMobileToolbar(app, fullCmdId);
-          new Notice(t("trigger.mobileToolbar.removedNotice"));
-        }
-        toggle.setValue(isCommandInMobileToolbar(app, fullCmdId));
-      });
-    });
-}
-
 /**
- * Renders the grouped feature settings card (toggle, keybind, mobile toolbar toggle)
+ * Renders the grouped feature settings card (toggle, keybind)
  * followed by its input trigger rules list.
  */
 export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFeaturePageOptions): () => void {
@@ -203,8 +176,6 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
     disposeRecorder();
     void commitKeybind(options.defaultKeybind, true);
   });
-
-  renderMobileToolbarSection(card, options.app, options.category);
 
   let disposeTriggerList = () => {};
   if (options.triggerStore && options.onOpenTriggerEditor && options.app) {

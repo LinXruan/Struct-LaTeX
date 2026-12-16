@@ -158,7 +158,6 @@ describe("I18n — Dictionary Parity, Obsidian Language Resolution & Localized M
       assert.equal(t("settings.addRule.btn", undefined, "zh"), "+ 新增");
       assert.equal(t("settings.keybind.recordShort", undefined, "en"), "Record");
       assert.equal(t("settings.keybind.name", undefined, "zh"), "按键绑定");
-      assert.equal(t("trigger.mobileToolbar.name", undefined, "zh"), "移动端工具栏");
       assert.equal(t("trigger.addRule.name", undefined, "zh"), "输入触发规则");
 
       assert.equal(
@@ -239,7 +238,7 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     const emptyNorm = normalizePluginSettings(null);
     assert.deepEqual(emptyNorm, DEFAULT_PLUGIN_SETTINGS);
 
-    const partial = normalizePluginSettings({
+    const legacyLoaded = {
       smartJumpKey: "shift+space",
       smartBackspaceKey: "",
       inlineMathPreview: "invalid" as unknown as "below",
@@ -247,7 +246,9 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
       visualMathDisableSmartJumpTriggers: true,
       rainbowBracketColors: "#ff0000, #00ff00",
       parseAmbiguousBars: "yes" as unknown as boolean,
-    });
+      mobileToolbarInitialized: true,
+    };
+    const partial = normalizePluginSettings(legacyLoaded);
     assert.equal(partial.smartJumpKey, "Shift+Space");
     assert.equal(partial.smartBackspaceKey, "Backspace");
     assert.equal(partial.inlineMathPreview, "below");
@@ -255,6 +256,7 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(partial.visualMathDisableSmartJumpTriggers, true);
     assert.equal(partial.parseAmbiguousBars, true);
     assert.equal(partial.rainbowBracketColors, "FF0000,00FF00");
+    assert.equal("mobileToolbarInitialized" in partial, false);
   });
 
   it("reorders rule items cleanly by beforeId / afterId and returns null on no-op", () => {

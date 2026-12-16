@@ -245,10 +245,6 @@ export interface I18nMessages {
   "val.triggerRulesArray": string;
   "trigger.store.invalidFormat": string;
   "trigger.store.readError": string;
-  "trigger.mobileToolbar.name": string;
-  "trigger.mobileToolbar.desc": string;
-  "trigger.mobileToolbar.addedNotice": string;
-  "trigger.mobileToolbar.removedNotice": string;
   "trigger.addRule.name": string;
   "trigger.addRule.desc": string;
   "trigger.addText.label": string;

@@ -11,19 +11,7 @@ import {
   validateTriggerRule,
 } from "../../src/input/triggerEngine";
 import { TriggerRule } from "../../src/input/triggerTypes";
-import { DEFAULT_PLUGIN_SETTINGS } from "../../src/input/types";
 import { buildMathTree } from "../../src/parser/builder";
-import {
-  addCommandToMobileToolbar,
-  isCommandInMobileToolbar,
-  MobileToolbarAppLike,
-  removeCommandFromMobileToolbar,
-  SMART_BACKSPACE_FULL_CMD_ID,
-  SMART_JUMP_FULL_CMD_ID,
-  SMART_JUMP_LEFT_MULTI_FULL_CMD_ID,
-  SMART_JUMP_LEFT_SINGLE_FULL_CMD_ID,
-  SMART_JUMP_RIGHT_MULTI_FULL_CMD_ID,
-} from "../../src/settings/mobileToolbarSync";
 import { RuleStorageAdapter } from "../../src/settings/ruleStore";
 import { TriggerStore } from "../../src/settings/triggerStore";
 
@@ -282,7 +270,7 @@ describe("Trigger Engine — Validation, Guards, Text/Regex/JS Evaluation & Pref
   });
 });
 
-describe("TriggerStore & Mobile Toolbar Auto-Injection", () => {
+describe("TriggerStore", () => {
   it("initializes default empty trigger.json and persists jumpRules and deleteRules", async () => {
     const adapter = new MemoryAdapter();
     const store = new TriggerStore(
@@ -352,63 +340,5 @@ describe("TriggerStore & Mobile Toolbar Auto-Injection", () => {
     await store.resetCategory("jump");
     assert.equal(store.getRules("jump").length, 0);
     assert.equal(store.getRules("jumpRightMulti").length, 1);
-  });
-
-  it("injects struct-latex:smart-jump into mobileToolbarCommands once and supports add/remove", () => {
-    assert.equal(DEFAULT_PLUGIN_SETTINGS.mobileToolbarInitialized, false);
-
-    let toolbarCommands = ["editor:undo", "editor:redo", "editor:toggle-bold"];
-    let updateCount = 0;
-
-    const mockApp: MobileToolbarAppLike = {
-      vault: {
-        getConfig: (key) => (key === "mobileToolbarCommands" ? toolbarCommands : undefined),
-        setConfig: (key, val) => {
-          if (key === "mobileToolbarCommands" && Array.isArray(val)) {
-            toolbarCommands = val as string[];
-          }
-        },
-      },
-      mobileToolbar: {
-        update: () => {
-          updateCount++;
-        },
-      },
-    };
-
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_FULL_CMD_ID), false);
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_JUMP_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_FULL_CMD_ID), true);
-    assert.equal(updateCount, 1);
-    // Placed at the very first position (index 0)
-    assert.deepEqual(toolbarCommands, [
-      SMART_JUMP_FULL_CMD_ID,
-      "editor:undo",
-      "editor:redo",
-      "editor:toggle-bold",
-    ]);
-
-    // Idempotent if called again
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_JUMP_FULL_CMD_ID), false);
-    assert.equal(updateCount, 1);
-
-    // Can also add and remove right-multi, left-single, left-multi, and delete commands
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_JUMP_RIGHT_MULTI_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_RIGHT_MULTI_FULL_CMD_ID), true);
-    assert.equal(removeCommandFromMobileToolbar(mockApp, SMART_JUMP_RIGHT_MULTI_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_RIGHT_MULTI_FULL_CMD_ID), false);
-
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_JUMP_LEFT_SINGLE_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_LEFT_SINGLE_FULL_CMD_ID), true);
-    assert.equal(removeCommandFromMobileToolbar(mockApp, SMART_JUMP_LEFT_SINGLE_FULL_CMD_ID), true);
-
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_JUMP_LEFT_MULTI_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_JUMP_LEFT_MULTI_FULL_CMD_ID), true);
-    assert.equal(removeCommandFromMobileToolbar(mockApp, SMART_JUMP_LEFT_MULTI_FULL_CMD_ID), true);
-
-    assert.equal(addCommandToMobileToolbar(mockApp, SMART_BACKSPACE_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_BACKSPACE_FULL_CMD_ID), true);
-    assert.equal(removeCommandFromMobileToolbar(mockApp, SMART_BACKSPACE_FULL_CMD_ID), true);
-    assert.equal(isCommandInMobileToolbar(mockApp, SMART_BACKSPACE_FULL_CMD_ID), false);
   });
 });

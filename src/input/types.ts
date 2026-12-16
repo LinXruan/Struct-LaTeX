@@ -82,7 +82,6 @@ export interface PluginSettings {
   visualMathDisableSmartJumpTriggers: boolean;
   rainbowBracketsEnabled: boolean;
   rainbowBracketColors: string;
-  mobileToolbarInitialized: boolean;
 }
 
 export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
@@ -107,7 +106,6 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   visualMathDisableSmartJumpTriggers: false,
   rainbowBracketsEnabled: true,
   rainbowBracketColors: DEFAULT_RAINBOW_BRACKET_COLORS,
-  mobileToolbarInitialized: false,
 };
 
 export interface RuleAction {

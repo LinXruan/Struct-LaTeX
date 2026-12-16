@@ -3,12 +3,11 @@ import { TriggerCategory } from "../input/triggerTypes";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "../input/types";
 import { normalizeRainbowColors } from "../parser/rainbowResolver";
 import { StructuralJumpMode } from "../parser/types";
-import {
-  SMART_JUMP_COMMAND_ID,
-  SMART_JUMP_LEFT_MULTI_COMMAND_ID,
-  SMART_JUMP_LEFT_SINGLE_COMMAND_ID,
-  SMART_JUMP_RIGHT_MULTI_COMMAND_ID,
-} from "./mobileToolbarSync";
+export const SMART_JUMP_COMMAND_ID = "smart-jump";
+export const SMART_JUMP_RIGHT_MULTI_COMMAND_ID = "smart-jump-right-multi";
+export const SMART_JUMP_LEFT_SINGLE_COMMAND_ID = "smart-jump-left-single";
+export const SMART_JUMP_LEFT_MULTI_COMMAND_ID = "smart-jump-left-multi";
+export const SMART_BACKSPACE_COMMAND_ID = "smart-backspace";
 
 export interface JumpFeatureConfig {
   mode: StructuralJumpMode;
@@ -82,7 +81,9 @@ function boolOrDefault(val: unknown, fallback: boolean): boolean {
 export function normalizePluginSettings(
   loaded: Partial<PluginSettings> | null | undefined
 ): PluginSettings {
-  const src = loaded ?? {};
+  const { mobileToolbarInitialized: _legacyMobileToolbar, ...src } = (loaded ?? {}) as Partial<PluginSettings> & {
+    mobileToolbarInitialized?: unknown;
+  };
   const d = DEFAULT_PLUGIN_SETTINGS;
 
   return {
@@ -136,6 +137,5 @@ export function normalizePluginSettings(
       typeof src.rainbowBracketColors === "string"
         ? normalizeRainbowColors(src.rainbowBracketColors)
         : d.rainbowBracketColors,
-    mobileToolbarInitialized: boolOrDefault(src.mobileToolbarInitialized, false),
   };
 }
