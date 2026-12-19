@@ -4,19 +4,9 @@ main.js
 *.log
 .DS_Store
 
-# Promo Remotion workflow dependencies, renders, and large media assets
-promo/node_modules/
-promo/out/
-promo/.remotion/
-promo/public/clips/*.mp4
-promo/public/clips/*.mov
-promo/public/clips/*.mkv
-promo/public/clips/*.webm
-promo/public/audio/*.mp3
-promo/public/audio/*.wav
-promo/public/audio/*.ogg
-promo/public/audio/*.m4a
-promo/public/audio/sfx/*.wav
-promo/public/audio/sfx/*.mp3
-promo/public/audio/sfx/*.ogg
-promo/public/screenshots/
+# Local reference materials, promo workflow, personal scripts, and internal docs
+sources/
+promo/
+tools/
+HANDOVER.md
+REQUIRMENT.md

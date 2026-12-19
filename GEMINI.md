@@ -18,17 +18,21 @@
 
 ## 2. 项目概况与环境
 
-- **定位**：Obsidian 智能结构化 LaTeX 编辑插件（`struct-latex`），基于「词法分词 + 作用域配对栈 + 对象关系树」而非正则引擎，实现 CodeMirror 6 实时结构化整体删除、智能光标跳转与智能输入。
-- **技术栈**：TypeScript + esbuild + Obsidian API + CodeMirror 6；`obsidian`、`electron`、`@codemirror/*`、`@lezer/*` 仅作 `external` 依赖，禁止打包进产物。
+- **定位**：Obsidian 智能结构化 LaTeX 编辑插件（`struct-latex`，兼容桌面端与移动端，`minAppVersion: 1.4.0`），基于「词法分词 + 作用域配对栈 + 对象关系树」而非正则引擎，实现 CodeMirror 6 实时可视化数学编辑（所见即所得）、结构化整体删除、双向智能光标跳转、智能输入与触发器、彩虹括号与定界符自动配对。
+- **技术栈**：TypeScript + esbuild + ESLint（`eslint-plugin-obsidianmd` + `typescript-eslint`）+ Obsidian API + CodeMirror 6；`obsidian`、`electron`、`@codemirror/*`、`@lezer/*` 及 Node 内置模块仅作 `external` 依赖，禁止打包进产物。
 - **本地调试环境**：
   - Obsidian 可执行文件：`D:\Install\Obsidian\Obsidian.exe`
   - 测试仓库：`C:\Users\Administrator\Desktop\TestObsidian`（真机验证时注意停用 `easy-typing-obsidian` 以免按键冲突；写配置文件务必使用无 BOM UTF-8）
 - **源码结构与常用命令**：
-  - `src/parser/`：纯解析层（`types` / `commandTable` / `tokenizer` / `matcher` / `objectFactory` / `bracketBuilders` / `builder` / `deleteResolver` / `jumpResolver`），零 Obsidian/DOM 依赖。
-  - `src/input/`：纯输入引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `previewEvaluator` / `defaultJsRules` / `defaultSymbolRules` / `defaultRules`），零 Obsidian/DOM 依赖。
-  - `src/editor/`：CM6 集成层（`mathRegion` / `smartBackspace` / `smartJump` / `smartInput`）；`src/settings/` 为持久化与设置面板 UI；`src/main.ts` 为插件入口、`styles.css` 为样式表。
-  - `tests/` & `scripts/run-tests.mjs`：自动化单测（自动递归执行 `tests/**/*.test.ts`）。
-  - 常用命令：`npm run typecheck`、`npm test`、`npm run build`、`npm run dev`。
+  - `src/parser/`：纯解析层（`types` / `commandTable` / `tokenizer` / `matcher` / `objectFactory` / `bracketBuilders` / `builder` / `deleteResolver` / `jumpResolver` / `autoDelimResolver` / `rainbowResolver`），零 Obsidian/DOM 依赖。
+  - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
+  - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `renderTexBuilder` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
+  - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
+  - `src/editor/`：CM6 集成层（`mathRegion` / `blockquoteContext` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等）。
+  - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈、通用/跳转/输入/可视化数学/关于等分页、规则与触发器存储/列表/编辑/筛选/拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `colorMath` / `mathPreview` 等）。
+  - `src/main.ts` 为插件入口、`styles.css` 为样式表；`HANDOVER.md` 记录安全与扫描告警处理交接说明。
+  - `tests/` & `scripts/run-tests.mjs`：自动化单测（自动递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`）。
+  - 常用命令：`npm run typecheck`、`npm test`、`npm run lint`、`npm run build`、`npm run dev`。
 
 ## 3. 核心架构与工程约束
 
