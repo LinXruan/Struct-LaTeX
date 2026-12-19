@@ -7,7 +7,7 @@ import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
 import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
-import { extractBlockquotePrefix } from "./blockquoteContext";
+import { getLineBlockquoteInfo } from "./blockquoteContext";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
 import { runMathInputTriggers } from "./mathTriggerRunner";
@@ -37,8 +37,8 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
   const doc = state.doc;
   const exitPos = region.blockFrom;
   const startLine = doc.lineAt(exitPos);
-  const quotePrefix = extractBlockquotePrefix(startLine.text);
-  const contentStart = startLine.from + quotePrefix.length;
+  const quoteInfo = getLineBlockquoteInfo(startLine.text);
+  const contentStart = startLine.from + quoteInfo.prefixLen;
   const effectiveLineStart = exitPos >= contentStart ? contentStart : startLine.from;
   const beforeOnLine = doc.sliceString(effectiveLineStart, exitPos);
 
@@ -49,12 +49,17 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
       }
       return {
         kind: "insert",
-        pos: startLine.from,
-        text: `${quotePrefix}\n`,
-        anchor: startLine.from + quotePrefix.length,
+        pos: contentStart,
+        text: `\n${quoteInfo.continuationPrefix}`,
+        anchor: contentStart,
       };
     }
-    return { kind: "insert", pos: exitPos, text: `\n${quotePrefix}`, anchor: exitPos };
+    return {
+      kind: "insert",
+      pos: exitPos,
+      text: `\n${quoteInfo.continuationPrefix}`,
+      anchor: exitPos,
+    };
   }
 
   let beforeSpace = exitPos;
@@ -84,26 +89,27 @@ export function resolveMathBlockExit(state: EditorState, region: MathRegion): Ju
 
   if (region.isBlock) {
     const endLine = doc.lineAt(exitPos);
-    const quotePrefix = extractBlockquotePrefix(endLine.text);
+    const quoteInfo = getLineBlockquoteInfo(endLine.text);
     const restOfLine = doc.sliceString(exitPos, endLine.to);
     if (restOfLine.trim().length === 0) {
       if (endLine.number < doc.lines) {
         const nextLine = doc.line(endLine.number + 1);
-        const nextPrefix = quotePrefix.length > 0 ? extractBlockquotePrefix(nextLine.text) : "";
-        return { kind: "move", anchor: nextLine.from + nextPrefix.length };
+        const nextPrefixLen =
+          quoteInfo.prefixLen > 0 ? getLineBlockquoteInfo(nextLine.text).prefixLen : 0;
+        return { kind: "move", anchor: nextLine.from + nextPrefixLen };
       }
       return {
         kind: "insert",
         pos: endLine.to,
-        text: `\n${quotePrefix}`,
-        anchor: endLine.to + 1 + quotePrefix.length,
+        text: `\n${quoteInfo.continuationPrefix}`,
+        anchor: endLine.to + 1 + quoteInfo.continuationPrefix.length,
       };
     }
     return {
       kind: "insert",
       pos: exitPos,
-      text: `\n${quotePrefix}`,
-      anchor: exitPos + 1 + quotePrefix.length,
+      text: `\n${quoteInfo.continuationPrefix}`,
+      anchor: exitPos + 1 + quoteInfo.continuationPrefix.length,
     };
   }
 

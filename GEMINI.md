@@ -2,7 +2,7 @@
 
 ## 0. Agent 守则
 
-- 动手前先读本文件，按任务需要查阅 [REQUIRMENT.md](REQUIRMENT.md) 与 [OBSIDIAN_API.md](OBSIDIAN_API.md)。
+- 动手前先读本文件，按任务需要查阅 [sources/REQUIREMENT.md](sources/REQUIREMENT.md) 与 [sources/OBSIDIAN_API.md](sources/OBSIDIAN_API.md)。
 - 非平凡改动前必须先落盘 `PLAN/PLAN_<n>.md`，再开始编码。
 - 阻塞、需求模糊或语义不确定时停下来问用户，不要猜测。
 - 完成标准是**构建/类型检查通过、自动化单测全绿**，
@@ -30,7 +30,7 @@
   - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
   - `src/editor/`：CM6 集成层（`mathRegion` / `blockquoteContext` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等）。
   - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈、通用/跳转/输入/可视化数学/关于等分页、规则与触发器存储/列表/编辑/筛选/拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `colorMath` / `mathPreview` 等）。
-  - `src/main.ts` 为插件入口、`styles.css` 为样式表；`HANDOVER.md` 记录安全与扫描告警处理交接说明。
+  - `src/main.ts` 为插件入口、`styles.css` 为样式表。
   - `tests/` & `scripts/run-tests.mjs`：自动化单测（自动递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`）。
   - 常用命令：`npm run typecheck`、`npm test`、`npm run lint`、`npm run build`、`npm run dev`。
 

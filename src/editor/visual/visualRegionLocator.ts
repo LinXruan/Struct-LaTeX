@@ -1,7 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { ChangeDesc, EditorSelection, EditorState, Facet, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { isMultilineBlockquoteRegion, isPosInCallout } from "../blockquoteContext";
+import { isPosInBlockquote } from "../blockquoteContext";
 import {
   findEmptyInlinePairRegion,
   findMathRegion,
@@ -30,15 +30,29 @@ export function isVisualMathActive(state: EditorState): boolean {
 }
 
 /**
+ * Single eligibility gatekeeper for WYSIWYG visual math editing (both active and passive
+ * widgets). Excludes blockquotes/callouts (avoiding Live Preview callout collapse on proxy
+ * focus transfer) and all non-standalone block math (e.g. `> $$...$$`, `- $$...$$`,
+ * indented or mid-line `$$...$$`) so `<mjx-container display="true">` is never mounted
+ * as an inline widget next to Obsidian's own `.math-block` preview.
+ */
+export function isVisualEligibleRegion(
+  state: EditorState,
+  region: MathRegion | null
+): region is MathRegion {
+  if (!region || !region.isClosed) return false;
+  if (isPosInBlockquote(state, region.blockFrom)) return false;
+  if (region.isBlock && !isStandaloneBlockMath(state.doc, region)) return false;
+  return true;
+}
+
+/**
  * Finds the closed math region enclosing `pos` eligible for active visual math editing.
- * Callouts and multiline blockquote math blocks gracefully stay in native source mode
- * so Obsidian Live Preview never collapses the enclosing callout on proxy focus transfer.
  */
 export function findActiveVisualRegion(state: EditorState, pos: number): MathRegion | null {
-  if (isInCodeOrFrontmatter(state, pos) || isPosInCallout(state, pos)) return null;
+  if (isInCodeOrFrontmatter(state, pos) || isPosInBlockquote(state, pos)) return null;
   const region = findMathRegion(state, pos);
-  if (!region || !region.isClosed) return null;
-  return isMultilineBlockquoteRegion(state.doc, region) ? null : region;
+  return isVisualEligibleRegion(state, region) ? region : null;
 }
 
 /**
@@ -50,22 +64,20 @@ export function findAdjacentClosedMathRegion(
   dir: -1 | 1
 ): MathRegion | null {
   if (pos < 0 || pos > state.doc.length || isInCodeOrFrontmatter(state, pos)) return null;
-  if (isPosInCallout(state, pos)) return null;
+  if (isPosInBlockquote(state, pos)) return null;
   const tree = syntaxTree(state);
 
   if (dir === 1) {
     const node = tree.resolveInner(pos, 1);
     if (!isMathBeginName(node.name) || node.from !== pos) return null;
     const region = findMathRegion(state, node.to);
-    if (!region || !region.isClosed || region.blockFrom !== pos) return null;
-    return isMultilineBlockquoteRegion(state.doc, region) ? null : region;
+    return isVisualEligibleRegion(state, region) && region.blockFrom === pos ? region : null;
   }
 
   const node = tree.resolveInner(pos, -1);
   if (!isMathEndName(node.name) || node.to !== pos) return null;
   const region = findMathRegion(state, node.from);
-  if (!region || !region.isClosed || region.blockTo !== pos) return null;
-  return isMultilineBlockquoteRegion(state.doc, region) ? null : region;
+  return isVisualEligibleRegion(state, region) && region.blockTo === pos ? region : null;
 }
 
 /**
@@ -110,9 +122,9 @@ export function resolveRegionFromClickedMathEl(
 
   const { state } = view;
   const probe = (pos: number): MathRegion | null => {
-    if (isPosInCallout(state, pos)) return null;
+    if (isPosInBlockquote(state, pos)) return null;
     const inside = findMathRegion(state, pos);
-    if (inside && inside.isClosed && !isMultilineBlockquoteRegion(state.doc, inside)) {
+    if (isVisualEligibleRegion(state, inside)) {
       return inside;
     }
     return (

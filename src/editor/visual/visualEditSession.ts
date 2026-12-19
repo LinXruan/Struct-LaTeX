@@ -13,7 +13,6 @@ import {
   resolveSelectionDeleteSpan,
   resolveSelectionReplaceSpan,
 } from "../../visual/selectionOps";
-import { extractBlockquotePrefix } from "../blockquoteContext";
 import { analyzeMathRegion, findMathRegion, MathRegion } from "../mathRegion";
 import {
   executeSmartBackspace,
@@ -259,8 +258,7 @@ export class VisualEditSession {
     const { state } = this.view;
     if (state.readOnly || state.selection.ranges.length > 1) return;
     const sel = state.selection.main;
-    const inBlockquote = extractBlockquotePrefix(state.doc.lineAt(sel.from).text).length > 0;
-    const insert = this.active.region.isBlock && !inBlockquote ? "\\\\\n" : "\\\\";
+    const insert = this.active.region.isBlock ? "\\\\\n" : "\\\\";
     if (!sel.empty) {
       this.replaceSelection(insert, false);
       return;

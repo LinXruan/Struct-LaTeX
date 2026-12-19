@@ -1,85 +1,94 @@
 import { EditorState, Text } from "@codemirror/state";
 
-const BLOCKQUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)+/;
-const CALLOUT_HEADER_RE = /^[ \t]*\[![^\]\r\n]+\][+-]?(?:[ \t]|$)/;
-const LAZY_CONTINUATION_BREAK_RE = /^[ \t]*(?:#{1,6}(?:[ \t]|$)|```|~~~)/;
-const MAX_CALLOUT_SCAN_LINES = 500;
+const BLOCKQUOTE_LINE_RE = /^([ \t]*)(?:((?:[-+*]|\d{1,9}[.)])[ \t]+))?((?:[ \t]*>[ \t]?)+)/;
+const LAZY_CONTINUATION_BREAK_RE =
+  /^[ \t]*(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,}|(?:[-+*]|\d{1,9}[.)])[ \t]|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
+const MAX_LAZY_SCAN_LINES = 200;
+
+export interface LineBlockquoteInfo {
+  readonly prefixLen: number;
+  readonly continuationPrefix: string;
+  readonly depth: number;
+}
+
+const NO_BLOCKQUOTE: LineBlockquoteInfo = {
+  prefixLen: 0,
+  continuationPrefix: "",
+  depth: 0,
+};
 
 /**
- * Extracts the leading Markdown blockquote prefix from a single line
- * (e.g. `"> "`, `"> > "`, `">>"`, `"  > "`), or `""` when not a blockquote line.
+ * Parses leading Markdown blockquote markers on a single line, including nested
+ * (`> > `, `>>`), indented (`  > `), and list-nested (`- > `, `1. > `) forms.
+ * For list-nested quotes, `continuationPrefix` replaces the list marker with spaces
+ * of identical width so inserted continuation lines stay aligned inside the item.
+ */
+export function getLineBlockquoteInfo(lineText: string): LineBlockquoteInfo {
+  const m = BLOCKQUOTE_LINE_RE.exec(lineText);
+  if (!m) return NO_BLOCKQUOTE;
+
+  const indent = m[1];
+  const listMarker = m[2] ?? "";
+  const quotes = m[3];
+  const prefixLen = m[0].length;
+  const continuationPrefix = listMarker
+    ? indent + " ".repeat(listMarker.length) + quotes
+    : m[0];
+
+  let depth = 0;
+  for (let i = 0; i < quotes.length; i++) {
+    if (quotes[i] === ">") depth++;
+  }
+
+  return { prefixLen, continuationPrefix, depth };
+}
+
+/**
+ * Extracts the leading Markdown blockquote prefix from a single line,
+ * or `""` when the line does not open/continue a blockquote.
  */
 export function extractBlockquotePrefix(lineText: string): string {
-  const m = BLOCKQUOTE_PREFIX_RE.exec(lineText);
-  return m ? m[0] : "";
+  const len = getLineBlockquoteInfo(lineText).prefixLen;
+  return len > 0 ? lineText.slice(0, len) : "";
 }
 
 /**
  * Returns `lineText` with its leading Markdown blockquote prefix removed.
  */
 export function stripBlockquotePrefix(lineText: string): string {
-  return lineText.slice(extractBlockquotePrefix(lineText).length);
+  return lineText.slice(getLineBlockquoteInfo(lineText).prefixLen);
 }
 
 /**
  * Counts the nesting depth (number of leading `>` markers) of a blockquote line.
  */
 export function getBlockquoteDepth(lineText: string): number {
-  const prefix = extractBlockquotePrefix(lineText);
-  let depth = 0;
-  for (let i = 0; i < prefix.length; i++) {
-    if (prefix[i] === ">") depth++;
-  }
-  return depth;
+  return getLineBlockquoteInfo(lineText).depth;
 }
 
 /**
- * Returns true when `lineNumber` (1-based) belongs to an Obsidian Callout block
- * (`> [!type]...`), including title lines, body lines, nested callouts, and
- * CommonMark lazy continuation lines attached to the callout.
+ * Returns true when `lineNumber` (1-based) belongs to a Markdown blockquote or
+ * Obsidian Callout (all Callouts are blockquotes), including CommonMark lazy
+ * continuation lines attached to a preceding non-blank blockquote line.
  */
-export function isLineInCallout(doc: Text, lineNumber: number): boolean {
+export function isLineInBlockquote(doc: Text, lineNumber: number): boolean {
   if (lineNumber < 1 || lineNumber > doc.lines) return false;
 
-  const minScanLine = Math.max(1, lineNumber - MAX_CALLOUT_SCAN_LINES);
-  let cur = lineNumber;
-  let minDepth = getBlockquoteDepth(doc.line(cur).text);
-
-  if (minDepth === 0) {
-    const startText = doc.line(cur).text;
-    if (startText.trim().length === 0 || LAZY_CONTINUATION_BREAK_RE.test(startText)) {
-      return false;
-    }
-    while (cur > minScanLine) {
-      cur--;
-      const text = doc.line(cur).text;
-      const depth = getBlockquoteDepth(text);
-      if (depth > 0) {
-        minDepth = depth;
-        break;
-      }
-      if (text.trim().length === 0 || LAZY_CONTINUATION_BREAK_RE.test(text)) {
-        return false;
-      }
-    }
-    if (minDepth === 0) return false;
+  const startText = doc.line(lineNumber).text;
+  if (getLineBlockquoteInfo(startText).depth > 0) return true;
+  if (startText.trim().length === 0 || LAZY_CONTINUATION_BREAK_RE.test(startText)) {
+    return false;
   }
 
-  for (let i = cur; i >= minScanLine; i--) {
+  const minScanLine = Math.max(1, lineNumber - MAX_LAZY_SCAN_LINES);
+  for (let i = lineNumber - 1; i >= minScanLine; i--) {
     const text = doc.line(i).text;
-    const depth = getBlockquoteDepth(text);
-    if (depth === 0) {
-      if (text.trim().length === 0 || LAZY_CONTINUATION_BREAK_RE.test(text)) {
-        return false;
-      }
-      continue;
+    const info = getLineBlockquoteInfo(text);
+    if (info.depth > 0) {
+      return text.slice(info.prefixLen).trim().length > 0;
     }
-
-    if (depth <= minDepth) {
-      minDepth = depth;
-      if (CALLOUT_HEADER_RE.test(stripBlockquotePrefix(text))) {
-        return true;
-      }
+    if (text.trim().length === 0 || LAZY_CONTINUATION_BREAK_RE.test(text)) {
+      return false;
     }
   }
 
@@ -87,56 +96,44 @@ export function isLineInCallout(doc: Text, lineNumber: number): boolean {
 }
 
 /**
- * Returns true when document offset `pos` lies inside an Obsidian Callout block.
+ * Returns true when document offset `pos` lies inside a Markdown blockquote or Callout.
  */
-export function isPosInCallout(state: EditorState, pos: number): boolean {
+export function isPosInBlockquote(state: EditorState, pos: number): boolean {
   const clamped = Math.max(0, Math.min(pos, state.doc.length));
-  return isLineInCallout(state.doc, state.doc.lineAt(clamped).number);
-}
-
-/**
- * Returns true when a math region spans multiple lines and starts inside a blockquote/callout.
- */
-export function isMultilineBlockquoteRegion(
-  doc: Text,
-  region: { blockFrom: number; blockTo: number }
-): boolean {
-  const startLine = doc.lineAt(region.blockFrom);
-  if (getBlockquoteDepth(startLine.text) === 0) return false;
-  const endLine = doc.lineAt(region.blockTo);
-  return endLine.number > startLine.number;
+  return isLineInBlockquote(state.doc, state.doc.lineAt(clamped).number);
 }
 
 /**
  * Returns true when a HyperMD syntax node represents only leading blockquote prefix
- * markers/spaces on a line (within `maxQuoteDepth` nested `>` levels), so math region
- * scans can cross continuation lines of quoted `$$...$$` blocks without breaking or
- * merging non-math quote prose.
+ * markers/spaces on a line whose quote depth is at least `expectedQuoteDepth`, so math
+ * region scans can cross continuation lines of quoted `$$...$$` blocks without breaking
+ * or escaping into shallower outer lines.
  */
 export function isQuotePrefixNode(
   doc: Text,
   from: number,
   to: number,
   nodeName: string,
-  maxQuoteDepth: number
+  expectedQuoteDepth: number
 ): boolean {
-  if (maxQuoteDepth <= 0 || !nodeName.includes("quote")) return false;
+  if (expectedQuoteDepth <= 0 || !nodeName.includes("quote")) return false;
   const line = doc.lineAt(from);
   if (to > line.to) return false;
+
+  const info = getLineBlockquoteInfo(line.text);
+  if (info.depth < expectedQuoteDepth) return false;
+  if (to > line.from + info.prefixLen) return false;
 
   const beforeEnd = doc.sliceString(line.from, to);
   let seenQuotes = 0;
   for (let i = 0; i < beforeEnd.length; i++) {
-    const ch = beforeEnd[i];
-    if (ch === ">") {
+    if (beforeEnd[i] === ">") {
       seenQuotes++;
-      if (seenQuotes > maxQuoteDepth) return false;
-    } else if (ch !== " " && ch !== "\t") {
-      return false;
+      if (seenQuotes > expectedQuoteDepth) return false;
     }
   }
 
-  return seenQuotes > 0 || getBlockquoteDepth(line.text) > 0;
+  return true;
 }
 
 /**
@@ -193,8 +190,8 @@ export function maskContinuationQuotePrefixes(source: string, quoteDepth: number
  * into MathJax as literal `>` operators.
  *
  * Splits at `cursorOffset` so leading indentation after `\n` collapses to a single space
- * without eating spaces after the cursor, and trims whitespace immediately adjacent to
- * outer `$$` delimiters (`$$\n\n$$` -> `$$$$` with cursor in the middle).
+ * without eating spaces after the cursor, then trims whitespace immediately inside outer
+ * `$$...$$` delimiters symmetrically while mapping `cursorOffset` accurately.
  */
 export function flattenMultilineInsertForBlockquote(
   insert: string,
@@ -205,15 +202,34 @@ export function flattenMultilineInsertForBlockquote(
   }
 
   const clamped = Math.max(0, Math.min(cursorOffset, insert.length));
-  let left = insert.slice(0, clamped).replace(/\r?\n[ \t]*/g, " ");
-  let right = insert.slice(clamped).replace(/\r?\n[ \t]*/g, " ");
+  const left = insert.slice(0, clamped).replace(/\r?\n[ \t]*/g, " ");
+  const right = insert.slice(clamped).replace(/\r?\n[ \t]*/g, " ");
+  const full = left + right;
 
-  if (left.startsWith("$$ ")) {
-    left = "$$" + left.slice(3).trimStart();
-  }
-  if (right.endsWith(" $$")) {
-    right = right.slice(0, -3).trimEnd() + "$$";
+  if (full.startsWith("$$") && full.endsWith("$$") && full.length >= 4) {
+    const inner = full.slice(2, -2);
+    const leadTrim = inner.match(/^[ \t]+/)?.[0].length ?? 0;
+    const bodyFrom = 2 + leadTrim;
+    const trailTrim = full.slice(bodyFrom, -2).match(/[ \t]+$/)?.[0].length ?? 0;
+    const bodyTo = full.length - 2 - trailTrim;
+    const nextInsert = "$$" + full.slice(bodyFrom, bodyTo) + "$$";
+    const rawPos = left.length;
+
+    let nextCursor: number;
+    if (rawPos <= 2) {
+      nextCursor = rawPos;
+    } else if (rawPos <= bodyFrom) {
+      nextCursor = 2;
+    } else if (rawPos >= full.length - 2) {
+      nextCursor = nextInsert.length - (full.length - rawPos);
+    } else if (rawPos >= bodyTo) {
+      nextCursor = nextInsert.length - 2;
+    } else {
+      nextCursor = rawPos - leadTrim;
+    }
+
+    return { insert: nextInsert, cursorOffset: nextCursor };
   }
 
-  return { insert: left + right, cursorOffset: left.length };
+  return { insert: full, cursorOffset: left.length };
 }

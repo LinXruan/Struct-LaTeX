@@ -1,28 +1,41 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorState, Text } from "@codemirror/state";
-import { SyntaxNode } from "@lezer/common";
 import { buildMathTree } from "../parser/builder";
 import { collectJumpSegments } from "../parser/jumpResolver";
 import { JumpSegment, MathParseOptions, MathTree } from "../parser/types";
 import {
-  extractBlockquotePrefix,
   getBlockquoteDepth,
-  isQuotePrefixNode,
+  getLineBlockquoteInfo,
   maskContinuationQuotePrefixes,
-  stripBlockquotePrefix,
 } from "./blockquoteContext";
+import {
+  collectVisibleMathRegions as collectVisibleMathRegionsImpl,
+  finalizeMathRegion,
+  findTreeMathRegion,
+  hasNameFragment,
+  isInCodeContext,
+  isInCodeOrFrontmatter,
+  isInFrontmatterContext,
+  isMathBeginName,
+  isMathEndName,
+  isMathTokenName,
+  MathRegion,
+  MAX_MATH_BLOCK_CHARS,
+  MAX_MATH_BLOCK_LINES,
+} from "./mathRegionScan";
 
-export const MAX_MATH_BLOCK_CHARS = 10_000;
-export const MAX_MATH_BLOCK_LINES = 200;
-
-export interface MathRegion {
-  blockFrom: number;
-  blockTo: number;
-  contentFrom: number;
-  contentTo: number;
-  isBlock: boolean;
-  isClosed: boolean;
-}
+export {
+  MAX_MATH_BLOCK_CHARS,
+  MAX_MATH_BLOCK_LINES,
+  isInCodeContext,
+  isInFrontmatterContext,
+  isInCodeOrFrontmatter,
+  isMathBeginName,
+  isMathEndName,
+  isMathTokenName,
+  finalizeMathRegion,
+};
+export type { MathRegion };
 
 export interface AnalyzedMathBlock {
   region: MathRegion;
@@ -31,111 +44,6 @@ export interface AnalyzedMathBlock {
 }
 
 const docCache = new WeakMap<Text, Map<string, AnalyzedMathBlock>>();
-
-function computeMathScanBounds(doc: Text, fromPos: number, toPos: number): { from: number; to: number } {
-  const minLine = Math.max(1, doc.lineAt(fromPos).number - MAX_MATH_BLOCK_LINES);
-  const maxLine = Math.min(doc.lines, doc.lineAt(toPos).number + MAX_MATH_BLOCK_LINES);
-  return {
-    from: Math.max(0, Math.max(fromPos - MAX_MATH_BLOCK_CHARS, doc.line(minLine).from)),
-    to: Math.min(doc.length, Math.min(toPos + MAX_MATH_BLOCK_CHARS, doc.line(maxLine).to)),
-  };
-}
-
-function hasNameFragment(node: SyntaxNode | null, fragment: string): boolean {
-  let cur = node;
-  while (cur) {
-    if (cur.name.includes(fragment)) return true;
-    cur = cur.parent;
-  }
-  return false;
-}
-
-export function isInCodeContext(state: EditorState, pos: number): boolean {
-  const tree = syntaxTree(state);
-  const left = tree.resolveInner(pos, -1);
-  const right = tree.resolveInner(pos, 1);
-  const isCode = (n: SyntaxNode | null): boolean =>
-    hasNameFragment(n, "code") && !hasNameFragment(n, "link");
-  return isCode(left) || isCode(right);
-}
-
-export function isInFrontmatterContext(state: EditorState, pos: number): boolean {
-  const tree = syntaxTree(state);
-  const left = tree.resolveInner(pos, -1);
-  const right = tree.resolveInner(pos, 1);
-  return hasNameFragment(left, "frontmatter") || hasNameFragment(right, "frontmatter");
-}
-
-export function isInCodeOrFrontmatter(state: EditorState, pos: number): boolean {
-  return isInCodeContext(state, pos) || isInFrontmatterContext(state, pos);
-}
-
-export function isMathBeginName(name: string): boolean {
-  return name.includes("formatting-math-begin");
-}
-
-export function isMathEndName(name: string): boolean {
-  return name.includes("formatting-math-end");
-}
-
-export function isMathTokenName(name: string): boolean {
-  return name.includes("math") && !name.includes("code");
-}
-
-function isStrictlyInsideMathDelim(node: SyntaxNode | null, pos: number): boolean {
-  let cur = node;
-  while (cur) {
-    if ((isMathBeginName(cur.name) || isMathEndName(cur.name)) && cur.from < pos && pos < cur.to) {
-      return true;
-    }
-    cur = cur.parent;
-  }
-  return false;
-}
-
-function isPosInsideMathTree(state: EditorState, pos: number): boolean {
-  const line = state.doc.lineAt(pos);
-  const quotePrefixLen = extractBlockquotePrefix(line.text).length;
-  if (quotePrefixLen > 0 && pos < line.from + quotePrefixLen) {
-    return false;
-  }
-
-  const tree = syntaxTree(state);
-  const left = tree.resolveInner(pos, -1);
-  const right = tree.resolveInner(pos, 1);
-
-  if (isInCodeContext(state, pos)) return false;
-  if (isStrictlyInsideMathDelim(left, pos) || isStrictlyInsideMathDelim(right, pos)) {
-    return false;
-  }
-
-  const leftMath = hasNameFragment(left, "math");
-  const rightMath = hasNameFragment(right, "math");
-  const leftIsEnd = hasNameFragment(left, "formatting-math-end");
-  const rightIsBegin = hasNameFragment(right, "formatting-math-begin");
-
-  if (leftMath && !leftIsEnd) return true;
-  if (rightMath && !rightIsBegin) return true;
-
-  // Handle blank or quote-only lines inside multiline `$$...$$` where resolveInner hits a gap
-  if (stripBlockquotePrefix(line.text).trim().length === 0) {
-    const curQuoteDepth = getBlockquoteDepth(line.text);
-    const minLine = Math.max(1, line.number - MAX_MATH_BLOCK_LINES);
-    for (let prevNum = line.number - 1; prevNum >= minLine; prevNum--) {
-      const prevLine = state.doc.line(prevNum);
-      const prevQuoteDepth = getBlockquoteDepth(prevLine.text);
-      if (curQuoteDepth === 0 && prevQuoteDepth > 0) break;
-      if (stripBlockquotePrefix(prevLine.text).trim().length === 0) continue;
-      const prevNode = tree.resolveInner(prevLine.to, -1);
-      if (hasNameFragment(prevNode, "math") && !hasNameFragment(prevNode, "formatting-math-end")) {
-        return true;
-      }
-      break;
-    }
-  }
-
-  return false;
-}
 
 function isBlockMathDelimAt(state: EditorState, pos: number): boolean {
   const tree = syntaxTree(state);
@@ -162,7 +70,7 @@ function isBlockMathDelimAt(state: EditorState, pos: number): boolean {
 /**
  * Detects an empty math block boundary for Backspace cleanup:
  * - `$|$` -> deletes `[pos - 1, pos + 1]`
- * - `$$|` (standalone empty `$$` on a line) -> deletes `[pos - 2, pos]`
+ * - `$$|` (standalone unclosed `$$` on a line) -> deletes `[pos - 2, pos]`
  * - `$$\n|\n$$` (or whitespace-only `$$...$$`, including quoted lines) -> deletes `[blockFrom, blockTo]`
  */
 export function findEmptyMathBlockDeleteSpan(
@@ -189,10 +97,10 @@ export function findEmptyMathBlockDeleteSpan(
     }
   }
 
-  // Case 2: standalone empty `$$|` on its own line (not closing a non-empty block)
+  // Case 2: standalone unclosed `$$|` on its own line (neither closing nor opening a closed block)
   if (pos >= 2 && doc.sliceString(pos - 2, pos) === "$$") {
     const line = doc.lineAt(pos);
-    const quotePrefixLen = extractBlockquotePrefix(line.text).length;
+    const quotePrefixLen = getLineBlockquoteInfo(line.text).prefixLen;
     const body = line.text.slice(quotePrefixLen);
     if (
       body.trim() === "$$" &&
@@ -201,7 +109,10 @@ export function findEmptyMathBlockDeleteSpan(
       const tree = syntaxTree(state);
       const tokenBefore = tree.resolveInner(pos - 1, -1);
       if (!hasNameFragment(tokenBefore, "formatting-math-end")) {
-        return { from: pos - 2, to: pos };
+        const closedBlock = findTreeMathRegion(state, pos);
+        if (!closedBlock || !closedBlock.isClosed) {
+          return { from: pos - 2, to: pos };
+        }
       }
     }
   }
@@ -220,33 +131,6 @@ export function findEmptyMathBlockDeleteSpan(
   }
 
   return null;
-}
-
-export function finalizeMathRegion(
-  doc: Text,
-  beginFrom: number,
-  beginTo: number,
-  endFrom: number,
-  endTo: number,
-  fallbackEnd: number
-): MathRegion | null {
-  if (beginFrom === -1 || beginTo === -1) return null;
-
-  const delimText = doc.sliceString(beginFrom, beginTo);
-  const isBlock = delimText === "$$" || delimText === "\\[";
-  const isClosed = endFrom !== -1 && endTo !== -1;
-
-  const contentFrom = beginTo;
-  const contentTo = isClosed ? endFrom : Math.min(doc.length, fallbackEnd);
-  const blockTo = isClosed ? endTo : contentTo;
-
-  if (contentTo < contentFrom || contentTo - contentFrom > MAX_MATH_BLOCK_CHARS) return null;
-
-  const startLine = doc.lineAt(contentFrom).number;
-  const endLine = doc.lineAt(contentTo).number;
-  if (endLine - startLine > MAX_MATH_BLOCK_LINES) return null;
-
-  return { blockFrom: beginFrom, blockTo, contentFrom, contentTo, isBlock, isClosed };
 }
 
 /**
@@ -303,73 +187,10 @@ export function findEmptyBlockPairRegion(state: EditorState, pos: number): MathR
   };
 }
 
-function findTreeMathRegion(state: EditorState, pos: number): MathRegion | null {
-  if (!isPosInsideMathTree(state, pos)) return null;
-
-  const doc = state.doc;
-  const tree = syntaxTree(state);
-  const { from: windowFrom, to: windowTo } = computeMathScanBounds(doc, pos, pos);
-
-  let beginFrom = -1;
-  let beginTo = -1;
-  let beginQuoteDepth = 0;
-  let endFrom = -1;
-  let endTo = -1;
-  let sawEndAfterPos = false;
-  let abortedAfterPos = false;
-
-  tree.iterate({
-    from: windowFrom,
-    to: windowTo,
-    enter(node) {
-      if (node.name === "Document") return;
-
-      const name = node.name;
-      if (node.to <= pos) {
-        if (isMathBeginName(name)) {
-          beginFrom = node.from;
-          beginTo = node.to;
-          beginQuoteDepth = getBlockquoteDepth(doc.lineAt(node.from).text);
-        } else if (
-          isMathEndName(name) ||
-          (!isMathTokenName(name) &&
-            !(beginFrom !== -1 && isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)))
-        ) {
-          beginFrom = -1;
-          beginTo = -1;
-          beginQuoteDepth = 0;
-        }
-        return;
-      }
-
-      if (node.from >= pos) {
-        if (sawEndAfterPos || abortedAfterPos) return false;
-        if (isMathEndName(name)) {
-          endFrom = node.from;
-          endTo = node.to;
-          sawEndAfterPos = true;
-          return false;
-        }
-        if (
-          isMathBeginName(name) ||
-          (!isMathTokenName(name) &&
-            !(beginFrom !== -1 && isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)))
-        ) {
-          abortedAfterPos = true;
-          return false;
-        }
-      }
-    },
-  });
-
-  const region = finalizeMathRegion(doc, beginFrom, beginTo, endFrom, endTo, windowTo);
-  return region && pos >= region.contentFrom && pos <= region.contentTo ? region : null;
-}
-
 /**
  * Locates the single enclosing math block around `pos` using CM6 `syntaxTree(state)`.
  * Adapts to Obsidian HyperMD's flat token stream with a strict char/line fuse, and
- * falls back uniformly to empty inline pairs `$|$` outside code/frontmatter.
+ * falls back uniformly to empty inline pairs `$|$` / block pairs `$$|$$` outside code/frontmatter.
  */
 export function findMathRegion(state: EditorState, pos: number): MathRegion | null {
   const region = findTreeMathRegion(state, pos);
@@ -419,81 +240,11 @@ export function getAnalyzedMathBlock(
 }
 
 /**
- * Collects all complete math regions overlapping CM6 `visibleRanges`, expanding across
- * block boundaries up to the char/line fuse so partial scrolling never skews nesting/parity.
+ * Collects all complete math regions overlapping CM6 `visibleRanges`.
  */
 export function collectVisibleMathRegions(
   state: EditorState,
   visibleRanges: readonly { from: number; to: number }[]
 ): MathRegion[] {
-  const doc = state.doc;
-  const tree = syntaxTree(state);
-  const seenContentFrom = new Set<number>();
-  const regions: MathRegion[] = [];
-
-  const pushRegion = (region: MathRegion | null): void => {
-    if (!region || seenContentFrom.has(region.contentFrom)) return;
-    seenContentFrom.add(region.contentFrom);
-    regions.push(region);
-  };
-
-  for (const range of visibleRanges) {
-    let scanFrom = range.from;
-    const enclosingStart = findMathRegion(state, range.from);
-    if (enclosingStart) {
-      pushRegion(enclosingStart);
-      if (!enclosingStart.isClosed) continue;
-      scanFrom = Math.max(scanFrom, enclosingStart.blockTo);
-    }
-    if (scanFrom > range.to) continue;
-
-    const scanLimit = computeMathScanBounds(doc, range.to, range.to).to;
-
-    let beginFrom = -1;
-    let beginTo = -1;
-    let beginQuoteDepth = 0;
-
-    tree.iterate({
-      from: scanFrom,
-      to: scanLimit,
-      enter(node) {
-        if (node.name === "Document") return;
-        const name = node.name;
-        if (isMathBeginName(name)) {
-          if (node.from > range.to) return false;
-          beginFrom = node.from;
-          beginTo = node.to;
-          beginQuoteDepth = getBlockquoteDepth(doc.lineAt(node.from).text);
-          return;
-        }
-        if (beginFrom !== -1 && isMathEndName(name)) {
-          pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, node.from, node.to, scanLimit));
-          beginFrom = -1;
-          beginTo = -1;
-          beginQuoteDepth = 0;
-          if (node.to > range.to) return false;
-          return;
-        }
-        if (beginFrom !== -1 && !isMathTokenName(name)) {
-          if (isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)) {
-            return;
-          }
-          pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, node.from));
-          beginFrom = -1;
-          beginTo = -1;
-          beginQuoteDepth = 0;
-          if (node.from > range.to) return false;
-          return;
-        }
-        if (beginFrom === -1 && node.from > range.to) return false;
-      },
-    });
-
-    if (beginFrom !== -1) {
-      pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, scanLimit));
-    }
-  }
-
-  regions.sort((a, b) => a.contentFrom - b.contentFrom);
-  return regions;
+  return collectVisibleMathRegionsImpl(state, visibleRanges, findMathRegion);
 }

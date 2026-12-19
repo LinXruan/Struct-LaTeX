@@ -7,8 +7,8 @@ import { CompiledRuleSet } from "../input/ruleCompiler";
 import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
 import {
-  extractBlockquotePrefix,
   flattenMultilineInsertForBlockquote,
+  getLineBlockquoteInfo,
 } from "./blockquoteContext";
 import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
 
@@ -72,9 +72,9 @@ function dispatchInputAction(
   const from = Math.max(0, pos - docDeleteBefore);
   const to = Math.min(view.state.doc.length, pos + action.deleteAfter);
   const fromLine = view.state.doc.lineAt(from);
-  const quotePrefix = extractBlockquotePrefix(fromLine.text);
+  const quotePrefixLen = getLineBlockquoteInfo(fromLine.text).prefixLen;
   const effective =
-    quotePrefix.length > 0 && from >= fromLine.from + quotePrefix.length
+    quotePrefixLen > 0 && from >= fromLine.from + quotePrefixLen
       ? flattenMultilineInsertForBlockquote(action.insert, action.cursorOffset)
       : { insert: action.insert, cursorOffset: action.cursorOffset };
   const anchor = from + effective.cursorOffset;

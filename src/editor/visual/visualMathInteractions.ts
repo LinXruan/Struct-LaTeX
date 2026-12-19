@@ -173,6 +173,13 @@ class VisualMathInteractionPlugin {
     this.pendingDragCleanup = null;
   }
 
+  private resetPointerIntent(isClick: boolean): void {
+    if (isClick) return;
+    this.clearPendingDrag();
+    this.runtime.clearPendingClick(this.view);
+    this.runtime.setWantsFocus(this.view, false);
+  }
+
   private interceptMathPointer(event: MouseEvent, isClick: boolean): void {
     if (!this.options.isEnabled() || event.button !== 0) return;
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -209,22 +216,27 @@ class VisualMathInteractionPlugin {
       ? null
       : target.closest(".sl-passive-math, .math, .math-block");
     if (!mathEl) {
-      if (!isClick) {
-        this.clearPendingDrag();
-        this.runtime.clearPendingClick(this.view);
-        this.runtime.setWantsFocus(this.view, false);
-      }
+      this.resetPointerIntent(isClick);
       return;
     }
 
     const region = resolveRegionFromClickedMathEl(this.view, mathEl, event.clientX, event.clientY);
-    if (!region) return;
+    if (!region) {
+      this.resetPointerIntent(isClick);
+      return;
+    }
     const activeSourceRange = this.view.state.field(this.visualField, false)?.sourceRange ?? null;
-    if (isRegionCoveredBySourceRange(region, activeSourceRange)) return;
+    if (isRegionCoveredBySourceRange(region, activeSourceRange)) {
+      this.resetPointerIntent(isClick);
+      return;
+    }
 
     const parseAmbiguousBars = this.options.bridgeConfig.getParseAmbiguousBars();
     const tree = analyzeMathRegion(this.view.state, region, { parseAmbiguousBars }).tree;
-    if (!canRenderVisualTree(tree)) return;
+    if (!canRenderVisualTree(tree)) {
+      this.resetPointerIntent(isClick);
+      return;
+    }
 
     event.preventDefault();
     event.stopPropagation();
