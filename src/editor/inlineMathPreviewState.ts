@@ -1,6 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { convertSourceForMathJaxRender } from "../input/dialectConverter";
 import { InlineMathPreviewPosition } from "../input/types";
+import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
 import { findMathRegion, isInCodeOrFrontmatter } from "./mathRegion";
 
 export interface InlineMathPreviewTarget {
@@ -90,7 +91,11 @@ export function resolveInlineMathPreviewTarget(
   const region = findMathRegion(state, pos);
   if (!region || region.isBlock) return null;
 
-  const rawSource = state.doc.sliceString(region.contentFrom, region.contentTo).trim();
+  const quoteDepth = getBlockquoteDepth(state.doc.lineAt(region.blockFrom).text);
+  const rawSource = maskContinuationQuotePrefixes(
+    state.doc.sliceString(region.contentFrom, region.contentTo),
+    quoteDepth
+  ).trim();
   if (rawSource.length === 0) return null;
 
   const tex = convertSourceForMathJaxRender(rawSource);

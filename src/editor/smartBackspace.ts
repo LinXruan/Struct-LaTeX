@@ -83,13 +83,12 @@ function tryDispatchTriggerDelete(
     return executeSmartBackspace(view, parseAmbiguousBars, visualMode);
   }
 
-  const { state } = view;
   const contentFrom = analyzed.region.contentFrom;
   const contentTo = analyzed.region.contentTo;
   const trigFrom = Math.max(contentFrom, pos - docDeleteBefore);
   const trigTo = Math.min(contentTo, pos + docDeleteAfter);
 
-  const mathSource = state.doc.sliceString(contentFrom, contentTo);
+  const mathSource = analyzed.tree.source;
   const relTrigFrom = trigFrom - contentFrom;
   const relTrigTo = trigTo - contentFrom;
   const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);

@@ -7,6 +7,7 @@ import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
 import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
+import { extractBlockquotePrefix } from "./blockquoteContext";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
 import { runMathInputTriggers } from "./mathTriggerRunner";
@@ -36,20 +37,28 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
   const doc = state.doc;
   const exitPos = region.blockFrom;
   const startLine = doc.lineAt(exitPos);
-  const beforeOnLine = doc.sliceString(startLine.from, exitPos);
+  const quotePrefix = extractBlockquotePrefix(startLine.text);
+  const contentStart = startLine.from + quotePrefix.length;
+  const effectiveLineStart = exitPos >= contentStart ? contentStart : startLine.from;
+  const beforeOnLine = doc.sliceString(effectiveLineStart, exitPos);
 
   if (region.isBlock) {
     if (beforeOnLine.trim().length === 0) {
       if (startLine.number > 1) {
         return { kind: "move", anchor: doc.line(startLine.number - 1).to };
       }
-      return { kind: "insert", pos: startLine.from, text: "\n", anchor: 0 };
+      return {
+        kind: "insert",
+        pos: startLine.from,
+        text: `${quotePrefix}\n`,
+        anchor: startLine.from + quotePrefix.length,
+      };
     }
-    return { kind: "insert", pos: exitPos, text: "\n", anchor: exitPos };
+    return { kind: "insert", pos: exitPos, text: `\n${quotePrefix}`, anchor: exitPos };
   }
 
   let beforeSpace = exitPos;
-  while (beforeSpace > startLine.from) {
+  while (beforeSpace > effectiveLineStart) {
     const ch = doc.sliceString(beforeSpace - 1, beforeSpace);
     if (ch === " " || ch === "\t") {
       beforeSpace--;
@@ -58,8 +67,8 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
     }
   }
 
-  if (beforeSpace === startLine.from) {
-    return { kind: "move", anchor: startLine.from };
+  if (beforeSpace === effectiveLineStart) {
+    return { kind: "move", anchor: effectiveLineStart };
   }
   if (beforeSpace < exitPos) {
     return { kind: "move", anchor: beforeSpace };
@@ -67,7 +76,7 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
   return { kind: "insert", pos: exitPos, text: " ", anchor: exitPos };
 }
 
-function resolveMathBlockExit(state: EditorState, region: MathRegion): JumpAction | null {
+export function resolveMathBlockExit(state: EditorState, region: MathRegion): JumpAction | null {
   if (!region.isClosed) return null;
 
   const doc = state.doc;
@@ -75,14 +84,27 @@ function resolveMathBlockExit(state: EditorState, region: MathRegion): JumpActio
 
   if (region.isBlock) {
     const endLine = doc.lineAt(exitPos);
+    const quotePrefix = extractBlockquotePrefix(endLine.text);
     const restOfLine = doc.sliceString(exitPos, endLine.to);
     if (restOfLine.trim().length === 0) {
       if (endLine.number < doc.lines) {
-        return { kind: "move", anchor: doc.line(endLine.number + 1).from };
+        const nextLine = doc.line(endLine.number + 1);
+        const nextPrefix = quotePrefix.length > 0 ? extractBlockquotePrefix(nextLine.text) : "";
+        return { kind: "move", anchor: nextLine.from + nextPrefix.length };
       }
-      return { kind: "insert", pos: endLine.to, text: "\n", anchor: endLine.to + 1 };
+      return {
+        kind: "insert",
+        pos: endLine.to,
+        text: `\n${quotePrefix}`,
+        anchor: endLine.to + 1 + quotePrefix.length,
+      };
     }
-    return { kind: "insert", pos: exitPos, text: "\n", anchor: exitPos + 1 };
+    return {
+      kind: "insert",
+      pos: exitPos,
+      text: `\n${quotePrefix}`,
+      anchor: exitPos + 1 + quotePrefix.length,
+    };
   }
 
   let afterSpace = exitPos;
@@ -185,7 +207,7 @@ function tryDispatchTriggerJump(
   const trigTo = Math.min(contentTo, pos + docDeleteAfter);
   const removedLen = trigTo - trigFrom;
 
-  const mathSource = state.doc.sliceString(contentFrom, contentTo);
+  const mathSource = analyzed.tree.source;
   const relTrigFrom = trigFrom - contentFrom;
   const relTrigTo = trigTo - contentFrom;
   let targetCleanRelPos: number | null;

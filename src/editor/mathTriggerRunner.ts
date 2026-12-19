@@ -51,15 +51,16 @@ export function runMathInputTriggers(
   const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
   if (!analyzed) return false;
 
+  const relPos = pos - analyzed.region.contentFrom;
   const ctx = buildRuleContext({
     key: text,
-    before: state.doc.sliceString(analyzed.region.contentFrom, pos),
-    after: state.doc.sliceString(pos, analyzed.region.contentTo),
+    before: analyzed.tree.source.slice(0, relPos),
+    after: analyzed.tree.source.slice(relPos),
     inMath: true,
     inBlockMath: analyzed.region.isBlock,
     inCode: false,
     tree: analyzed.tree,
-    relPos: pos - analyzed.region.contentFrom,
+    relPos,
   });
 
   const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);

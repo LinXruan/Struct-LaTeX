@@ -205,7 +205,9 @@ class VisualMathInteractionPlugin {
       return;
     }
 
-    const mathEl = target.closest(".sl-passive-math, .math, .math-block");
+    const mathEl = target.closest(".cm-callout")
+      ? null
+      : target.closest(".sl-passive-math, .math, .math-block");
     if (!mathEl) {
       if (!isClick) {
         this.clearPendingDrag();

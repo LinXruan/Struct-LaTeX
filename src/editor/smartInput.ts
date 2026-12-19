@@ -6,6 +6,10 @@ import { keyboardEventToCombo } from "../input/keybindUtils";
 import { CompiledRuleSet } from "../input/ruleCompiler";
 import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
+import {
+  extractBlockquotePrefix,
+  flattenMultilineInsertForBlockquote,
+} from "./blockquoteContext";
 import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
 
 const CHORD_TIMEOUT_MS = 1200;
@@ -34,8 +38,8 @@ function buildContextPair(state: EditorState, pos: number, key: string, parseAmb
   const mathCtx = analyzed
     ? buildRuleContext({
         key,
-        before: state.doc.sliceString(analyzed.region.contentFrom, pos),
-        after: state.doc.sliceString(pos, analyzed.region.contentTo),
+        before: analyzed.tree.source.slice(0, pos - analyzed.region.contentFrom),
+        after: analyzed.tree.source.slice(pos - analyzed.region.contentFrom),
         inMath: true,
         inBlockMath: analyzed.region.isBlock,
         inCode: false,
@@ -67,10 +71,16 @@ function dispatchInputAction(
   const docDeleteBefore = Math.max(0, action.replaceLength - pendingKeyLength);
   const from = Math.max(0, pos - docDeleteBefore);
   const to = Math.min(view.state.doc.length, pos + action.deleteAfter);
-  const anchor = from + action.cursorOffset;
+  const fromLine = view.state.doc.lineAt(from);
+  const quotePrefix = extractBlockquotePrefix(fromLine.text);
+  const effective =
+    quotePrefix.length > 0 && from >= fromLine.from + quotePrefix.length
+      ? flattenMultilineInsertForBlockquote(action.insert, action.cursorOffset)
+      : { insert: action.insert, cursorOffset: action.cursorOffset };
+  const anchor = from + effective.cursorOffset;
 
   view.dispatch({
-    changes: { from, to, insert: action.insert },
+    changes: { from, to, insert: effective.insert },
     selection: { anchor },
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
