@@ -1,7 +1,7 @@
 {
   "id": "struct-latex",
   "name": "Struct LaTeX",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "minAppVersion": "1.4.0",
   "description": "Structure-aware LaTeX editing.",
   "author": "LinXruan",
