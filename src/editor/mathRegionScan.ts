@@ -153,6 +153,17 @@ export function finalizeMathRegion(
   return { blockFrom: beginFrom, blockTo, contentFrom, contentTo, isBlock, isClosed };
 }
 
+function isNonMathBreakNode(
+  doc: Text,
+  from: number,
+  to: number,
+  name: string,
+  beginQuoteDepth: number
+): boolean {
+  if (isMathTokenName(name)) return false;
+  return !isQuotePrefixNode(doc, from, to, name, beginQuoteDepth);
+}
+
 export function findTreeMathRegion(state: EditorState, pos: number): MathRegion | null {
   if (!isPosInsideMathTree(state, pos)) return null;
 
@@ -172,7 +183,9 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
     from: windowFrom,
     to: windowTo,
     enter(node) {
-      if (node.name === "Document") return;
+      // Skip non-leaf container wrappers (`Document`, `HyperMD-quote_*`, `HyperMD-math`, etc.)
+      // so the scan operates purely on HyperMD's flat leaf token stream.
+      if (node.node.firstChild !== null) return;
 
       const name = node.name;
       if (node.to <= pos) {
@@ -182,8 +195,7 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
           beginQuoteDepth = getBlockquoteDepth(doc.lineAt(node.from).text);
         } else if (
           isMathEndName(name) ||
-          (!isMathTokenName(name) &&
-            !(beginFrom !== -1 && isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)))
+          (beginFrom !== -1 && isNonMathBreakNode(doc, node.from, node.to, name, beginQuoteDepth))
         ) {
           beginFrom = -1;
           beginTo = -1;
@@ -202,8 +214,7 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
         }
         if (
           isMathBeginName(name) ||
-          (!isMathTokenName(name) &&
-            !(beginFrom !== -1 && isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)))
+          (beginFrom !== -1 && isNonMathBreakNode(doc, node.from, node.to, name, beginQuoteDepth))
         ) {
           abortedAfterPos = true;
           return false;
@@ -256,7 +267,7 @@ export function collectVisibleMathRegions(
       from: scanFrom,
       to: scanLimit,
       enter(node) {
-        if (node.name === "Document") return;
+        if (node.node.firstChild !== null) return;
         const name = node.name;
         if (isMathBeginName(name)) {
           if (node.from > range.to) return false;
@@ -273,10 +284,7 @@ export function collectVisibleMathRegions(
           if (node.to > range.to) return false;
           return;
         }
-        if (beginFrom !== -1 && !isMathTokenName(name)) {
-          if (isQuotePrefixNode(doc, node.from, node.to, name, beginQuoteDepth)) {
-            return;
-          }
+        if (beginFrom !== -1 && isNonMathBreakNode(doc, node.from, node.to, name, beginQuoteDepth)) {
           pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, node.from));
           beginFrom = -1;
           beginTo = -1;

@@ -583,3 +583,242 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     assert.equal(resolveRegionFromClickedMathEl(mockQuoteView, quoteEl, 10, 10), null);
   });
 });
+
+const NESTED_NODE_SET = new NodeSet([
+  NodeType.none,
+  NodeType.define({ id: 1, name: "Document", top: true }),
+  NodeType.define({ id: 2, name: "HyperMD-callout_HyperMD-quote_HyperMD-quote-1" }),
+  NodeType.define({ id: 3, name: "HyperMD-quote_HyperMD-quote-1_HyperMD-quote-lazy" }),
+  NodeType.define({ id: 4, name: "HyperMD-quote_HyperMD-quote-2_HyperMD-quote-lazy" }),
+  NodeType.define({ id: 5, name: "HyperMD-math" }),
+  NodeType.define({ id: 6, name: "formatting_formatting-quote_formatting-quote-1_quote_quote-1" }),
+  NodeType.define({ id: 7, name: "formatting_formatting-math_formatting-math-begin_keyword_math_math-block" }),
+  NodeType.define({ id: 8, name: "formatting_formatting-math_formatting-math-end_keyword_math_math-" }),
+  NodeType.define({ id: 9, name: "math" }),
+  NodeType.define({ id: 10, name: "math_tag" }),
+  NodeType.define({ id: 11, name: "bracket_math" }),
+  NodeType.define({ id: 12, name: "quote_quote-1" }),
+]);
+
+/**
+ * Emulates real Obsidian HyperMD's nested Lezer tree where each blockquote/callout/math
+ * line is wrapped in a non-leaf `HyperMD-*` container node whose children are leaf tokens.
+ */
+function buildNestedHyperMdTree(docText: string): Tree {
+  const buffer: number[] = [];
+  const lines = docText.split("\n");
+  let offset = 0;
+  let inBlockMath = false;
+
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    const lineFrom = offset;
+    const lineTo = offset + line.length;
+    const info = getLineBlockquoteInfo(line);
+    const children: SpanSpec[] = [];
+    let pos = 0;
+
+    if (info.prefixLen > 0) {
+      // Real Obsidian tokenizes continuation `> ` inside multiline `$$...$$` as `math`
+      children.push({
+        typeId: inBlockMath ? 9 : 6,
+        from: lineFrom,
+        to: lineFrom + info.prefixLen,
+      });
+      pos = info.prefixLen;
+    }
+
+    while (pos < line.length) {
+      if (inBlockMath) {
+        const endIdx = line.indexOf("$$", pos);
+        if (endIdx !== -1) {
+          if (endIdx > pos) {
+            children.push({ typeId: 9, from: lineFrom + pos, to: lineFrom + endIdx });
+          }
+          children.push({ typeId: 8, from: lineFrom + endIdx, to: lineFrom + endIdx + 2 });
+          inBlockMath = false;
+          pos = endIdx + 2;
+        } else {
+          children.push({ typeId: 9, from: lineFrom + pos, to: lineTo });
+          pos = line.length;
+        }
+        continue;
+      }
+
+      if (line.startsWith("$$", pos)) {
+        const closeIdx = line.indexOf("$$", pos + 2);
+        if (closeIdx !== -1) {
+          children.push({ typeId: 7, from: lineFrom + pos, to: lineFrom + pos + 2 });
+          if (closeIdx > pos + 2) {
+            children.push({ typeId: 9, from: lineFrom + pos + 2, to: lineFrom + closeIdx });
+          }
+          children.push({ typeId: 8, from: lineFrom + closeIdx, to: lineFrom + closeIdx + 2 });
+          pos = closeIdx + 2;
+          continue;
+        }
+        children.push({ typeId: 7, from: lineFrom + pos, to: lineFrom + pos + 2 });
+        inBlockMath = true;
+        pos += 2;
+        continue;
+      }
+
+      if (info.prefixLen > 0 && line.slice(pos).trim().length > 0) {
+        children.push({ typeId: 12, from: lineFrom + pos, to: lineTo });
+      }
+      pos = line.length;
+    }
+
+    if (children.length > 0) {
+      const isCalloutHeader = info.depth === 1 && /^\s*\[!/.test(line.slice(info.prefixLen));
+      const wrapperTypeId = isCalloutHeader
+        ? 2
+        : info.depth >= 2
+          ? 4
+          : info.depth === 1
+            ? 3
+            : 5;
+      for (const c of children) {
+        buffer.push(c.typeId, c.from, c.to, 4);
+      }
+      buffer.push(wrapperTypeId, lineFrom, lineTo, 4 + children.length * 4);
+    }
+
+    offset = lineTo + 1;
+  }
+
+  return Tree.build({
+    buffer,
+    nodeSet: NESTED_NODE_SET,
+    topID: 1,
+    length: docText.length,
+  });
+}
+
+class FakeNestedHyperMdParser extends Parser {
+  createParse(input: Input): PartialParse {
+    const text = input.read(0, input.length);
+    return {
+      parsedPos: input.length,
+      stoppedAt: null,
+      advance: () => buildNestedHyperMdTree(text),
+      stopAt: () => undefined,
+    };
+  }
+}
+
+const NESTED_HYPER_MD_LANG = new Language(
+  defineLanguageFacet(),
+  new FakeNestedHyperMdParser(),
+  [],
+  "hypermd-nested"
+);
+
+function makeNestedState(doc: string, cursor = 0): EditorState {
+  return EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(cursor),
+    extensions: [NESTED_HYPER_MD_LANG, language.of(NESTED_HYPER_MD_LANG)],
+  });
+}
+
+function makeNestedMockView(
+  doc: string,
+  cursor: number
+): { view: EditorView; getState: () => EditorState } {
+  let state = makeNestedState(doc, cursor);
+  const view = {
+    composing: false,
+    get state() {
+      return state;
+    },
+    dispatch(spec: TransactionSpec) {
+      state = state.update(spec).state;
+    },
+  } as unknown as EditorView;
+  return { view, getState: () => state };
+}
+
+describe("Real Obsidian Nested HyperMD Container & Lazy Continuation Regression (PLAN 67)", () => {
+  it("recognizes multiline Callout & nested blockquote math inside HyperMD line-wrapper containers", () => {
+    const doc = "> [!note] Title\n> $$\n> \\frac{a}{b}\n> $$";
+    const fracPos = doc.indexOf("\\frac");
+    const fracEnd = doc.indexOf("{b}") + 3;
+    const closeLinePos = doc.lastIndexOf("$$");
+
+    for (const pos of [doc.indexOf("$$") + 2, fracPos, fracEnd, closeLinePos]) {
+      const state = makeNestedState(doc, pos);
+      const region = findMathRegion(state, pos);
+      assert.ok(region, `findMathRegion should match at pos ${pos}`);
+      assert.equal(region.isBlock, true);
+      assert.equal(region.blockFrom, doc.indexOf("$$"));
+      assert.equal(region.blockTo, doc.length);
+      assert.equal(region.contentFrom, doc.indexOf("$$") + 2);
+      assert.equal(region.contentTo, closeLinePos);
+    }
+
+    const visible = collectVisibleMathRegions(makeNestedState(doc, fracPos), [{ from: 0, to: doc.length }]);
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0].blockFrom, doc.indexOf("$$"));
+    assert.equal(visible[0].blockTo, doc.length);
+
+    // Nested blockquote `> > $$ ... > > $$`
+    const nested = "> > $$\n> > \\frac{a}{b}\n> > $$";
+    const nestedPos = nested.indexOf("\\frac");
+    const nestedState = makeNestedState(nested, nestedPos);
+    const nestedRegion = findMathRegion(nestedState, nestedPos);
+    assert.ok(nestedRegion);
+    assert.equal(nestedRegion.blockFrom, nested.indexOf("$$"));
+    assert.equal(nestedRegion.blockTo, nested.length);
+    assert.equal(collectVisibleMathRegions(nestedState, [{ from: 0, to: nested.length }]).length, 1);
+  });
+
+  it("handles smartJump exit and smartBackspace structural/empty-block cleanup in nested HyperMD Callouts", () => {
+    // 1. Tab on closing line `> |$$` exits to `\n> `
+    const doc = "> [!note] Title\n> $$\n> \\frac{a}{b}\n> $$";
+    const closePos = doc.lastIndexOf("$$");
+    const jumpView = makeNestedMockView(doc, closePos);
+    assert.equal(executeSmartJump(jumpView.view, true, "rightSingle"), true);
+    assert.equal(jumpView.getState().doc.toString(), "> [!note] Title\n> $$\n> \\frac{a}{b}\n> $$\n> ");
+
+    // 2. Backspace on `> \frac{a}{b}|` structurally deletes `\frac{a}{b}`
+    const delView = makeNestedMockView(doc, doc.indexOf("{b}") + 3);
+    assert.equal(executeSmartBackspace(delView.view, true), true);
+    assert.equal(delView.getState().doc.toString(), "> [!note] Title\n> $$\n> \n> $$");
+
+    // 3. Backspace on empty multiline block `> $$\n> |\n> $$` removes entire block cleanly
+    const emptyDoc = "> [!note] Title\n> $$\n> \n> $$";
+    const emptyCursor = emptyDoc.indexOf("> \n> $$") + 2;
+    const emptyView = makeNestedMockView(emptyDoc, emptyCursor);
+    assert.equal(executeSmartBackspace(emptyView.view, true), true);
+    assert.equal(emptyView.getState().doc.toString(), "> [!note] Title\n> ");
+    assert.equal(emptyView.getState().selection.main.head, "> [!note] Title\n> ".length);
+  });
+
+  it("flattens smartInput rules on Callout lazy continuation lines without splitting the Callout", () => {
+    const compiled = compileRules(createDefaultRules("zh"));
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compiled,
+      getDialect: () => "latex",
+      getParseAmbiguousBars: () => true,
+    };
+
+    // Lazy continuation line: 1st `$` -> `$|$`, 2nd `$` -> `$$|$$` (single-line, no `\n\n` split)
+    const lazyDoc = "> [!note] Title\n> first line\n";
+    const lazyView = makeMockView(lazyDoc, lazyDoc.length);
+    assert.equal(tryExecuteSmartInputAuto(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
+    assert.equal(lazyView.getState().doc.toString(), "> [!note] Title\n> first line\n$$");
+    assert.equal(tryExecuteSmartInputAuto(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
+    assert.equal(lazyView.getState().doc.toString(), "> [!note] Title\n> first line\n$$$$");
+
+    // Multiline matrix `mb22` on lazy continuation line flattens cleanly
+    const mbLazyDoc = "> [!note] Title\n> first line\n$$mb2$$";
+    const mbLazyPos = mbLazyDoc.indexOf("mb2") + 3;
+    const mbLazyView = makeMockView(mbLazyDoc, mbLazyPos);
+    assert.equal(tryExecuteSmartInputAuto(mbLazyView.view, mbLazyPos, "2", provider), true);
+    assert.equal(
+      mbLazyView.getState().doc.toString(),
+      "> [!note] Title\n> first line\n$$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$"
+    );
+  });
+});

@@ -9,6 +9,7 @@ import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
 import {
   flattenMultilineInsertForBlockquote,
   getLineBlockquoteInfo,
+  isPosInBlockquote,
 } from "./blockquoteContext";
 import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
 
@@ -73,10 +74,12 @@ function dispatchInputAction(
   const to = Math.min(view.state.doc.length, pos + action.deleteAfter);
   const fromLine = view.state.doc.lineAt(from);
   const quotePrefixLen = getLineBlockquoteInfo(fromLine.text).prefixLen;
-  const effective =
-    quotePrefixLen > 0 && from >= fromLine.from + quotePrefixLen
-      ? flattenMultilineInsertForBlockquote(action.insert, action.cursorOffset)
-      : { insert: action.insert, cursorOffset: action.cursorOffset };
+  const inBlockquoteContent =
+    (quotePrefixLen > 0 && from >= fromLine.from + quotePrefixLen) ||
+    (quotePrefixLen === 0 && isPosInBlockquote(view.state, from));
+  const effective = inBlockquoteContent
+    ? flattenMultilineInsertForBlockquote(action.insert, action.cursorOffset)
+    : { insert: action.insert, cursorOffset: action.cursorOffset };
   const anchor = from + effective.cursorOffset;
 
   view.dispatch({

@@ -80,21 +80,11 @@ export function findEmptyMathBlockDeleteSpan(
   if (isInCodeContext(state, pos)) return null;
 
   const doc = state.doc;
-  const docLen = doc.length;
 
   // Case 1: `$|$` (inline empty pair, not adjacent to another `$` or a block math delimiter)
-  if (
-    pos >= 1 &&
-    pos < docLen &&
-    doc.sliceString(pos - 1, pos + 1) === "$$" &&
-    (pos < 2 || doc.sliceString(pos - 2, pos - 1) !== "$") &&
-    (pos + 1 >= docLen || doc.sliceString(pos + 1, pos + 2) !== "$") &&
-    !isBlockMathDelimAt(state, pos)
-  ) {
-    // Exclude escaped `\$`
-    if (pos < 2 || doc.sliceString(pos - 2, pos - 1) !== "\\") {
-      return { from: pos - 1, to: pos + 1 };
-    }
+  const emptyInline = findEmptyInlinePairRegion(state, pos);
+  if (emptyInline) {
+    return { from: emptyInline.blockFrom, to: emptyInline.blockTo };
   }
 
   // Case 2: standalone unclosed `$$|` on its own line (neither closing nor opening a closed block)
