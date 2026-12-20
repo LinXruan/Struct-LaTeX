@@ -1,32 +1,28 @@
-# Gemini Desktop 工作模式与间接控制台说明 (v2.2)
+# Gemini Desktop 工作模式与间接控制台说明 (v2.5)
 
 当 Gemini 运行在仅具备本地文件读写权限的桌面模式时，通过本地桥接器 `tools/gemini-console/` 间接执行预设验证指令与 PowerShell 命令。
 
 ## 1. 用户启动方式
 
-1. 打开 `tools\gemini-console\`，双击 **`start_console.bat`** 保持窗口开启（已内置单实例 PID 锁，防止重复启动竞态）。
-2. 不需要时关闭窗口或按 `Ctrl+C`，Gemini 即刻失去本机命令执行通道。
-3. `tools/` 已在 `.gitignore` 中忽略，控制台文件、审计日志（`history.jsonl`）与完整日志不会污染 Git 提交。
+略
 
 ## 2. Gemini 省 Token 调用协议
 
-1. **写入请求**：修改 `tools/gemini-console/request.json`，每次必须使用**新的唯一 `id`**（如 `"20261219-002"`）。若 JSON 格式非法或缺少 `id`，超过 500ms 后会在 `status.json` 中回传 `status: "rejected"`。
-2. **先读轻量状态**：优先读取 **`tools/gemini-console/status.json`**（约 200 字节 / ~60 Token），核对：
-   - `request_id` 与刚发出的 `id` 一致；
-   - `status` 为终态（`success` / `failed` / `timeout` / `rejected`）。
-3. **按需读详单**：
-   - 若 `need_read_response` 为 `false`（例如 `ping` / `verify` / `test` / `build` 成功），直接采信 `status.json` 的 `summary`，**无需再读 `response.md`**；
-   - 若 `need_read_response` 为 `true`（失败或查询类命令如 `git_info`、`ps`），再读取 **`tools/gemini-console/response.md`**（上限 80 行 / 5,000 字符，已自动按时间序合并 stdout/stderr、去 ANSI 与折叠 `node_modules` 堆栈）；
-   - 如需查阅被截断的原始长日志，使用行号切片读取 `tools/gemini-console/last_full.log`。
-4. **等待策略**：轻命令（`ping` / `git_info` / `ps` 短脚本）等 1~2 秒再查；重命令（`verify` / `test` / `build`）一次等够 5~6 秒再查（`verify` 会在每步完成时刷新 `status.json` 进度），避免高频轮询消耗上下文 Token。
+1. **首选一键调用（1 条命令完成发包 + 轮询 + 回读）**：
+   - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify skip=lint`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）。
+   - 复杂 JSON / `batch` / 多行 `ps`：`@' ... '@ | node tools/gemini-console/call.mjs --stdin`。
+   - 自动生成唯一 `id`、原子写入 `request.json`、每 `120ms` 轮询 `status.json`，一到终态即刻输出 `status.json`（仅在 `need_read_response: true` 时附带输出 `response.md`）。
+2. **拆步调用（备选）**：
+   - 手动写入 `tools/gemini-console/request.json`（含唯一 `id`），再用 `node tools/gemini-console/wait.mjs <request_id> [timeout_sec]` 等待终态，或直接读取 `status.json` / `response.md`（完整长日志在 `last_full.log`）。
+   - 凡 `need_read_response: false`（`ping` / `restart` / `verify` / `test` / `build` / 健康的 `obs_status` / `obs_launch` / `obs_reload` / `obs_shot` / 全绿 `obs_run` / `obs_clean`），直接采信 `status.json` 的 `summary`，**无需读 `response.md`**。
 
 ### 请求格式示例
 
 ```json
 {
-  "id": "20261219-002",
+  "id": "20261220-002",
   "action": "verify",
-  "params": {},
+  "params": { "skip": ["lint"] },
   "timeout_sec": 90
 }
 ```
@@ -36,15 +32,30 @@
 ### 预设快捷指令（90% 日常场景，自动压缩摘要）
 | `action` | 执行内容 | 说明 |
 | :--- | :--- | :--- |
-| `ping` | 连通性自检 | 返回桥接器版本、Node/PowerShell 路径与 `main.js` 信息（成功时免读 `response.md`） |
+| `ping` | 连通性自检 | 返回桥接器版本、`bridge_pid`、Node/PowerShell 路径与 `main.js` 信息（成功时免读 `response.md`） |
+| `restart` | 语法预检 + 原地重启控制台 | 先执行 `node --check bridge.mjs`（语法有误直接拒绝并保活旧实例），通过后以退出码 `75` 由 `start_console.bat` 原地拉起新版，启动完成自动将 `status.json` 置为 `success` |
+| `batch` | 顺序串联 1~20 个非交互动作 | `params: { "steps": [{ "action": "obs_reload", "params": { "skip_build": true } }, { "action": "obs_run", "params": { "file": "tools/obs-debug/scenarios/smoke.json" } }], "stop_on_error": true }`；全步静默成功时免读 `response.md`；禁止嵌套 `batch`/`restart`/`custom`/`verify` 或高危 `ps` |
+| `history` | 查询最近审计记录 | `params: { "limit": 10 }`（1~50），从 `history.jsonl` 返回最近执行记录 |
 | `typecheck` | `npm run typecheck` | TypeScript 类型检查（成功时极简回传） |
 | `test` | `npm test` | 全量自动化单测（自动汇总通过/失败数） |
 | `lint` | `npm run lint` | ESLint 检查 |
 | `build` | `npm run build` | 生产构建并汇报 `main.js` 大小与时间 |
-| `verify` | `typecheck` → `test` → `lint` → `build` | 修改后一键全检，分步刷新状态，遇错即停并聚焦失败步骤 |
+| `verify` | `typecheck` → `test` → `lint` → `build` | 支持 `params: { "skip": ["lint"], "only": [...], "continue_on_error": true }`，分步刷新状态，默认遇错即停 |
 | `git_info` | `git status --short` + `git log -n 15 --oneline` | 查看改动与最新 `BUILD_TAG` / `PLAN_<n>` 流水号 |
 | `git_diff` | `git diff --stat` 或单文件 diff | 可传 `"params": { "file": "src/main.ts", "staged": true }` |
 | `deploy_pc` | `tools\deploy_pc.bat --no-pause` | 部署到本机 Obsidian 测试库；可传 `"params": { "skip_build": true }` |
+
+### Obsidian 真机自动化调试指令（`tools/obs-debug/cli.mjs`，100% 本地 CDP，不抢鼠标）
+| `action` | 参数示例 | 说明 |
+| :--- | :--- | :--- |
+| `obs_status` | `{}` | 检查测试库、插件、冲突与产物同步；健康时将关键指标压入 `summary` 并免读 `response.md` |
+| `obs_launch` | `{ "restart": false }` | 启动带本机 CDP 端口 `9222` 的 Obsidian（成功时在 `summary` 返回端口/PID 并免读 `response.md`） |
+| `obs_reload` | `{ "skip_build": true }` | 部署并热重载 `struct-latex`（成功时免读 `response.md`） |
+| `obs_inspect` | `{ "no_syntax": false, "brief": false }` | 获取光标/选区、焦点、双渲染与拉长光标诊断 JSON；传 `brief: true` 时仅看 `summary` 免读 `response.md` |
+| `obs_shot` | `{ "selector": "...", "full": false, "freeze_caret": true }` | 局部裁切截图至 `tools/obs-debug/.tmp/`（成功时在 `summary` 返回路径/尺寸/字节数并免读 `response.md`） |
+| `obs_run` | `{ "file": "tools/obs-debug/scenarios/smoke.json" }` 或 `{ "scenario": { ... } }` | 运行声明式真机回归剧本（全绿零报错时免读 `response.md`，失败时输出完整失败步骤） |
+| `obs_cmd` | `{ "args": ["sandbox", "set", "$x+<|>1$"] }` | 安全透传 `cli.mjs` 已注册子命令（`shell: false`，无转义/注入风险） |
+| `obs_clean` | `{}` | 关闭并硬删沙盒笔记 `_sl_debug_sandbox.md` 且清空临时截图目录（成功时免读 `response.md`） |
 
 ### 通用通道（10% 灵活场景）
 | `action` | 参数示例 | 安全机制 |

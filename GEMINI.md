@@ -46,7 +46,7 @@
 ## 4. 修改后检查
 
 1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖。
-2. 涉及编辑器行为改动时，将 `manifest.json`、`main.js` 与 `styles.css` 同步至测试仓库并在真实 Obsidian 中实测对应场景，确认控制台零报错且不破坏原生输入、缩进、撤销栈与 IME。
+2. 涉及编辑器行为改动时，使用 `tools/obs-debug/cli.mjs`（本地 CDP，不抢鼠标，仅限 `TestObsidian`）完成构建部署、插件热重载与真机冒烟剧本验证（或将 `manifest.json`、`main.js` 与 `styles.css` 同步至测试仓库并在真实 Obsidian 中实测），确认控制台零报错且不破坏原生输入、缩进、撤销栈与 IME。
 3. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
 
 ## 5. 版本管理与提交规范
