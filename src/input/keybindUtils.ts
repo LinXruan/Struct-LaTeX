@@ -55,6 +55,13 @@ function normalizeMainKey(rawKey: string): string | null {
   return null;
 }
 
+function splitComboTokens(raw: string): string[] {
+  const trimmed = raw === " " ? " " : raw.trim();
+  if (trimmed === " " || trimmed === "+") return [trimmed];
+  if (trimmed.endsWith("++")) return [...trimmed.slice(0, -2).split("+"), "+"];
+  return trimmed.split("+");
+}
+
 /**
  * Normalizes a single key combination like `alt+f` or `ctrl+shift+m` into canonical form.
  * Returns `null` if the input is empty, contains only modifiers, or has an invalid key.
@@ -62,7 +69,7 @@ function normalizeMainKey(rawKey: string): string | null {
 export function normalizeKeyCombo(raw: string): string | null {
   if (!raw || raw.trim().length === 0) return null;
 
-  const parts = raw === " " ? [" "] : raw.split("+");
+  const parts = splitComboTokens(raw);
   const mods = new Set<string>();
   let mainKey: string | null = null;
 
@@ -148,6 +155,31 @@ export function keyboardEventToCombo(ev: KeyEventLike, isMac = false): string | 
   return mods.length > 0 ? `${mods.join("+")}+${mainKey}` : mainKey;
 }
 
+/**
+ * Normalizes a combo for runtime matching on the current platform.
+ * On non-macOS platforms, `Ctrl` and `Mod` refer to the same physical Control key.
+ */
+export function normalizeComboForPlatform(combo: string, isMac = false): string {
+  const norm = normalizeKeyCombo(combo);
+  if (!norm || isMac) return norm ?? combo;
+
+  const parts = splitComboTokens(norm);
+  if (parts.length <= 1) return norm;
+  const mainKey = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1).map((m) => (m === "Ctrl" ? "Mod" : m)));
+  const orderedMods = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return orderedMods.length > 0 ? `${orderedMods.join("+")}+${mainKey}` : mainKey;
+}
+
+/**
+ * Returns equivalent lookup keys for a pressed combo on the current platform so rules
+ * authored with `Ctrl+...` still match `keyboardEventToCombo(..., false)` (`Mod+...`).
+ */
+export function expandPlatformComboVariants(combo: string, isMac = false): string[] {
+  if (isMac || !combo.startsWith("Mod+")) return [combo];
+  return [combo, `Ctrl+${combo.slice(4)}`];
+}
+
 export function resolveFeatureKeybind(raw: string | undefined, defaultKey: string): string {
   return normalizeKeyCombo(raw ?? "") ?? defaultKey;
 }
@@ -158,7 +190,10 @@ export function matchesKeyEventCombo(
   defaultKey: string,
   isMac = false
 ): boolean {
-  const target = resolveFeatureKeybind(configuredKey, defaultKey);
+  const target = normalizeComboForPlatform(
+    resolveFeatureKeybind(configuredKey, defaultKey),
+    isMac
+  );
   const pressed = keyboardEventToCombo(ev, isMac);
   return pressed !== null && pressed === target;
 }

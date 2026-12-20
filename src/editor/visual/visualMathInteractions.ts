@@ -131,6 +131,7 @@ export function createBoundaryArrowExtension(
 class VisualMathInteractionPlugin {
   private readonly onMouseDownCapture: (event: MouseEvent) => void;
   private readonly onClickCapture: (event: MouseEvent) => void;
+  private readonly onContentFocus: () => void;
   private pendingDragCleanup: (() => void) | null = null;
   private normalizeScheduled = false;
 
@@ -143,16 +144,20 @@ class VisualMathInteractionPlugin {
     this.runtime.clearViewDestroyed(view);
     void ensureMathJax();
     this.syncClasses(view);
+    this.syncProxyFocus(view);
     this.scheduleActiveNormalization(view, false);
 
     this.onMouseDownCapture = (e) => this.interceptMathPointer(e, false);
     this.onClickCapture = (e) => this.interceptMathPointer(e, true);
+    this.onContentFocus = () => this.syncProxyFocus(view);
     view.contentDOM.addEventListener("mousedown", this.onMouseDownCapture, true);
     view.contentDOM.addEventListener("click", this.onClickCapture, true);
+    view.contentDOM.addEventListener("focus", this.onContentFocus);
   }
 
   update(update: ViewUpdate): void {
     this.syncClasses(update.view);
+    this.syncProxyFocus(update.view);
     const isHistoryNav = update.transactions.some(
       (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
     );
@@ -166,6 +171,7 @@ class VisualMathInteractionPlugin {
     this.clearPendingDrag();
     this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
     this.view.contentDOM.removeEventListener("click", this.onClickCapture, true);
+    this.view.contentDOM.removeEventListener("focus", this.onContentFocus);
   }
 
   private clearPendingDrag(): void {
@@ -282,6 +288,21 @@ class VisualMathInteractionPlugin {
     const val = view.state.field(this.visualField, false);
     view.dom.classList.toggle("sl-visual-active", Boolean(val?.active));
     view.dom.classList.toggle("sl-visual-block-active", Boolean(val?.hasBlockWidget));
+  }
+
+  /**
+   * Synchronously hands focus from CM6 `contentDOM` to the active visual input proxy so rapid
+   * keystrokes never leak into `contentDOM` outside the closing math delimiter.
+   */
+  private syncProxyFocus(view: EditorView): void {
+    const val = view.state.field(this.visualField, false);
+    if (!val?.active || view.state.readOnly) return;
+    if (view.dom.ownerDocument.activeElement !== view.contentDOM) return;
+    const proxy = view.contentDOM.querySelector<HTMLTextAreaElement>(`.${VISUAL_PROXY_CLASS}`);
+    if (!proxy || !proxy.isConnected) return;
+    this.runtime.ensureFocusBridge(view);
+    this.runtime.setWantsFocus(view, true);
+    proxy.focus({ preventScroll: true });
   }
 
   private scheduleActiveNormalization(view: EditorView, fromDocChange: boolean): void {

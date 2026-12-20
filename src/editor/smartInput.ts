@@ -2,7 +2,7 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { buildRuleContext } from "../input/contextBuilder";
-import { keyboardEventToCombo } from "../input/keybindUtils";
+import { expandPlatformComboVariants, keyboardEventToCombo } from "../input/keybindUtils";
 import { CompiledRuleSet } from "../input/ruleCompiler";
 import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
@@ -141,6 +141,7 @@ export function tryExecuteSmartInputKeydown(
 
   const combo = keyboardEventToCombo(event, provider.isMac);
   if (!combo) return false;
+  const comboVariants = expandPlatformComboVariants(combo, provider.isMac);
 
   const compiled = provider.getCompiledRules();
   const dialect = provider.getDialect();
@@ -155,28 +156,38 @@ export function tryExecuteSmartInputKeydown(
       return true;
     }
     if (now <= pending.expiresAt) {
-      const chord = `${pending.prefix} ${combo}`;
+      const prefixVariants = expandPlatformComboVariants(pending.prefix, provider.isMac);
       const ctxPair = buildContextPair(
         state,
         sel.head,
         "",
         provider.getParseAmbiguousBars?.() ?? true
       );
-      const chordMatch = evaluateHotkey(compiled, ctxPair, chord, dialect, provider.onJsError);
-      if (chordMatch) {
-        event.preventDefault();
-        event.stopPropagation();
-        dispatchInputAction(view, sel.head, 0, chordMatch.action);
-        return true;
+      for (const prefix of prefixVariants) {
+        for (const step of comboVariants) {
+          const chordMatch = evaluateHotkey(
+            compiled,
+            ctxPair,
+            `${prefix} ${step}`,
+            dialect,
+            provider.onJsError
+          );
+          if (chordMatch) {
+            event.preventDefault();
+            event.stopPropagation();
+            dispatchInputAction(view, sel.head, 0, chordMatch.action);
+            return true;
+          }
+        }
       }
     }
   }
 
-  const hasSingleHotkey = compiled.hotkeyRules.has(combo);
-  const hasConfirmRule = compiled.confirmRulesByKey.has(combo);
-  const isChordPrefix = compiled.chordPrefixes.has(combo);
+  const singleHotkeyKeys = comboVariants.filter((c) => compiled.hotkeyRules.has(c));
+  const confirmKeys = comboVariants.filter((c) => compiled.confirmRulesByKey.has(c));
+  const isChordPrefix = comboVariants.some((c) => compiled.chordPrefixes.has(c));
 
-  if (!hasSingleHotkey && !hasConfirmRule && !isChordPrefix) {
+  if (singleHotkeyKeys.length === 0 && confirmKeys.length === 0 && !isChordPrefix) {
     return false;
   }
 
@@ -187,8 +198,8 @@ export function tryExecuteSmartInputKeydown(
     provider.getParseAmbiguousBars?.() ?? true
   );
 
-  if (hasSingleHotkey) {
-    const hotkeyMatch = evaluateHotkey(compiled, ctxPair, combo, dialect, provider.onJsError);
+  for (const key of singleHotkeyKeys) {
+    const hotkeyMatch = evaluateHotkey(compiled, ctxPair, key, dialect, provider.onJsError);
     if (hotkeyMatch) {
       event.preventDefault();
       event.stopPropagation();
@@ -197,8 +208,8 @@ export function tryExecuteSmartInputKeydown(
     }
   }
 
-  if (hasConfirmRule) {
-    const confirmMatch = evaluateConfirmKey(compiled, ctxPair, combo, dialect, provider.onJsError);
+  for (const key of confirmKeys) {
+    const confirmMatch = evaluateConfirmKey(compiled, ctxPair, key, dialect, provider.onJsError);
     if (confirmMatch) {
       event.preventDefault();
       event.stopPropagation();

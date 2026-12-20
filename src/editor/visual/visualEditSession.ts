@@ -376,6 +376,37 @@ export class VisualEditSession {
 
     if (tryExecuteSmartInputAuto(this.view, sel.head, text, this.config.smartInput)) return;
 
+    if (!isPaste && text === "$" && this.tryExitInlineMathOnDollar(sel.head, parseBars)) return;
+
     this.dispatchPlainInsert(sel.head, text);
+  }
+
+  /**
+   * Typing `$` right before the closing delimiter of a non-empty inline formula exits the
+   * formula cleanly instead of inserting a raw `$` that corrupts the math delimiters.
+   */
+  private tryExitInlineMathOnDollar(head: number, parseBars: boolean): boolean {
+    const { region } = this.active;
+    if (region.isBlock || !region.isClosed) return false;
+    if (region.contentFrom >= region.contentTo || head !== region.contentTo) return false;
+
+    const contentBefore = this.view.state.doc.sliceString(region.contentFrom, head);
+    let backslashes = 0;
+    for (let i = contentBefore.length - 1; i >= 0 && contentBefore[i] === "\\"; i--) {
+      backslashes++;
+    }
+    if (backslashes % 2 === 1) return false;
+
+    const tree = analyzeMathRegion(this.view.state, region, {
+      parseAmbiguousBars: parseBars,
+    }).tree;
+    if (isPosInTextOrRawSlot(tree, head - region.contentFrom)) return false;
+
+    this.view.dispatch({
+      selection: { anchor: region.blockTo },
+      scrollIntoView: true,
+      userEvent: "select.struct-latex",
+    });
+    return true;
   }
 }
