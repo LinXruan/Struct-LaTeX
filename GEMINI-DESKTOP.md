@@ -1,4 +1,4 @@
-# Gemini Desktop 工作模式与间接控制台说明 (v2.5)
+# Gemini Desktop 工作模式与间接控制台说明 (v2.6)
 
 当 Gemini 运行在仅具备本地文件读写权限的桌面模式时，通过本地桥接器 `tools/gemini-console/` 间接执行预设验证指令与 PowerShell 命令。
 
@@ -9,12 +9,12 @@
 ## 2. Gemini 省 Token 调用协议
 
 1. **首选一键调用（1 条命令完成发包 + 轮询 + 回读）**：
-   - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify skip=lint`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）。
-   - 复杂 JSON / `batch` / 多行 `ps`：`@' ... '@ | node tools/gemini-console/call.mjs --stdin`。
+   - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify skip=lint`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）；`skip` / `only` / `args` 键会自动按逗号拆分为数组，`timeout_sec` 默认 `90`（范围 `5~300`）。
+   - 复杂 JSON / `batch` / 多行 `ps`：`@' ... '@ | node tools/gemini-console/call.mjs --stdin`（亦支持 `--json '<request_json>'`）。
    - 自动生成唯一 `id`、原子写入 `request.json`、每 `120ms` 轮询 `status.json`，一到终态即刻输出 `status.json`（仅在 `need_read_response: true` 时附带输出 `response.md`）。
 2. **拆步调用（备选）**：
    - 手动写入 `tools/gemini-console/request.json`（含唯一 `id`），再用 `node tools/gemini-console/wait.mjs <request_id> [timeout_sec]` 等待终态，或直接读取 `status.json` / `response.md`（完整长日志在 `last_full.log`）。
-   - 凡 `need_read_response: false`（`ping` / `restart` / `verify` / `test` / `build` / 健康的 `obs_status` / `obs_launch` / `obs_reload` / `obs_shot` / 全绿 `obs_run` / `obs_clean`），直接采信 `status.json` 的 `summary`，**无需读 `response.md`**。
+   - 凡 `need_read_response: false`（成功态的 `ping` / `restart` / `typecheck` / `test` / `lint` / `build` / `verify` / `deploy_pc` / `obs_reload` / `obs_clean`、健康的 `obs_status` / `obs_launch` / `obs_shot`、传 `brief: true` 的 `obs_inspect`、结果 JSON ≤140 字符的 `obs_eval`、全绿 `obs_run`），直接采信 `status.json` 的 `summary`，**无需读 `response.md`**。
 
 ### 请求格式示例
 
@@ -53,8 +53,9 @@
 | `obs_reload` | `{ "skip_build": true }` | 部署并热重载 `struct-latex`（成功时免读 `response.md`） |
 | `obs_inspect` | `{ "no_syntax": false, "brief": false }` | 获取光标/选区、焦点、双渲染与拉长光标诊断 JSON；传 `brief: true` 时仅看 `summary` 免读 `response.md` |
 | `obs_shot` | `{ "selector": "...", "full": false, "freeze_caret": true }` | 局部裁切截图至 `tools/obs-debug/.tmp/`（成功时在 `summary` 返回路径/尺寸/字节数并免读 `response.md`） |
+| `obs_eval` | `{ "expr": "app.workspace..." }` | 在 Obsidian 渲染进程执行诊断 JS 表达式（经 Base64 传给 `cli.mjs eval --b64`，免引号转义）；返回 JSON ≤140 字符时压缩至 `summary` 并免读 `response.md` |
 | `obs_run` | `{ "file": "tools/obs-debug/scenarios/smoke.json" }` 或 `{ "scenario": { ... } }` | 运行声明式真机回归剧本（全绿零报错时免读 `response.md`，失败时输出完整失败步骤） |
-| `obs_cmd` | `{ "args": ["sandbox", "set", "$x+<|>1$"] }` | 安全透传 `cli.mjs` 已注册子命令（`shell: false`，无转义/注入风险） |
+| `obs_cmd` | `{ "args": ["sandbox", "set", "$x+<|>1$"] }` | 安全透传 `cli.mjs` 白名单子命令（`shell: false`）：`health` / `status` / `launch` / `reload` / `sandbox` / `inspect` / `act` / `shot` / `settings` / `mobile` / `eval` / `run` / `clean` / `help` |
 | `obs_clean` | `{}` | 关闭并硬删沙盒笔记 `_sl_debug_sandbox.md` 且清空临时截图目录（成功时免读 `response.md`） |
 
 ### 通用通道（10% 灵活场景）
@@ -62,3 +63,7 @@
 | :--- | :--- | :--- |
 | `ps` | `"params": { "script": "Get-ChildItem src", "cwd": "可选目录" }` | 自动优先调用 `pwsh`（PowerShell 7.x，未安装时回退 5.1 并透传 `$LASTEXITCODE`），指定的 `cwd` 不存在时直接拒绝；常规命令自动放行，命中高危黑名单（删系统目录/项目根目录、`git push --force`、`git reset --hard`、`git clean -f`、格式化/关机等）时响铃并转为终端 `Y/N` 人工确认（120 秒超时自动拒绝） |
 | `custom` | `"params": { "command": "..." }` | 强制响铃并等待用户在终端输入 `y` 回车确认后执行（120 秒超时自动拒绝） |
+
+## 4. 发版与安全检查要点
+
+- 涉及插件发版时，统一遵循 `GEMINI.md` 第 4、5 节：先通过 `community.obsidian.md` 的 `Review branch` 预发布扫描与本地 `npm run lint` 基线核验，再使用 `git push --atomic origin main <version>` 原子推送提交与无前缀标签，并在 GitHub Actions 构建签章完成后触发 `Check for new releases` 复核 Scorecard。

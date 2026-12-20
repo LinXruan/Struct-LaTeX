@@ -5,9 +5,7 @@
 - 动手前先读本文件，按任务需要查阅 [sources/REQUIREMENT.md](sources/REQUIREMENT.md) 与 [sources/OBSIDIAN_API.md](sources/OBSIDIAN_API.md)。
 - 非平凡改动前必须先落盘 `PLAN/PLAN_<n>.md`，再开始编码。
 - 阻塞、需求模糊或语义不确定时停下来问用户，不要猜测。
-- 完成标准是**构建/类型检查通过、自动化单测全绿**，
-
-**测试默认由用户执行**
+- 完成标准是**构建/类型检查通过、自动化单测全绿**（测试默认用 `tools\gemini-console`）。
 
 ## 1. PLAN 管理机制
 
@@ -28,7 +26,7 @@
   - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
   - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `renderTexBuilder` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
   - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
-  - `src/editor/`：CM6 集成层（`mathRegion` / `blockquoteContext` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等）。
+  - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式统一经 `visualRegionLocator` 降级为源码编辑）。
   - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈、通用/跳转/输入/可视化数学/关于等分页、规则与触发器存储/列表/编辑/筛选/拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `colorMath` / `mathPreview` 等）。
   - `src/main.ts` 为插件入口、`styles.css` 为样式表。
   - `tests/` & `scripts/run-tests.mjs`：自动化单测（自动递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`）。
@@ -46,13 +44,19 @@
 ## 4. 修改后检查
 
 1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖。
-2. 涉及编辑器行为改动时，使用 `tools/obs-debug/cli.mjs`（本地 CDP，不抢鼠标，仅限 `TestObsidian`）完成构建部署、插件热重载与真机冒烟剧本验证（或将 `manifest.json`、`main.js` 与 `styles.css` 同步至测试仓库并在真实 Obsidian 中实测），确认控制台零报错且不破坏原生输入、缩进、撤销栈与 IME。
-3. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
+2. `npm run lint`（`eslint-plugin-obsidianmd`）不得新增告警；已知保留项为 `src/input/validation.ts:18` 的单点 `compileJsCallback`（2 条 `new Function` 报错，供自定义 JS 规则/触发器使用）与 `src/settings/settingTab.ts:47` 的 1 条声明式设置警告（兼容 `minAppVersion: 1.4.0`），`styles.css:1032` 保留 1 条 `text-decoration` 兼容性警告。禁止重新引入 `DOMParser`、`importNode`、原生 `createElement` 或未公开 Obsidian 配置 API（如 `getConfig` / `setConfig` / `mobileToolbarCommands`）。
+3. 涉及编辑器行为改动时，使用 `tools/obs-debug/cli.mjs`（本地 CDP，不抢鼠标，仅限 `TestObsidian`）完成构建部署、插件热重载与真机冒烟剧本验证（或将 `manifest.json`、`main.js` 与 `styles.css` 同步至测试仓库并在真实 Obsidian 中实测），确认控制台零报错且不破坏原生输入、缩进、撤销栈与 IME。
+4. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
 
 ## 5. 版本管理与提交规范
 
 - **双轨版本管理（类 Android `versionName` + `versionCode`）**：
-  - **发布版本（`version`）**：`manifest.json`、`package.json`、`package-lock.json` 与 `versions.json` 中的语义化版本（如 `1.0.0`、`1.0.1`、`1.0.2`），**绝不自动更新**，仅在明确要求发版时手动/显式升级并按 [RELEASE.md](RELEASE.md) 发布 Tag。
-  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，如 `v1.0.2 (119)`），**每次改动/提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）。
+  - **发布版本（`version`）**：`manifest.json`、`package.json`、`package-lock.json`（根与 `packages[""]`）与 `versions.json` 中的语义化版本（当前 `1.2.2`），**绝不自动更新**，仅在明确要求发版时手动/显式升级并按 [RELEASE.md](RELEASE.md) 发布无前缀 Tag（如 `1.2.2`）。
+  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，当前 `v1.2.2 (157)`），**每次代码改动/提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）。
+- **发版安全流程（防掉索引）**：
+  1. 发版前先在 `community.obsidian.md` 开发者后台对 `main` 执行 `Review branch` 预发布扫描，确认依赖检查 `Pass` 且无新增告警。
+  2. 所有 JSON 配置文件以无 BOM UTF-8 写入，校验 `manifest.json` / `package.json` / `package-lock.json` / `versions.json` 与 Tag 严格一致。
+  3. 必须使用 `git push --atomic origin main <version>` 原子推送提交与标签，严禁提前推送升级后的 `manifest.json` 而缺少对应 Release（避免重复 `1.1.2` / `1.2.0` 掉出索引问题）。
+  4. 等待 `.github/workflows/release.yml` 构建签章完成（注：目前 Actions 标注 Node.js 20 弃用提示，后续可单独升级 Action 版本），按 [RELEASE.md](RELEASE.md) 补全说明后，在 `community.obsidian.md` 触发 `Check for new releases`，确认 Scorecard `BUILD VERIFICATION: Pass`、`DEPENDENCIES: Pass` 且 `Review` 保持 `Satisfactory` 以上。
 - **提交信息**：`<版本号>_pl_<n>：<一句话变更>`（与对应 `PLAN/PLAN_<n>.md` 编号及 `BUILD_TAG` 一致；合并多项可写 `<版本号>_pl_<n>,<m>：...`，明确发版时可附 `_<version>`）。
 - 不提交 `node_modules/`、临时调试日志/截图或本地环境配置。
