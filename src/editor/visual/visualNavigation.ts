@@ -5,6 +5,11 @@ import { findCaretStopIndex } from "../../visual/caretModel";
 import { resolveShiftHomeEnd, stepStructuralSelection } from "../../visual/selectionCommands";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import {
+  dispatchJumpAction,
+  resolveMathBlockExit,
+  resolveMathBlockLeftExit,
+} from "../smartJump";
 import { findVerticalCaretStop, MeasuredGeometry } from "./geometryMap";
 import { VisualActiveContext } from "./visualEditSession";
 
@@ -121,24 +126,16 @@ export class VisualNavigator {
   }
 
   exitHorizontally(dir: -1 | 1): void {
-    const { doc } = this.view.state;
     const { region } = this.active;
-    if (isStandaloneBlockMath(doc, region)) {
-      const startLine = doc.lineAt(region.blockFrom);
-      const endLine = doc.lineAt(region.blockTo);
-      const target =
-        dir === -1
-          ? startLine.number > 1
-            ? doc.line(startLine.number - 1).to
-            : 0
-          : endLine.number < doc.lines
-            ? doc.line(endLine.number + 1).from
-            : doc.length;
-      this.dispatchCursor(target);
-      this.returnFocus();
-      return;
+    const exitAction =
+      dir === -1
+        ? resolveMathBlockLeftExit(this.view.state, region)
+        : resolveMathBlockExit(this.view.state, region);
+    if (exitAction) {
+      dispatchJumpAction(this.view, exitAction);
+    } else {
+      this.dispatchCursor(dir === -1 ? region.blockFrom : region.blockTo);
     }
-    this.dispatchCursor(dir === -1 ? region.blockFrom : region.blockTo);
     this.returnFocus();
   }
 

@@ -25,7 +25,7 @@ export interface SmartJumpOptions {
   onJsError?: TriggerJsErrorReporter;
 }
 
-type JumpAction =
+export type JumpAction =
   | { kind: "move"; anchor: number }
   | { kind: "insert"; pos: number; text: string; anchor: number };
 
@@ -129,7 +129,7 @@ export function resolveMathBlockExit(state: EditorState, region: MathRegion): Ju
   return { kind: "insert", pos: exitPos, text: " ", anchor: exitPos + 1 };
 }
 
-function dispatchJumpAction(view: EditorView, action: JumpAction): boolean {
+export function dispatchJumpAction(view: EditorView, action: JumpAction): boolean {
   if (action.kind === "move") {
     view.dispatch({
       selection: { anchor: action.anchor },

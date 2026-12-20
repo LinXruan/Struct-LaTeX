@@ -469,4 +469,82 @@ describe("VisualNavigator & VisualKeyboardController — skip, trigger suppressi
     assert.equal(m2.getState().selection.main.head, standaloneDoc.indexOf("below"));
     assert.deepEqual(m2.verticalMoves, []);
   });
+
+  it("exitHorizontally reuses smartJump exit rules for inline spacing and block/callout newlines", () => {
+    const makeRegionActive = (docStr: string, src: string, isBlock: boolean) => {
+      const delim = isBlock ? "$$" : "$";
+      const blockFrom = docStr.indexOf(delim);
+      const blockTo = blockFrom + delim.length + src.length + delim.length;
+      const region: MathRegion = {
+        blockFrom,
+        blockTo,
+        contentFrom: blockFrom + delim.length,
+        contentTo: blockTo - delim.length,
+        isBlock,
+        isClosed: true,
+      };
+      return {
+        region,
+        source: src,
+        stops: collectCaretStops(buildMathTree(src, { parseAmbiguousBars: true })),
+      };
+    };
+
+    // Inline right exit at end of doc inserts trailing space: `$\sum|$` -> `$\sum$ |`
+    let focusReturned = 0;
+    const inlineEnd = makeRegionActive("$\\sum$", "\\sum", false);
+    const mRight = makeMockView("$\\sum$", inlineEnd.region.contentTo);
+    new VisualNavigator(mRight.view, inlineEnd, null, true, () => {
+      focusReturned++;
+    }).moveHorizontal(inlineEnd.source.length, 1);
+    assert.equal(mRight.getState().doc.toString(), "$\\sum$ ");
+    assert.equal(mRight.getState().selection.main.head, "$\\sum$ ".length);
+    assert.equal(focusReturned, 1);
+
+    // Inline right exit with existing space skips over it without duplicating
+    const inlineWithSpace = makeRegionActive("$\\sum$ foo", "\\sum", false);
+    const mRightSpace = makeMockView("$\\sum$ foo", inlineWithSpace.region.contentTo);
+    new VisualNavigator(mRightSpace.view, inlineWithSpace, null, true, () => undefined)
+      .moveHorizontal(inlineWithSpace.source.length, 1);
+    assert.equal(mRightSpace.getState().doc.toString(), "$\\sum$ foo");
+    assert.equal(mRightSpace.getState().selection.main.head, "$\\sum$ ".length);
+
+    // Inline left exit with tight preceding text inserts space: `foo$|\sum$` -> `foo| $\sum$`
+    const inlineTightLeft = makeRegionActive("foo$\\sum$", "\\sum", false);
+    const mLeftTight = makeMockView("foo$\\sum$", inlineTightLeft.region.contentFrom);
+    new VisualNavigator(mLeftTight.view, inlineTightLeft, null, true, () => undefined)
+      .moveHorizontal(0, -1);
+    assert.equal(mLeftTight.getState().doc.toString(), "foo $\\sum$");
+    assert.equal(mLeftTight.getState().selection.main.head, 3);
+
+    // Inline left exit at line start moves to 0 without inserting leading space
+    const mLeftStart = makeMockView("$\\sum$", inlineEnd.region.contentFrom);
+    new VisualNavigator(mLeftStart.view, inlineEnd, null, true, () => undefined)
+      .moveHorizontal(0, -1);
+    assert.equal(mLeftStart.getState().doc.toString(), "$\\sum$");
+    assert.equal(mLeftStart.getState().selection.main.head, 0);
+
+    // Standalone block math right exit at EOF inserts newline; with next line just moves
+    const blockEof = makeRegionActive("$$\\sum$$", "\\sum", true);
+    const mBlockEof = makeMockView("$$\\sum$$", blockEof.region.contentTo);
+    new VisualNavigator(mBlockEof.view, blockEof, null, true, () => undefined)
+      .moveHorizontal(blockEof.source.length, 1);
+    assert.equal(mBlockEof.getState().doc.toString(), "$$\\sum$$\n");
+    assert.equal(mBlockEof.getState().selection.main.head, "$$\\sum$$\n".length);
+
+    const blockNextLine = makeRegionActive("$$\\sum$$\nabc", "\\sum", true);
+    const mBlockNext = makeMockView("$$\\sum$$\nabc", blockNextLine.region.contentTo);
+    new VisualNavigator(mBlockNext.view, blockNextLine, null, true, () => undefined)
+      .moveHorizontal(blockNextLine.source.length, 1);
+    assert.equal(mBlockNext.getState().doc.toString(), "$$\\sum$$\nabc");
+    assert.equal(mBlockNext.getState().selection.main.head, "$$\\sum$$\n".length);
+
+    // Blockquote / Callout block math right exit at EOF preserves `> ` continuation prefix
+    const calloutBlock = makeRegionActive("> $$\\sum$$", "\\sum", true);
+    const mCallout = makeMockView("> $$\\sum$$", calloutBlock.region.contentTo);
+    new VisualNavigator(mCallout.view, calloutBlock, null, true, () => undefined)
+      .moveHorizontal(calloutBlock.source.length, 1);
+    assert.equal(mCallout.getState().doc.toString(), "> $$\\sum$$\n> ");
+    assert.equal(mCallout.getState().selection.main.head, "> $$\\sum$$\n> ".length);
+  });
 });
