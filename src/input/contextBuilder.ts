@@ -1,9 +1,25 @@
+import { isTextModeCommand } from "../parser/commandTable";
 import { tokenizeMath } from "../parser/tokenizer";
 import { LatexObject, MathTree, Slot } from "../parser/types";
 import { isCommandPrefix, isKnownCommand } from "./commandCatalog";
 import { InputRuleContext, InputRuleHelpers } from "./types";
 
-const TEXT_MODE_COMMANDS = new Set(["\\text", "\\textrm", "\\textbf", "\\textit", "\\mbox"]);
+/**
+ * Splits `text` into `{ before, key }` where `key` is the final Unicode code point
+ * (preserving a trailing UTF-16 surrogate pair as a single 2-unit `key`).
+ */
+export function splitLastCodePoint(text: string): { before: string; key: string } {
+  const len = text.length;
+  if (len === 0) return { before: "", key: "" };
+  if (len >= 2) {
+    const hi = text.charCodeAt(len - 2);
+    const lo = text.charCodeAt(len - 1);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+      return { before: text.slice(0, len - 2), key: text.slice(len - 2) };
+    }
+  }
+  return { before: text.slice(0, len - 1), key: text.slice(len - 1) };
+}
 
 /**
  * Expands `$0` caret placeholders inside a replacement template.
@@ -91,7 +107,7 @@ function isInTextModeSlot(before: string, tree: MathTree | null, relPos: number)
         continue;
       }
     }
-    if (tok.kind === "command" && TEXT_MODE_COMMANDS.has(tok.text)) {
+    if (tok.kind === "command" && isTextModeCommand(tok.text)) {
       expectingBrace = true;
     } else if (tok.kind === "brace_open") {
       stack.push(false);
@@ -148,13 +164,14 @@ export interface ContextBuildParams {
   inCode: boolean;
   tree: MathTree | null;
   relPos: number;
+  helpers?: InputRuleHelpers | null;
 }
 
 /**
  * Builds the read-only `InputRuleContext` shared uniformly by text, regex, and JS rules.
  */
 export function buildRuleContext(params: ContextBuildParams): InputRuleContext {
-  const { key, before, after, inMath, inBlockMath, inCode, tree, relPos } = params;
+  const { key, before, after, inMath, inBlockMath, inCode, tree, relPos, helpers } = params;
   const currentSlot = tree ? findDeepestSlot(tree.roots, relPos) : null;
   const containerList = currentSlot ? currentSlot.children : tree?.roots ?? [];
   const prevObject = tree ? findPrevObject(containerList, relPos) : null;
@@ -174,6 +191,6 @@ export function buildRuleContext(params: ContextBuildParams): InputRuleContext {
     relPos,
     prevObject,
     currentSlot,
-    helpers: DEFAULT_HELPERS,
+    helpers: helpers ?? DEFAULT_HELPERS,
   };
 }

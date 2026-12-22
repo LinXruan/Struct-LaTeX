@@ -25,6 +25,7 @@ export interface I18nMessages {
   "val.jsEmptyName": string;
   "val.jsEmptyCode": string;
   "val.jsSyntax": string;
+  "val.invalidStringField": string;
   "val.fileRoot": string;
   "val.fileVersion": string;
   "val.fileRulesArray": string;

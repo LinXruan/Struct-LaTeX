@@ -1,5 +1,14 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "./commandTable";
-import { DeleteSpan, LatexObject, MathTree } from "./types";
+import { BracketObject, DeleteSpan, LatexObject, MathTree } from "./types";
+
+function isBracelessScriptBracket(node: BracketObject): boolean {
+  return (
+    node.subtype === "script" &&
+    node.slots.length === 1 &&
+    node.slots[0].openCoreTo === node.slots[0].openFrom &&
+    node.slots[0].closeTo === node.slots[0].bodyTo
+  );
+}
 
 export interface StructuralDeleteOptions {
   /** In WYSIWYG visual mode, promote invisible postfix modifiers (`\limits`/`\nolimits`) to their host. */
@@ -125,12 +134,7 @@ export function resolveStructuralDelete(
     target = target.host;
   }
 
-  if (
-    target.parent?.subtype === "script" &&
-    target.parent.slots.length === 1 &&
-    target.parent.slots[0].openCoreTo === target.parent.slots[0].openFrom &&
-    target.parent.slots[0].closeTo === target.parent.slots[0].bodyTo
-  ) {
+  if (target.parent && isBracelessScriptBracket(target.parent)) {
     target = target.parent;
   }
 
@@ -160,7 +164,9 @@ function resolveForwardInList(
       return textMode ? { kind: "fallback" } : { kind: "block" };
     }
     if (relPos === obj.coreFrom) {
-      const span = absorbDanglingSeparator(tree, obj, computeDeleteClosureSpan(obj));
+      const target =
+        obj.parent && isBracelessScriptBracket(obj.parent) ? obj.parent : obj;
+      const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
       return { kind: "delete", span };
     }
     if (relPos < obj.coreTo && obj.kind === "bracket") {

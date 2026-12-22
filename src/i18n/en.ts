@@ -25,6 +25,7 @@ export const EN_MESSAGES: I18nMessages = {
   "val.jsEmptyName": "JavaScript rule name cannot be empty",
   "val.jsEmptyCode": "JavaScript rule code cannot be empty",
   "val.jsSyntax": "JavaScript syntax error: {msg}",
+  "val.invalidStringField": "Field \"{field}\" must be a string",
   "val.fileRoot": "rules.json root must be an object",
   "val.fileVersion": "rules.json version must be 1",
   "val.fileRulesArray": "rules.json must contain a rules array",

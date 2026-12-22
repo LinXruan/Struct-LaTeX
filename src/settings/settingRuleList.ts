@@ -1,5 +1,5 @@
 import { getLocale, t } from "../i18n";
-import { InputRule, OutputDialect } from "../input/types";
+import { InputRule, InputRuleHelpers, OutputDialect } from "../input/types";
 import { LazyMathPreviewManager } from "./mathPreview";
 import { reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, createDraftRule, filterRules, FilterState } from "./ruleFilter";
@@ -31,6 +31,8 @@ export class RuleListController {
   private renderToken = 0;
   private chunkRafId: number | null = null;
   private deferredItems: Array<{ rule: InputRule; isDraft: boolean }> | null = null;
+  private lastHelpersRef: InputRuleHelpers | null = null;
+  private helpersRev = 0;
 
   constructor(private readonly host: RuleListControllerHost) {}
 
@@ -73,8 +75,14 @@ export class RuleListController {
   }
 
   private getRowSignature(rule: InputRule, isDraft: boolean): string {
+    const currentHelpers = this.host.ruleStore.getCompiled().helpers;
+    if (currentHelpers !== this.lastHelpersRef) {
+      this.lastHelpersRef = currentHelpers;
+      this.helpersRev++;
+    }
     const barFlag = this.host.getParseAmbiguousBars() ? 1 : 0;
-    return `${this.host.getDialect()}:${barFlag}:${getLocale()}:${isDraft ? 1 : 0}:${JSON.stringify(rule)}`;
+    const helpersKey = rule.type === "js" ? this.helpersRev : 0;
+    return `${this.host.getDialect()}:${barFlag}:${getLocale()}:${helpersKey}:${isDraft ? 1 : 0}:${JSON.stringify(rule)}`;
   }
 
   private updateRowCacheSig(rule: InputRule): void {
@@ -106,6 +114,7 @@ export class RuleListController {
     return {
       getDialect: () => this.host.getDialect(),
       getParseAmbiguousBars: () => this.host.getParseAmbiguousBars(),
+      getHelpers: () => this.host.ruleStore.getCompiled().helpers,
       previewManager,
       onCommitRule: async (updated, isDraft) => {
         await this.upsertAndSaveRule(updated, isDraft);

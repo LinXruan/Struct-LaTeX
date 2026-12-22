@@ -20,6 +20,7 @@ import {
   evaluateAutoInput,
   evaluateConfirmKey,
   evaluateHotkey,
+  expandRegexReplacement,
   expandRegexTemplate,
 } from "../../src/input/ruleEngine";
 import {
@@ -60,6 +61,9 @@ const INPUT_EXTREME_SAMPLES: readonly string[] = [
   "x\\mathbb{R}y\\mathbb{z}",
   "\\alpha x \\beta y",
   "\\text{\\alpha \\mathbb{R} ⇔}",
+  "\\text {\\alpha \\mathbb{R} ⇔}",
+  "\\label{sec:α} + \\href{http://x/α}{y + α}",
+  "\\textcolor[RGB]{1,0,0}{α} + \\enclose{circle}[padding:2px]{α} + \\raisebox{1pt}[2pt][3pt]{α}",
 ];
 
 function hasLoneSurrogate(str: string): boolean {
@@ -95,6 +99,12 @@ test("input fuzz: expandTemplate and expandRegexTemplate cursor safety", () => {
     assert.ok(
       expandedSub.cursorOffset >= 0 && expandedSub.cursorOffset <= expandedSub.insert.length,
       `expandRegexTemplate cursor out of bounds for ${JSON.stringify(tpl)}`
+    );
+
+    const singlePass = expandRegexReplacement(tpl, [tpl, "q$0r", "ℝ", ""]);
+    assert.ok(
+      singlePass.cursorOffset >= 0 && singlePass.cursorOffset <= singlePass.insert.length,
+      `expandRegexReplacement cursor out of bounds for ${JSON.stringify(tpl)}`
     );
   }
 });

@@ -1,5 +1,5 @@
 import { COMMAND_SIGNATURES } from "./commandTable";
-import { resolveEnvHeaderEndIdx, skipWhitespaceTokens } from "./objectFactory";
+import { matchCommandSignatureSlots, resolveEnvHeaderEndIdx } from "./objectFactory";
 import { Token } from "./tokenizer";
 import { MathParseOptions, TextSpan } from "./types";
 
@@ -70,42 +70,17 @@ function resolvePass2AmbiguousBars(
 
       if (tok.kind === "command") {
         const sig = COMMAND_SIGNATURES.get(tok.text);
-        if (sig && (sig.optionalMode || sig.slotModes)) {
-          let cursor = i + 1;
-          if (sig.optionalBracket) {
-            const peek = skipWhitespaceTokens(tokens, cursor, endIdx);
-            const optClose = matches.get(peek);
-            if (
-              peek < endIdx &&
-              tokens[peek].kind === "bracket_open" &&
-              optClose !== undefined &&
-              optClose < endIdx &&
-              tokens[optClose].kind === "bracket_close"
-            ) {
-              if ((sig.optionalMode ?? "math") === "math") {
-                scanLevel(peek + 1, optClose);
+        if (sig?.hasNonMathSlot) {
+          const matched = matchCommandSignatureSlots(tokens, matches, i, endIdx, sig, false);
+          if (matched) {
+            for (const slot of matched.slots) {
+              if (slot.mode === "math") {
+                scanLevel(slot.openIdx + 1, slot.closeIdx);
               }
-              cursor = optClose + 1;
             }
+            i = matched.nextIdx;
+            continue;
           }
-          for (let m = 0; m < sig.mandatory; m++) {
-            const peek = skipWhitespaceTokens(tokens, cursor, endIdx);
-            const closeIdx = matches.get(peek);
-            if (
-              peek >= endIdx ||
-              tokens[peek].kind !== "brace_open" ||
-              closeIdx === undefined ||
-              closeIdx >= endIdx
-            ) {
-              break;
-            }
-            if ((sig.slotModes?.[m] ?? "math") === "math") {
-              scanLevel(peek + 1, closeIdx);
-            }
-            cursor = closeIdx + 1;
-          }
-          i = cursor;
-          continue;
         }
       }
 

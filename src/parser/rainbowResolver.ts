@@ -61,7 +61,9 @@ function walkObjects(
       if (slot.openCoreTo > slot.openFrom) {
         out.push({ from: slot.openFrom, to: slot.openCoreTo, depth });
       }
-      walkObjects(slot.children, depth + 1, out);
+      if (!slot.raw) {
+        walkObjects(slot.children, depth + 1, out);
+      }
       if (slot.closeTo > slot.bodyTo) {
         out.push({ from: slot.bodyTo, to: slot.closeTo, depth });
       }

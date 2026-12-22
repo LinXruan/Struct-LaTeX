@@ -1,4 +1,4 @@
-import { BracketObject, JumpSegment, LatexObject, MathTree, StructuralJumpMode } from "./types";
+import { BracketObject, JumpSegment, LatexObject, MathTree, Slot, StructuralJumpMode } from "./types";
 
 function pushSegment(
   segments: JumpSegment[],
@@ -12,6 +12,16 @@ function pushSegment(
   }
 }
 
+function collectSlotSegments(slot: Slot, segments: JumpSegment[]): void {
+  if (slot.raw) {
+    if (slot.bodyTo > slot.bodyFrom) {
+      pushSegment(segments, slot.bodyFrom, slot.bodyTo, slot.bodyTo, true);
+    }
+    return;
+  }
+  collectListSegments(slot.children, segments);
+}
+
 function collectBracketSegments(node: BracketObject, segments: JumpSegment[]): void {
   const { slots } = node;
   if (slots.length === 0) {
@@ -21,14 +31,14 @@ function collectBracketSegments(node: BracketObject, segments: JumpSegment[]): v
 
   // Opening segment: bracket/command start through slot 0 opener + leading whitespace
   pushSegment(segments, node.coreFrom, slots[0].openCoreTo, slots[0].bodyFrom, false);
-  collectListSegments(slots[0].children, segments);
+  collectSlotSegments(slots[0], segments);
 
   // Inter-slot segments: previous slot close through next slot opener + leading whitespace
   for (let s = 1; s < slots.length; s++) {
     const prevSlot = slots[s - 1];
     const nextSlot = slots[s];
     pushSegment(segments, prevSlot.bodyTo, nextSlot.openCoreTo, nextSlot.bodyFrom, false);
-    collectListSegments(nextSlot.children, segments);
+    collectSlotSegments(nextSlot, segments);
   }
 
   // Closing segment: last slot body end through closing delimiter + trailing whitespace

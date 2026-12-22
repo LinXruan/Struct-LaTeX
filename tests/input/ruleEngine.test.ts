@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildRuleContext } from "../../src/input/contextBuilder";
+import { buildRuleContext, splitLastCodePoint } from "../../src/input/contextBuilder";
 import {
   convertOutputDialect,
   convertSourceForMathJaxRender,
   convertTokenForMathJaxRender,
 } from "../../src/input/dialectConverter";
-import { compileRules } from "../../src/input/ruleCompiler";
+import { buildRuleHelpers, compileRules } from "../../src/input/ruleCompiler";
 import {
   evaluateAutoInput,
   evaluateConfirmKey,
   evaluateHotkey,
   evaluateRulePreview,
+  expandRegexReplacement,
 } from "../../src/input/ruleEngine";
 import { InputRule } from "../../src/input/types";
-import { validateRule, validateRulesFile } from "../../src/input/validation";
+import {
+  formatErrorMessage,
+  hasUniqueValidRegexFlags,
+  validateRule,
+  validateRulesFile,
+} from "../../src/input/validation";
 import { buildMathTree } from "../../src/parser/builder";
 
 function makeMathCtx(before: string, key: string, after = "") {
@@ -210,6 +216,89 @@ describe("Output Dialect Converter — Token-Level & Cursor Remapping", () => {
 
     // Raw preserves untouched
     assert.equal(convertOutputDialect("α + \\beta", 2, "raw").insert, "α + \\beta");
+  });
+
+  it("protects text slots with leading whitespace and command raw slots via COMMAND_SIGNATURES (Bugs 2.6, 2.7)", () => {
+    // Bug 2.6: whitespace between text command and `{` must preserve text-mode protection
+    assert.equal(convertOutputDialect("\\text {\\alpha}", 14, "unicode").insert, "\\text {\\alpha}");
+    assert.equal(convertOutputDialect("\\text {α}", 9, "latex").insert, "\\text {α}");
+    assert.equal(convertOutputDialect("\\text\n{\\alpha}", 14, "unicode").insert, "\\text\n{\\alpha}");
+    assert.equal(convertOutputDialect("\\texttt {\\alpha}", 16, "unicode").insert, "\\texttt {\\alpha}");
+    assert.equal(convertOutputDialect("\\textsf {α}", 11, "latex").insert, "\\textsf {α}");
+    assert.equal(convertOutputDialect("\\hbox {\\alpha}", 14, "unicode").insert, "\\hbox {\\alpha}");
+    assert.equal(convertOutputDialect("\\text {\\alpha", 13, "unicode").insert, "\\text {\\alpha");
+
+    // contextBuilder also delegates text-mode commands to commandTable (including \texttt / \textsf / \hbox)
+    assert.equal(makeMathCtx("\\texttt {a", "a").inTextMode, true);
+    assert.equal(makeMathCtx("\\textsf{a", "a").inTextMode, true);
+    assert.equal(makeMathCtx("\\hbox {a", "a").inTextMode, true);
+
+    // Bug 2.7: raw slots stay verbatim while sibling math slots still convert (including nested protected slots)
+    assert.equal(convertOutputDialect("\\label{sec:α}", 13, "latex").insert, "\\label{sec:α}");
+    assert.equal(convertOutputDialect("\\label{sec:\\alpha}", 18, "unicode").insert, "\\label{sec:\\alpha}");
+    assert.equal(convertOutputDialect("\\ref {eq:α}", 11, "latex").insert, "\\ref {eq:α}");
+    assert.equal(convertOutputDialect("\\label{sec:α", 12, "latex").insert, "\\label{sec:α");
+
+    assert.equal(
+      convertOutputDialect("\\href{http://x/α}{y + α}", 24, "latex").insert,
+      "\\href{http://x/α}{y + \\alpha}"
+    );
+    assert.equal(
+      convertOutputDialect("\\href{http://x/\\alpha}{y + \\alpha}", 34, "unicode").insert,
+      "\\href{http://x/\\alpha}{y + α}"
+    );
+    assert.equal(
+      convertOutputDialect("\\href{http://x/α}{y + \\text {α} + α}", 36, "latex").insert,
+      "\\href{http://x/α}{y + \\text {α} + \\alpha}"
+    );
+    assert.equal(
+      convertOutputDialect("\\href{http://x/α}{y + α", 23, "latex").insert,
+      "\\href{http://x/α}{y + \\alpha"
+    );
+
+    // Optional bracket raw slots + mandatory raw/math slots
+    assert.equal(
+      convertOutputDialect("\\textcolor[RGB]{1,0,0}{α}", 25, "latex").insert,
+      "\\textcolor[RGB]{1,0,0}{\\alpha}"
+    );
+    assert.equal(
+      convertOutputDialect("\\textcolor{red}{α}", 18, "latex").insert,
+      "\\textcolor{red}{\\alpha}"
+    );
+    assert.equal(
+      convertOutputDialect("\\textcolor[α]{β}{γ}", 19, "latex").insert,
+      "\\textcolor[α]{β}{\\gamma}"
+    );
+    assert.equal(
+      convertOutputDialect("\\enclose{circle}[padding:2px]{α}", 32, "latex").insert,
+      "\\enclose{circle}[padding:2px]{\\alpha}"
+    );
+    assert.equal(
+      convertOutputDialect("\\enclose{α}[β]{γ}", 17, "latex").insert,
+      "\\enclose{α}[β]{\\gamma}"
+    );
+    assert.equal(
+      convertOutputDialect("\\raisebox{1pt}[2pt][3pt]{α}", 27, "latex").insert,
+      "\\raisebox{1pt}[2pt][3pt]{\\alpha}"
+    );
+
+    // Render helper also protects raw & text slots
+    assert.equal(
+      convertSourceForMathJaxRender("\\href{http://x/α}{y + α} + \\label{sec:α}"),
+      "\\href{http://x/α}{y + \\alpha} + \\label{sec:α}"
+    );
+
+    // Cursor offset remapping stays exact inside and across protected slots
+    const insideText = convertOutputDialect("α + \\text {α}", 11, "latex");
+    assert.equal(insideText.insert, "\\alpha + \\text {α}");
+    assert.equal(insideText.cursorOffset, 16);
+
+    const insideHrefUrl = convertOutputDialect("\\href{http://x/α}{y + α}", 15, "latex");
+    assert.equal(insideHrefUrl.insert, "\\href{http://x/α}{y + \\alpha}");
+    assert.equal(insideHrefUrl.cursorOffset, 15);
+
+    const afterHrefMath = convertOutputDialect("\\href{http://x/α}{y + α}", 23, "latex");
+    assert.equal(afterHrefMath.cursorOffset, 28);
   });
 });
 
@@ -411,5 +500,389 @@ describe("Rule Engine — Triggers, Guards, Structural JS Context & Error Isolat
       parseAmbiguousBars: false,
     });
     assert.equal(disabledPreview.rawOutput, "|x|atom");
+  });
+
+  it("rejects zero-length regex matches while preserving empty-trigger hotkey regex rules (Bug 2.1)", () => {
+    const zeroLenRule: InputRule = {
+      id: "re-zero",
+      name: "optional a",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "a?",
+      replacement: "X",
+    };
+    const emptyHotkeyRegex: InputRule = {
+      id: "re-hk-empty",
+      name: "empty trigger hotkey regex",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "hotkey",
+      hotkey: "Alt+R",
+      trigger: "",
+      replacement: "\\frac{$0}{}",
+    };
+
+    const compiled = compileRules([zeroLenRule, emptyHotkeyRegex]);
+    assert.deepEqual(compiled.compileErrors, []);
+
+    // Non-matching char must NOT trigger zero-length match on `a?`
+    assert.equal(evaluateAutoInput(compiled, makeMathCtx("", "x"), "latex"), null);
+    assert.equal(evaluateAutoInput(compiled, makeMathCtx("bc", "d"), "latex"), null);
+    // Genuine non-empty match on `a` still triggers
+    const hitA = evaluateAutoInput(compiled, makeMathCtx("", "a"), "latex");
+    assert.ok(hitA);
+    assert.equal(hitA.action.replaceLength, 1);
+    assert.equal(hitA.action.insert, "X");
+
+    // Empty-trigger hotkey regex branch remains intact
+    const hkHit = evaluateHotkey(compiled, makeMathCtx("x+", ""), "Alt+R", "latex");
+    assert.ok(hkHit);
+    assert.equal(hkHit.action.replaceLength, 0);
+    assert.equal(hkHit.action.insert, "\\frac{}{}");
+    assert.equal(hkHit.action.cursorOffset, 6);
+
+    // Preview also rejects zero-length match
+    const badPrev = evaluateRulePreview({ ...zeroLenRule, exampleInput: "x" }, "latex");
+    assert.ok(badPrev.error);
+    const okPrev = evaluateRulePreview({ ...zeroLenRule, exampleInput: "a" }, "latex");
+    assert.equal(okPrev.error, undefined);
+    assert.equal(okPrev.rawOutput, "X");
+  });
+
+  it("rejects duplicate regex flags, non-string trigger/replacement, and non-string optional fields (Bugs 2.2, 2.10, 2.9)", () => {
+    assert.equal(hasUniqueValidRegexFlags(""), true);
+    assert.equal(hasUniqueValidRegexFlags("ius"), true);
+    assert.equal(hasUniqueValidRegexFlags("ii"), false);
+    assert.equal(hasUniqueValidRegexFlags("iui"), false);
+    assert.equal(hasUniqueValidRegexFlags("g"), false);
+
+    // Bug 2.2: duplicate regex flags with empty hotkey trigger must fail validation & not crash compileRules
+    const dupFlagsHotkey = {
+      id: "re-dup-flags",
+      name: "dup flags",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "hotkey",
+      hotkey: "Alt+R",
+      trigger: "",
+      flags: "ii",
+      replacement: "x",
+    };
+    assert.equal(validateRule(dupFlagsHotkey).valid, false);
+    const dupCompiled = compileRules([dupFlagsHotkey as unknown as InputRule]);
+    assert.equal(dupCompiled.compileErrors.length, 1);
+
+    // Valid empty-trigger hotkey regex with unique flags still passes
+    assert.equal(validateRule({ ...dupFlagsHotkey, flags: "iu" }).valid, true);
+
+    // Bug 2.10: non-string trigger or replacement rejected even in hotkey mode
+    for (const badVal of [null, undefined, 123, {}]) {
+      const badTextHk = {
+        id: "t-hk-bad",
+        name: "bad",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Alt+X",
+        trigger: badVal,
+        replacement: "y",
+      };
+      const badRegexHk = { ...badTextHk, id: "r-hk-bad", type: "regex" };
+      const badReplace = { ...badTextHk, id: "t-rep-bad", trigger: "", replacement: badVal };
+      assert.equal(validateRule(badTextHk).valid, false);
+      assert.equal(validateRule(badRegexHk).valid, false);
+      assert.equal(validateRule(badReplace).valid, false);
+      assert.doesNotThrow(() => compileRules([badTextHk, badRegexHk, badReplace] as unknown as InputRule[]));
+    }
+
+    // Bug 2.9: non-string preview / exampleInput rejected and preview does not throw
+    const badPreviewRule = {
+      id: "t-bad-prev",
+      name: "bad prev",
+      group: "g",
+      type: "text",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "aa",
+      replacement: "b",
+      preview: 123,
+    };
+    const badExampleRule = {
+      id: "j-bad-ex",
+      name: "bad ex",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      exampleInput: 123,
+      code: "return null;",
+    };
+    assert.equal(validateRule(badPreviewRule).valid, false);
+    assert.equal(validateRule(badExampleRule).valid, false);
+    assert.ok(evaluateRulePreview(badPreviewRule as unknown as InputRule, "latex").error);
+    assert.ok(evaluateRulePreview(badExampleRule as unknown as InputRule, "latex").error);
+  });
+
+  it("isolates JS throws of null/undefined/primitives and guards non-finite numeric returns (Bugs 2.3, 2.5)", () => {
+    assert.equal(formatErrorMessage(new Error("boom")), "boom");
+    assert.equal(formatErrorMessage(new Error("")), "Error");
+    assert.equal(formatErrorMessage(null), "null");
+    assert.equal(formatErrorMessage(undefined), "undefined");
+    assert.equal(formatErrorMessage("raw"), "raw");
+    assert.equal(typeof formatErrorMessage(Object.create(null)), "string");
+
+    // Bug 2.3: throw null / undefined / primitive never escapes runtime or preview
+    const throwNull: InputRule = {
+      id: "js-null",
+      name: "null",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      exampleInput: "x",
+      code: "throw null;",
+    };
+    const throwUndef: InputRule = {
+      ...throwNull,
+      id: "js-undef",
+      name: "undef",
+      code: "throw undefined;",
+    };
+    const fallback: InputRule = {
+      id: "t-fb",
+      name: "fb",
+      group: "g",
+      type: "text",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "x",
+      replacement: "\\chi",
+    };
+
+    const reported: string[] = [];
+    const hit = evaluateAutoInput(
+      compileRules([throwNull, throwUndef, fallback]),
+      makeMathCtx("", "x"),
+      "latex",
+      (r, msg) => reported.push(`${r.id}:${msg}`)
+    );
+    assert.deepEqual(reported, ["js-null:null", "js-undef:undefined"]);
+    assert.equal(hit?.action.insert, "\\chi");
+    assert.equal(evaluateRulePreview(throwNull, "latex").error, "null");
+    assert.equal(evaluateRulePreview(throwUndef, "latex").error, "undefined");
+
+    // Bug 2.5: NaN / Infinity / negative / non-string insert rejected in runtime & preview
+    const badReturnCodes = [
+      'return { replaceLength: Number("x"), insert: "ok" };',
+      'return { replaceLength: Infinity, insert: "ok" };',
+      'return { replaceLength: -1, insert: "ok" };',
+      'return { replaceLength: 1, deleteAfter: NaN, insert: "ok" };',
+      'return { replaceLength: 1, deleteAfter: -1, insert: "ok" };',
+      'return { replaceLength: 1, deleteAfter: "1", insert: "ok" };',
+      'return { replaceLength: 1, cursorOffset: NaN, insert: "ok" };',
+      'return { replaceLength: 1, cursorOffset: Infinity, insert: "ok" };',
+      "return { replaceLength: 1, insert: 42 };",
+    ];
+    for (let i = 0; i < badReturnCodes.length; i++) {
+      const rule: InputRule = {
+        id: `js-bad-num-${i}`,
+        name: "bad num",
+        group: "g",
+        type: "js",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        exampleInput: "x",
+        code: badReturnCodes[i],
+      };
+      assert.equal(evaluateAutoInput(compileRules([rule]), makeMathCtx("ab", "x", "cd"), "raw"), null);
+      assert.ok(evaluateRulePreview(rule, "raw").error);
+    }
+
+    // Valid fractional numbers floor & clamp cleanly; finite negative cursorOffset clamps to 0
+    const clampRule: InputRule = {
+      id: "js-clamp",
+      name: "clamp",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      exampleInput: "abx",
+      code: 'return { replaceLength: 1.9, deleteAfter: 1.7, insert: "abc", cursorOffset: -3 };',
+    };
+    const clamped = evaluateAutoInput(compileRules([clampRule]), makeMathCtx("ab", "x", "cd"), "raw");
+    assert.deepEqual(clamped?.action, {
+      replaceLength: 1,
+      deleteAfter: 1,
+      insert: "abc",
+      cursorOffset: 0,
+    });
+    const clampedPreview = evaluateRulePreview(clampRule, "raw");
+    assert.equal(clampedPreview.error, undefined);
+    assert.equal(clampedPreview.rawOutput, "ababc");
+  });
+
+  it("preserves literal $0 in regex capture groups while expanding template $0 in single pass (Bug 2.11)", () => {
+    assert.deepEqual(expandRegexReplacement("$1", ["q$0r", "q$0r"]), {
+      insert: "q$0r",
+      cursorOffset: 4,
+    });
+    assert.deepEqual(expandRegexReplacement("\\frac{$1}{$0}", ["q$0r", "q$0r"]), {
+      insert: "\\frac{q$0r}{}",
+      cursorOffset: 12,
+    });
+    assert.deepEqual(expandRegexReplacement("\\$0$1", ["a", "b"]), {
+      insert: "\\$0b",
+      cursorOffset: 4,
+    });
+    assert.deepEqual(expandRegexReplacement("\\\\$0$1", ["a", "b"]), {
+      insert: "\\\\b",
+      cursorOffset: 2,
+    });
+    assert.deepEqual(expandRegexReplacement("\\$1", ["det", "det"]), {
+      insert: "\\det",
+      cursorOffset: 4,
+    });
+    assert.deepEqual(expandRegexReplacement("$1$0", ["\\", "\\"]), {
+      insert: "\\",
+      cursorOffset: 1,
+    });
+    assert.deepEqual(expandRegexReplacement("$1-$2", ["$2", "$2", "x"]), {
+      insert: "$2-x",
+      cursorOffset: 4,
+    });
+
+    const echoRule: InputRule = {
+      id: "rx-echo",
+      name: "echo",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "(.*)",
+      replacement: "$1",
+      exampleInput: "q$0r",
+    };
+    const fracRule: InputRule = {
+      ...echoRule,
+      id: "rx-frac-cap",
+      replacement: "\\frac{$1}{$0}",
+    };
+
+    const echoHit = evaluateAutoInput(compileRules([echoRule]), makeMathCtx("q$0", "r"), "raw");
+    assert.ok(echoHit);
+    assert.equal(echoHit.action.insert, "q$0r");
+    assert.equal(echoHit.action.cursorOffset, 4);
+    assert.equal(evaluateRulePreview(echoRule, "raw").rawOutput, "q$0r");
+
+    const fracHit = evaluateAutoInput(compileRules([fracRule]), makeMathCtx("q$0", "r"), "raw");
+    assert.ok(fracHit);
+    assert.equal(fracHit.action.insert, "\\frac{q$0r}{}");
+    assert.equal(fracHit.action.cursorOffset, 12);
+    assert.equal(evaluateRulePreview(fracRule, "raw").rawOutput, "\\frac{q$0r}{}");
+  });
+
+  it("injects harvested rule commands into rule preview helpers to match runtime (Bug 2.12)", () => {
+    const customCmdRule: InputRule = {
+      id: "t-mycmd",
+      name: "mycmd",
+      group: "g",
+      type: "text",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "mc",
+      replacement: "\\mycmd",
+    };
+    const jsCheckRule: InputRule = {
+      id: "j-check-mycmd",
+      name: "check mycmd",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      exampleInput: "x",
+      code:
+        'if (!ctx.helpers.isKnownCommand("\\\\mycmd") || !ctx.helpers.isCommandPrefix("\\\\myc")) return null; return { replaceLength: 1, insert: "OK" };',
+    };
+
+    const compiled = compileRules([customCmdRule, jsCheckRule]);
+    assert.ok(compiled.helpers);
+    assert.equal(compiled.helpers.isKnownCommand("\\mycmd"), true);
+    assert.equal(buildRuleHelpers([customCmdRule, jsCheckRule])?.isKnownCommand("\\mycmd"), true);
+    assert.equal(buildRuleHelpers([{ ...customCmdRule, enabled: false }, jsCheckRule]), null);
+
+    // Runtime match
+    const runtimeHit = evaluateAutoInput(compiled, makeMathCtx("", "x"), "latex");
+    assert.equal(runtimeHit?.action.insert, "OK");
+
+    // Preview with `allRules` or precompiled `helpers` matches runtime
+    const previewByRules = evaluateRulePreview(jsCheckRule, "latex", {
+      allRules: [customCmdRule, jsCheckRule],
+    });
+    assert.equal(previewByRules.error, undefined);
+    assert.equal(previewByRules.rawOutput, "OK");
+
+    const previewByHelpers = evaluateRulePreview(jsCheckRule, "latex", {
+      helpers: compiled.helpers,
+    });
+    assert.equal(previewByHelpers.error, undefined);
+    assert.equal(previewByHelpers.rawOutput, "OK");
+
+    // Without custom helpers, unknown command is not recognized
+    assert.ok(evaluateRulePreview(jsCheckRule, "latex").error);
+  });
+
+  it("splits trailing surrogate pairs intact in JS auto rule preview (Bug 2.15)", () => {
+    assert.deepEqual(splitLastCodePoint(""), { before: "", key: "" });
+    assert.deepEqual(splitLastCodePoint("a"), { before: "", key: "a" });
+    assert.deepEqual(splitLastCodePoint("𝔸"), { before: "", key: "𝔸" });
+    assert.deepEqual(splitLastCodePoint("x𝔸"), { before: "x", key: "𝔸" });
+    assert.deepEqual(splitLastCodePoint("𝔸x"), { before: "𝔸", key: "x" });
+    assert.deepEqual(splitLastCodePoint("𝔸𝔹"), { before: "𝔸", key: "𝔹" });
+
+    const singlePairRule: InputRule = {
+      id: "j-surr-1",
+      name: "surrogate key",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      exampleInput: "𝔸",
+      code:
+        'if (ctx.before !== "" || ctx.key !== "𝔸" || ctx.key.length !== 2) return null; return { replaceLength: 2, insert: "OK1" };',
+    };
+    const prefixedPairRule: InputRule = {
+      ...singlePairRule,
+      id: "j-surr-2",
+      exampleInput: "x𝔸",
+      code:
+        'if (ctx.before !== "x" || ctx.key !== "𝔸" || ctx.key.length !== 2) return null; return { replaceLength: 2, insert: "OK2" };',
+    };
+
+    const p1 = evaluateRulePreview(singlePairRule, "raw");
+    assert.equal(p1.error, undefined);
+    assert.equal(p1.rawOutput, "OK1");
+
+    const p2 = evaluateRulePreview(prefixedPairRule, "raw");
+    assert.equal(p2.error, undefined);
+    assert.equal(p2.rawOutput, "xOK2");
   });
 });

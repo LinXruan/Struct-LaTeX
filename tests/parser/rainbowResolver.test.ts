@@ -113,6 +113,51 @@ describe("Rainbow Brackets — AST Span Resolution", () => {
       ["}", 0],
     ]);
   });
+
+  it("[1.2] omits inner brackets inside raw slots while coloring outer command braces", () => {
+    assert.deepEqual(spanTexts("\\href{https://a.com/(x)}{y}"), [
+      ["{", 0],
+      ["}", 0],
+      ["{", 0],
+      ["}", 0],
+    ]);
+    assert.deepEqual(spanTexts("\\href{https://a.com/(x)}{(y)}"), [
+      ["{", 0],
+      ["}", 0],
+      ["{", 0],
+      ["(", 1],
+      [")", 1],
+      ["}", 0],
+    ]);
+    assert.deepEqual(spanTexts("\\label{eq:(1)}"), [
+      ["{", 0],
+      ["}", 0],
+    ]);
+    assert.deepEqual(spanTexts("\\textcolor{rgb(1,0,0)}{(x)}"), [
+      ["{", 0],
+      ["}", 0],
+      ["{", 0],
+      ["(", 1],
+      [")", 1],
+      ["}", 0],
+    ]);
+  });
+
+  it("[1.6] does not emit whitespace spans for braceless command scripts with spaces or newlines", () => {
+    const withSpace = spanTexts("a_ \\mathbb{R}");
+    const withoutSpace = spanTexts("a_\\mathbb{R}");
+    assert.deepEqual(withSpace, withoutSpace);
+    assert.deepEqual(withSpace, [
+      ["{", 1],
+      ["}", 1],
+    ]);
+    assert.deepEqual(spanTexts("a^\n\\frac{1}{2}"), [
+      ["{", 1],
+      ["}", 1],
+      ["{", 1],
+      ["}", 1],
+    ]);
+  });
 });
 
 describe("Rainbow Brackets — Hex Palette Parsing & Dynamic Preview", () => {

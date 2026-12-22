@@ -56,6 +56,8 @@ const ASYMMETRIC_OPEN: ReadonlyMap<string, string> = new Map([
   ["\\langle", "cmd_angle"],
   ["\\lfloor", "cmd_floor"],
   ["\\lceil", "cmd_ceil"],
+  ["\\lvert", "cmd_vert"],
+  ["\\lVert", "cmd_Vert"],
 ]);
 
 const ASYMMETRIC_CLOSE: ReadonlyMap<string, string> = new Map([
@@ -66,6 +68,8 @@ const ASYMMETRIC_CLOSE: ReadonlyMap<string, string> = new Map([
   ["\\rangle", "cmd_angle"],
   ["\\rfloor", "cmd_floor"],
   ["\\rceil", "cmd_ceil"],
+  ["\\rvert", "cmd_vert"],
+  ["\\rVert", "cmd_Vert"],
 ]);
 
 const SYMMETRIC_DELIM: ReadonlyMap<string, string> = new Map([
@@ -148,7 +152,7 @@ const NON_NEGATABLE_COMMANDS = new Set([
 ]);
 
 function readFollowingDelim(src: string, cmdEnd: number): { end: number; text: string } | null {
-  const delimStart = skipHspace(src, cmdEnd);
+  const delimStart = skipWhitespace(src, cmdEnd);
   if (delimStart >= src.length) return null;
 
   if (src[delimStart] === "\\") {
@@ -261,7 +265,7 @@ function tryReadEnv(
   cmdText: string
 ): Token | null {
   if (cmdText !== "\\begin" && cmdText !== "\\end") return null;
-  const openPos = skipHspace(src, cmdEnd);
+  const openPos = skipWhitespace(src, cmdEnd);
   if (openPos >= src.length || src[openPos] !== "{") return null;
 
   let i = openPos + 1;
@@ -277,11 +281,48 @@ function tryReadEnv(
   };
 }
 
+function readAlignBreakOptionalArg(src: string, openPos: number): number {
+  for (let i = openPos + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "]") return i + 1;
+    if (
+      ch === "\r" ||
+      ch === "\n" ||
+      ch === "[" ||
+      ch === "{" ||
+      ch === "}" ||
+      ch === "&"
+    ) {
+      return -1;
+    }
+    if (ch === "\\") {
+      const next = src[i + 1];
+      if (next === undefined || next === "\\" || next === "[" || next === "]") {
+        return -1;
+      }
+    }
+  }
+  return -1;
+}
+
 function readAlignBreak(src: string, start: number): Token {
-  const afterSlash = skipHspace(src, start + 2);
+  let end = start + 2;
+  if (end < src.length && src[end] === "*") {
+    end++;
+  }
+
+  const afterStar = skipHspace(src, end);
+  if (afterStar < src.length && src[afterStar] === "[") {
+    const optEnd = readAlignBreakOptionalArg(src, afterStar);
+    if (optEnd !== -1) {
+      end = optEnd;
+    }
+  }
+
+  const afterOpt = skipHspace(src, end);
   for (const rel of ALIGN_BREAK_RELATIONS) {
-    if (src.startsWith(rel, afterSlash)) {
-      const afterRel = skipHspace(src, afterSlash + rel.length);
+    if (src.startsWith(rel, afterOpt)) {
+      const afterRel = skipHspace(src, afterOpt + rel.length);
       if (afterRel < src.length && src[afterRel] === "&") {
         return {
           kind: "align_break",
@@ -292,7 +333,7 @@ function readAlignBreak(src: string, start: number): Token {
       }
     }
   }
-  return { kind: "align_break", from: start, to: start + 2, text: "\\\\" };
+  return { kind: "align_break", from: start, to: end, text: src.slice(start, end) };
 }
 
 function classifyDelimiter(text: string, from: number, to: number): Token | null {

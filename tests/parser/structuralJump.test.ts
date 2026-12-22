@@ -467,3 +467,73 @@ describe("Structural Jump — Left Multi-Object (Solid Run Start Without Crossin
     expectJump("|a| + |b▮", "▮|a| + |b", "leftMulti");
   });
 });
+
+describe("Batch 2 — Opaque Raw Slot Jumping & Spaced Braceless Command Scripts", () => {
+  it("[1.2] emits one opaque solid segment for raw slots without splitting internal brackets", () => {
+    const href = "\\href{https://a.com/(x)}{y}";
+    const segments = collectJumpSegments(buildMathTree(href));
+    assert.deepEqual(
+      segments.map((s) => [href.slice(s.coreFrom, s.coreTo), s.isSolid]),
+      [
+        ["\\href{", false],
+        ["https://a.com/(x)", true],
+        ["}{", false],
+        ["y", true],
+        ["}", false],
+      ]
+    );
+
+    expectJumpSequence(`▮${href}`, [
+      "\\href{▮https://a.com/(x)}{y}",
+      "\\href{https://a.com/(x)▮}{y}",
+      "\\href{https://a.com/(x)}{▮y}",
+      "\\href{https://a.com/(x)}{y▮}",
+      "\\href{https://a.com/(x)}{y}▮",
+    ]);
+
+    expectJumpSequence(
+      `${href}▮`,
+      [
+        "\\href{https://a.com/(x)}{y▮}",
+        "\\href{https://a.com/(x)}{▮y}",
+        "\\href{https://a.com/(x)▮}{y}",
+        "\\href{▮https://a.com/(x)}{y}",
+        "▮\\href{https://a.com/(x)}{y}",
+      ],
+      true,
+      "leftSingle"
+    );
+
+    // Jumping from mid-raw-slot lands cleanly at raw slot boundaries
+    expectJump("\\href{https://a.com/(▮x)}{y}", "\\href{https://a.com/(x)▮}{y}", "rightSingle");
+    expectJump("\\href{https://a.com/(▮x)}{y}", "\\href{▮https://a.com/(x)}{y}", "leftSingle");
+
+    // Empty raw slot steps cleanly without stalling
+    expectJumpSequence("▮\\href{}{y}", [
+      "\\href{▮}{y}",
+      "\\href{}{▮y}",
+      "\\href{}{y▮}",
+      "\\href{}{y}▮",
+    ]);
+
+    expectJumpSequence("▮\\label{eq:(1)}", [
+      "\\label{▮eq:(1)}",
+      "\\label{eq:(1)▮}",
+      "\\label{eq:(1)}▮",
+    ]);
+  });
+
+  it("[1.6] steps cleanly across spaced braceless command scripts in both directions", () => {
+    expectJumpSequence("▮a_ \\frac{1}{2}", [
+      "a▮_ \\frac{1}{2}",
+      "a_ ▮\\frac{1}{2}",
+      "a_ \\frac{▮1}{2}",
+      "a_ \\frac{1▮}{2}",
+      "a_ \\frac{1}{▮2}",
+      "a_ \\frac{1}{2▮}",
+      "a_ \\frac{1}{2}▮",
+    ]);
+    expectJump("a_▮ \\frac{1}{2}", "a_ \\frac{▮1}{2}", "rightSingle");
+    expectJump("a_ ▮\\frac{1}{2}", "a▮_ \\frac{1}{2}", "leftSingle");
+  });
+});

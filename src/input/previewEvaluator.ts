@@ -1,11 +1,12 @@
 import { t } from "../i18n";
 import { buildMathTree } from "../parser/builder";
 import { MathParseOptions } from "../parser/types";
-import { buildRuleContext, expandTemplate } from "./contextBuilder";
+import { buildRuleContext, expandTemplate, splitLastCodePoint } from "./contextBuilder";
 import { convertOutputDialect } from "./dialectConverter";
-import { expandRegexTemplate } from "./ruleEngine";
-import { InputRule, JsRuleFn, OutputDialect, RulePreviewResult } from "./types";
-import { compileJsCallback, validateRule } from "./validation";
+import { buildRuleHelpers } from "./ruleCompiler";
+import { expandRegexReplacement } from "./ruleEngine";
+import { InputRule, InputRuleHelpers, JsRuleFn, OutputDialect, RulePreviewResult } from "./types";
+import { compileJsCallback, formatErrorMessage, sanitizeJsRuleAction, validateRule } from "./validation";
 
 function formatTexForMathJax(rawTex: string): string {
   let tex = rawTex.trim();
@@ -94,6 +95,11 @@ function toDialectOutput(
   return convertOutputDialect(text, cursor, dialect);
 }
 
+export interface RulePreviewOptions extends MathParseOptions {
+  helpers?: InputRuleHelpers | null;
+  allRules?: readonly InputRule[];
+}
+
 /**
  * Computes the MathJax preview TeX and dialect-converted output string for any rule.
  * Used both by the Settings UI MathJax preview and automated smoke tests.
@@ -101,7 +107,7 @@ function toDialectOutput(
 export function evaluateRulePreview(
   rule: InputRule,
   dialect: OutputDialect,
-  parseOptions?: MathParseOptions
+  options?: RulePreviewOptions
 ): RulePreviewResult {
   const validation = validateRule(rule);
   if (!validation.valid) {
@@ -110,7 +116,7 @@ export function evaluateRulePreview(
 
   const inMath = rule.scope !== "text";
 
-  if (rule.preview && rule.preview.trim().length > 0) {
+  if (typeof rule.preview === "string" && rule.preview.trim().length > 0) {
     const rawOutput = toDialectOutput(rule.preview, rule.preview.length, rule, inMath, dialect).insert;
     return { tex: rule.preview, rawOutput };
   }
@@ -127,15 +133,15 @@ export function evaluateRulePreview(
 
   if (rule.type === "regex") {
     let rawExpanded: string;
-    if (rule.exampleInput && rule.exampleInput.length > 0) {
+    if (rule.trigger.length > 0 && typeof rule.exampleInput === "string" && rule.exampleInput.length > 0) {
       const re = new RegExp(`(?:${rule.trigger})$`, rule.flags ?? "");
       const m = re.exec(rule.exampleInput);
-      if (!m) {
+      if (!m || m[0].length === 0) {
         return { tex: "", rawOutput: "", error: t("preview.regexMismatch", { sample: rule.exampleInput }) };
       }
-      rawExpanded = expandTemplate(expandRegexTemplate(rule.replacement, m)).insert;
+      rawExpanded = expandRegexReplacement(rule.replacement, m).insert;
     } else {
-      rawExpanded = expandTemplate(expandRegexTemplate(rule.replacement, ["", "x", "n", "k"])).insert;
+      rawExpanded = expandRegexReplacement(rule.replacement, ["", "x", "n", "k"]).insert;
     }
 
     const converted = toDialectOutput(rawExpanded, rawExpanded.length, rule, inMath, dialect).insert;
@@ -146,7 +152,7 @@ export function evaluateRulePreview(
     };
   }
 
-  const sample = rule.exampleInput ?? "";
+  const sample = typeof rule.exampleInput === "string" ? rule.exampleInput : "";
   if (sample.length === 0) {
     return { tex: "\\text{JS}", rawOutput: t("preview.jsNoSample") };
   }
@@ -154,10 +160,11 @@ export function evaluateRulePreview(
   try {
     const fn = compileJsCallback<JsRuleFn>(rule.code);
     const isAuto = rule.triggerMode === "auto";
-    const before = isAuto ? sample.slice(0, -1) : sample;
-    const key = isAuto ? sample.slice(-1) : "";
+    const { before, key } = isAuto ? splitLastCodePoint(sample) : { before: sample, key: "" };
+    const effectiveHelpers =
+      options?.helpers ?? (options?.allRules ? buildRuleHelpers(options.allRules) : null);
     const tree = inMath
-      ? buildMathTree(before, { parseAmbiguousBars: parseOptions?.parseAmbiguousBars ?? true })
+      ? buildMathTree(before, { parseAmbiguousBars: options?.parseAmbiguousBars ?? true })
       : null;
     const ctx = buildRuleContext({
       key,
@@ -168,16 +175,15 @@ export function evaluateRulePreview(
       inCode: false,
       tree,
       relPos: before.length,
+      helpers: effectiveHelpers,
     });
-    const res = fn(ctx);
+    const res = sanitizeJsRuleAction(fn(ctx), ctx.text.length, ctx.after.length);
     if (!res) {
       return { tex: "", rawOutput: "", error: t("preview.jsReturnedNull", { sample }) };
     }
-    const prefixKeep = sample.slice(0, Math.max(0, sample.length - (res.replaceLength ?? 0)));
-    const rawInsert = String(res.insert ?? "");
-    const cursor = res.cursorOffset ?? rawInsert.length;
-    const finalInsert = toDialectOutput(rawInsert, cursor, rule, inMath, dialect).insert;
-    const combinedRaw = prefixKeep + rawInsert;
+    const prefixKeep = sample.slice(0, Math.max(0, sample.length - res.replaceLength));
+    const finalInsert = toDialectOutput(res.insert, res.cursorOffset, rule, inMath, dialect).insert;
+    const combinedRaw = prefixKeep + res.insert;
     const combinedFinal = prefixKeep + finalInsert;
     const canonical = toCanonicalLatex(combinedRaw, combinedFinal, rule, inMath, dialect);
     return {
@@ -185,6 +191,6 @@ export function evaluateRulePreview(
       rawOutput: combinedFinal,
     };
   } catch (err) {
-    return { tex: "", rawOutput: "", error: (err as Error).message || String(err) };
+    return { tex: "", rawOutput: "", error: formatErrorMessage(err) };
   }
 }

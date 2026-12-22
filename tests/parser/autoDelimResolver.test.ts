@@ -216,4 +216,45 @@ describe("Auto Delim Sizing Resolver — Auto-Shrink, Nesting & Safety Guards", 
     assert.equal(runAutoDelim("\\left(x▮\\right)", "expand"), "\\left(x▮\\right)");
     assert.equal(runAutoDelim("(\\sum▮)", "shrink"), "(\\sum▮)");
   });
+
+  it("[1.7] preserves \\middle, \\overbrace, \\underbrace on shrink and handles newline-spaced \\left/\\right", () => {
+    // Exact contract checks for `\middle` and `\overbrace` / `\underbrace`
+    assert.deepEqual(
+      resolveAutoDelimSizing(buildMathTree("\\left( a \\middle| b \\right)"), 27, "shrink"),
+      []
+    );
+    assert.deepEqual(
+      resolveAutoDelimSizing(buildMathTree("\\left(\\overbrace{a+b}\\right)"), 28, "shrink"),
+      []
+    );
+    assert.deepEqual(
+      resolveAutoDelimSizing(buildMathTree("\\left(\\underbrace{a+b}\\right)"), 29, "shrink"),
+      []
+    );
+
+    // Various `\middle` forms (including spaced, command delim, newline, bare, and inside `\left|...\right|`)
+    assert.equal(runAutoShrink("\\left( a \\middle| b▮ \\right)"), "\\left( a \\middle| b▮ \\right)");
+    assert.equal(runAutoShrink("\\left( a \\middle \\| b▮ \\right)"), "\\left( a \\middle \\| b▮ \\right)");
+    assert.equal(runAutoShrink("\\left( a \\middle\\vert b▮ \\right)"), "\\left( a \\middle\\vert b▮ \\right)");
+    assert.equal(runAutoShrink("\\left( a \\middle\n| b▮ \\right)"), "\\left( a \\middle\n| b▮ \\right)");
+    assert.equal(runAutoShrink("\\left( a \\middle ▮\\right)"), "\\left( a \\middle ▮\\right)");
+    assert.equal(runAutoShrink("\\left| a \\middle| b▮ \\right|"), "\\left| a \\middle| b▮ \\right|");
+    assert.equal(runAutoShrink("\\left(\\overbrace{a+b}^{n}▮\\right)"), "\\left(\\overbrace{a+b}^{n}▮\\right)");
+    assert.equal(runAutoShrink("\\left(\\underbrace{a+b}_{n}▮\\right)"), "\\left(\\underbrace{a+b}_{n}▮\\right)");
+
+    // Plain delimiters around `\overbrace`, `\underbrace`, and `\middle` expand safely
+    assert.equal(runAutoParen("(\\overbrace{a+b}▮)"), "\\left(\\overbrace{a+b}▮\\right)");
+    assert.equal(runAutoParen("(\\underbrace{a+b}▮)"), "\\left(\\underbrace{a+b}▮\\right)");
+    assert.equal(runAutoParen("(a \\middle| b▮)"), "\\left(a \\middle| b▮\\right)");
+
+    // Commands that merely start with `\middle` + ASCII letter are NOT misclassified as `\middle`
+    assert.equal(runAutoShrink("\\left(\\middlefoo▮\\right)"), "(\\middlefoo▮)");
+
+    // Newline-separated `\left\n(...\right\n)` is recognized cleanly by stripDelimPrefix
+    assert.equal(runAutoShrink("\\left\n(x▮\\right\n)"), "(x▮)");
+    assert.equal(
+      runAutoShrink("\\left\n( a \\middle\n| b \\right\n)▮"),
+      "\\left\n( a \\middle\n| b \\right\n)▮"
+    );
+  });
 });

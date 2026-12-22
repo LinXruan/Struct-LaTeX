@@ -48,6 +48,8 @@ const TALL_CMD_BRACKETS = new Set([
   "\\underset",
   "\\stackrel",
   "\\substack",
+  "\\overbrace",
+  "\\underbrace",
 ]);
 
 interface AutoDelimPair {
@@ -75,14 +77,20 @@ interface MatchedAutoDelim {
   pair: AutoDelimPair;
 }
 
+function isMiddleWord(obj: WordObject | AtomObject): boolean {
+  if (obj.kind !== "word") return false;
+  if (obj.text === "\\middle") return true;
+  return obj.text.startsWith("\\middle") && !/[a-zA-Z]/.test(obj.text[7]);
+}
+
 function isTallLeaf(obj: WordObject | AtomObject): boolean {
-  if (TALL_WORD_COMMANDS.has(obj.text)) return true;
+  if (TALL_WORD_COMMANDS.has(obj.text) || isMiddleWord(obj)) return true;
   return obj.dependents.some((dep) => dep.kind === "word" && dep.text === "\\limits");
 }
 
 function stripDelimPrefix(raw: string, prefix: "\\left" | "\\right"): string | null {
   if (!raw.startsWith(prefix)) return null;
-  return raw.slice(prefix.length).replace(/^[ \t]+/, "");
+  return raw.slice(prefix.length).replace(/^\s+/, "");
 }
 
 function matchAutoDelim(

@@ -42,11 +42,7 @@ export interface CompiledRuleSet {
   compileErrors: string[];
 }
 
-function compileSingleRule(rule: InputRule): CompiledRule | null {
-  if (!rule.enabled) return null;
-  const check = validateRule(rule);
-  if (!check.valid) return null;
-
+function compileValidatedRule(rule: InputRule): CompiledRule {
   if (rule.type === "text") {
     const trigger = rule.trigger;
     return {
@@ -65,6 +61,36 @@ function compileSingleRule(rule: InputRule): CompiledRule | null {
   return { kind: "js", rule, fn };
 }
 
+function collectRuleHelpers(
+  rules: readonly InputRule[],
+  skipValidation: boolean
+): InputRuleHelpers | null {
+  const harvestedCommands: string[] = [];
+  for (const rule of rules) {
+    if (!rule.enabled || (rule.type !== "text" && rule.type !== "regex")) continue;
+    if (!skipValidation && !validateRule(rule).valid) continue;
+    for (const cmd of extractLatexCommands(rule.replacement)) {
+      harvestedCommands.push(cmd);
+    }
+  }
+
+  const lookup = createCommandLookup(harvestedCommands);
+  return lookup.hasExtras
+    ? {
+        isKnownCommand: lookup.isKnownCommand,
+        isCommandPrefix: lookup.isCommandPrefix,
+        expandTemplate,
+      }
+    : null;
+}
+
+/**
+ * Builds rule-aware helpers including LaTeX commands harvested from enabled, valid text/regex rules.
+ */
+export function buildRuleHelpers(rules: readonly InputRule[]): InputRuleHelpers | null {
+  return collectRuleHelpers(rules, false);
+}
+
 function pushToMap<T>(map: Map<string, T[]>, key: string, item: T): void {
   const list = map.get(key);
   if (list) list.push(item);
@@ -80,7 +106,7 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
   const hotkeyRules = new Map<string, CompiledRule[]>();
   const chordPrefixes = new Set<string>();
   const chordRules = new Map<string, CompiledRule[]>();
-  const harvestedCommands: string[] = [];
+  const validRules: InputRule[] = [];
   const compileErrors: string[] = [];
 
   for (const rule of rules) {
@@ -91,14 +117,8 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
       continue;
     }
 
-    const compiled = compileSingleRule(rule);
-    if (!compiled) continue;
-
-    if (rule.type === "text" || rule.type === "regex") {
-      for (const cmd of extractLatexCommands(rule.replacement)) {
-        harvestedCommands.push(cmd);
-      }
-    }
+    validRules.push(rule);
+    const compiled = compileValidatedRule(rule);
 
     if (rule.triggerMode === "auto") {
       autoRules.push(compiled);
@@ -126,22 +146,13 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
     }
   }
 
-  const lookup = createCommandLookup(harvestedCommands);
-  const helpers: InputRuleHelpers | null = lookup.hasExtras
-    ? {
-        isKnownCommand: lookup.isKnownCommand,
-        isCommandPrefix: lookup.isCommandPrefix,
-        expandTemplate,
-      }
-    : null;
-
   return {
     autoRules,
     confirmRulesByKey,
     hotkeyRules,
     chordPrefixes,
     chordRules,
-    helpers,
+    helpers: collectRuleHelpers(validRules, true),
     compileErrors,
   };
 }

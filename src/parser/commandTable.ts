@@ -1,99 +1,144 @@
 import { SlotMode } from "./types";
 
-export interface CommandSignature {
-  /** Number of mandatory `{...}` slots */
-  mandatory: number;
-  /** Whether an optional `[...]` slot may precede the mandatory slot(s) */
-  optionalBracket?: boolean;
-  /** Mode for the optional `[...]` slot when present (defaults to `"math"`) */
-  optionalMode?: SlotMode;
-  /** Per-slot mode for mandatory slots (defaults to `"math"`) */
-  slotModes?: readonly SlotMode[];
+export interface CommandParam {
+  readonly kind: "brace" | "bracket";
+  readonly optional?: boolean;
+  readonly mode: SlotMode;
 }
 
-const RAW1: readonly SlotMode[] = ["raw"];
-const RAW2: readonly SlotMode[] = ["raw", "raw"];
-const RAW_MATH: readonly SlotMode[] = ["raw", "math"];
-const RAW2_MATH: readonly SlotMode[] = ["raw", "raw", "math"];
-const TEXT1: readonly SlotMode[] = ["text"];
+export interface CommandSignature {
+  /** Ordered argument slots declared for this command */
+  readonly params: readonly CommandParam[];
+  /** Number of mandatory (non-optional) slots */
+  readonly mandatory: number;
+  /** True when any parameter slot uses `"raw"` or `"text"` mode */
+  readonly hasNonMathSlot?: boolean;
+}
+
+const BRACE_MATH: CommandParam = { kind: "brace", mode: "math" };
+const BRACE_RAW: CommandParam = { kind: "brace", mode: "raw" };
+const BRACE_TEXT: CommandParam = { kind: "brace", mode: "text" };
+const OPT_BRACKET_MATH: CommandParam = { kind: "bracket", optional: true, mode: "math" };
+const OPT_BRACKET_RAW: CommandParam = { kind: "bracket", optional: true, mode: "raw" };
+
+function sig(...params: CommandParam[]): CommandSignature {
+  let mandatory = 0;
+  let hasNonMathSlot = false;
+  for (const p of params) {
+    if (!p.optional) mandatory++;
+    if (p.mode !== "math") hasNonMathSlot = true;
+  }
+  return hasNonMathSlot
+    ? { params, mandatory, hasNonMathSlot: true }
+    : { params, mandatory };
+}
+
+const MATH1 = sig(BRACE_MATH);
+const MATH2 = sig(BRACE_MATH, BRACE_MATH);
+const OPT_MATH_MATH1 = sig(OPT_BRACKET_MATH, BRACE_MATH);
+const RAW1 = sig(BRACE_RAW);
+const OPT_RAW_RAW1 = sig(OPT_BRACKET_RAW, BRACE_RAW);
+const OPT_RAW_RAW2 = sig(OPT_BRACKET_RAW, BRACE_RAW, BRACE_RAW);
+const OPT_RAW_MATH1 = sig(OPT_BRACKET_RAW, BRACE_MATH);
+const RAW_MATH = sig(BRACE_RAW, BRACE_MATH);
+const OPT_RAW_RAW_MATH = sig(OPT_BRACKET_RAW, BRACE_RAW, BRACE_MATH);
+const OPT_RAW_RAW2_MATH = sig(OPT_BRACKET_RAW, BRACE_RAW, BRACE_RAW, BRACE_MATH);
+const ENCLOSE_SIG = sig(BRACE_RAW, OPT_BRACKET_RAW, BRACE_MATH);
+const RAISEBOX_SIG = sig(BRACE_RAW, OPT_BRACKET_RAW, OPT_BRACKET_RAW, BRACE_MATH);
+const TEXT1 = sig(BRACE_TEXT);
 
 export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map([
   // Two mandatory linked slots
-  ["\\frac", { mandatory: 2 }],
-  ["\\dfrac", { mandatory: 2 }],
-  ["\\tfrac", { mandatory: 2 }],
-  ["\\cfrac", { mandatory: 2 }],
-  ["\\binom", { mandatory: 2 }],
-  ["\\dbinom", { mandatory: 2 }],
-  ["\\tbinom", { mandatory: 2 }],
-  ["\\overset", { mandatory: 2 }],
-  ["\\underset", { mandatory: 2 }],
-  ["\\stackrel", { mandatory: 2 }],
-  ["\\xrightarrow", { mandatory: 1, optionalBracket: true }],
-  ["\\xleftarrow", { mandatory: 1, optionalBracket: true }],
-  ["\\xRightarrow", { mandatory: 1, optionalBracket: true }],
-  ["\\xLeftarrow", { mandatory: 1, optionalBracket: true }],
-  ["\\xleftrightarrow", { mandatory: 1, optionalBracket: true }],
-  ["\\sqrt", { mandatory: 1, optionalBracket: true }],
+  ["\\frac", MATH2],
+  ["\\dfrac", MATH2],
+  ["\\tfrac", MATH2],
+  ["\\cfrac", MATH2],
+  ["\\binom", MATH2],
+  ["\\dbinom", MATH2],
+  ["\\tbinom", MATH2],
+  ["\\overset", MATH2],
+  ["\\underset", MATH2],
+  ["\\stackrel", MATH2],
+  ["\\xrightarrow", OPT_MATH_MATH1],
+  ["\\xleftarrow", OPT_MATH_MATH1],
+  ["\\xRightarrow", OPT_MATH_MATH1],
+  ["\\xLeftarrow", OPT_MATH_MATH1],
+  ["\\xleftrightarrow", OPT_MATH_MATH1],
+  ["\\sqrt", OPT_MATH_MATH1],
 
   // Single mandatory slot (math formatting / accents / operators)
-  ["\\mathbf", { mandatory: 1 }],
-  ["\\mathrm", { mandatory: 1 }],
-  ["\\mathcal", { mandatory: 1 }],
-  ["\\mathbb", { mandatory: 1 }],
-  ["\\mathfrak", { mandatory: 1 }],
-  ["\\mathsf", { mandatory: 1 }],
-  ["\\mathtt", { mandatory: 1 }],
-  ["\\mathit", { mandatory: 1 }],
-  ["\\boldsymbol", { mandatory: 1 }],
-  ["\\bm", { mandatory: 1 }],
-  ["\\operatorname", { mandatory: 1 }],
-  ["\\overline", { mandatory: 1 }],
-  ["\\underline", { mandatory: 1 }],
-  ["\\overbrace", { mandatory: 1 }],
-  ["\\underbrace", { mandatory: 1 }],
-  ["\\hat", { mandatory: 1 }],
-  ["\\widehat", { mandatory: 1 }],
-  ["\\tilde", { mandatory: 1 }],
-  ["\\widetilde", { mandatory: 1 }],
-  ["\\vec", { mandatory: 1 }],
-  ["\\bar", { mandatory: 1 }],
-  ["\\dot", { mandatory: 1 }],
-  ["\\ddot", { mandatory: 1 }],
-  ["\\boxed", { mandatory: 1 }],
-  ["\\cancel", { mandatory: 1 }],
-  ["\\phantom", { mandatory: 1 }],
-  ["\\substack", { mandatory: 1 }],
+  ["\\mathbf", MATH1],
+  ["\\mathrm", MATH1],
+  ["\\mathcal", MATH1],
+  ["\\mathbb", MATH1],
+  ["\\mathfrak", MATH1],
+  ["\\mathsf", MATH1],
+  ["\\mathtt", MATH1],
+  ["\\mathit", MATH1],
+  ["\\boldsymbol", MATH1],
+  ["\\bm", MATH1],
+  ["\\operatorname", MATH1],
+  ["\\overline", MATH1],
+  ["\\underline", MATH1],
+  ["\\overbrace", MATH1],
+  ["\\underbrace", MATH1],
+  ["\\hat", MATH1],
+  ["\\widehat", MATH1],
+  ["\\tilde", MATH1],
+  ["\\widetilde", MATH1],
+  ["\\vec", MATH1],
+  ["\\bar", MATH1],
+  ["\\dot", MATH1],
+  ["\\ddot", MATH1],
+  ["\\boxed", MATH1],
+  ["\\cancel", MATH1],
+  ["\\phantom", MATH1],
+  ["\\substack", MATH1],
 
   // Commands containing raw non-math arguments (color names, dimensions, CSS, labels, URLs)
-  ["\\textcolor", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
-  ["\\colorbox", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
-  ["\\fcolorbox", { mandatory: 3, optionalBracket: true, optionalMode: "raw", slotModes: RAW2_MATH }],
-  ["\\color", { mandatory: 1, optionalBracket: true, optionalMode: "raw", slotModes: RAW1 }],
-  ["\\hspace", { mandatory: 1, slotModes: RAW1 }],
-  ["\\vspace", { mandatory: 1, slotModes: RAW1 }],
-  ["\\rule", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW2 }],
-  ["\\raisebox", { mandatory: 2, slotModes: RAW_MATH }],
-  ["\\smash", { mandatory: 1, optionalBracket: true, optionalMode: "raw" }],
-  ["\\class", { mandatory: 2, slotModes: RAW_MATH }],
-  ["\\style", { mandatory: 2, slotModes: RAW_MATH }],
-  ["\\cssId", { mandatory: 2, slotModes: RAW_MATH }],
-  ["\\bbox", { mandatory: 1, optionalBracket: true, optionalMode: "raw" }],
-  ["\\href", { mandatory: 2, slotModes: RAW_MATH }],
-  ["\\enclose", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
-  ["\\unicode", { mandatory: 1, optionalBracket: true, optionalMode: "raw", slotModes: RAW1 }],
-  ["\\require", { mandatory: 1, slotModes: RAW1 }],
-  ["\\label", { mandatory: 1, slotModes: RAW1 }],
-  ["\\ref", { mandatory: 1, slotModes: RAW1 }],
-  ["\\eqref", { mandatory: 1, slotModes: RAW1 }],
+  ["\\textcolor", OPT_RAW_RAW_MATH],
+  ["\\colorbox", OPT_RAW_RAW_MATH],
+  ["\\fcolorbox", OPT_RAW_RAW2_MATH],
+  ["\\color", OPT_RAW_RAW1],
+  ["\\hspace", RAW1],
+  ["\\vspace", RAW1],
+  ["\\rule", OPT_RAW_RAW2],
+  ["\\raisebox", RAISEBOX_SIG],
+  ["\\smash", OPT_RAW_MATH1],
+  ["\\class", RAW_MATH],
+  ["\\style", RAW_MATH],
+  ["\\cssId", RAW_MATH],
+  ["\\bbox", OPT_RAW_MATH1],
+  ["\\href", RAW_MATH],
+  ["\\enclose", ENCLOSE_SIG],
+  ["\\unicode", OPT_RAW_RAW1],
+  ["\\require", RAW1],
+  ["\\label", RAW1],
+  ["\\ref", RAW1],
+  ["\\eqref", RAW1],
 
   // Text-mode commands (spaces inside remain ordinary visible text spaces)
-  ["\\text", { mandatory: 1, slotModes: TEXT1 }],
-  ["\\textrm", { mandatory: 1, slotModes: TEXT1 }],
-  ["\\textbf", { mandatory: 1, slotModes: TEXT1 }],
-  ["\\textit", { mandatory: 1, slotModes: TEXT1 }],
-  ["\\mbox", { mandatory: 1, slotModes: TEXT1 }],
+  ["\\text", TEXT1],
+  ["\\textrm", TEXT1],
+  ["\\textbf", TEXT1],
+  ["\\textit", TEXT1],
+  ["\\texttt", TEXT1],
+  ["\\textsf", TEXT1],
+  ["\\textnormal", TEXT1],
+  ["\\textsc", TEXT1],
+  ["\\textsl", TEXT1],
+  ["\\textup", TEXT1],
+  ["\\textmd", TEXT1],
+  ["\\mbox", TEXT1],
+  ["\\hbox", TEXT1],
 ]);
+
+/** Returns true when `cmd` is a known command whose argument signature includes a text-mode slot. */
+export function isTextModeCommand(cmd: string): boolean {
+  const sigEntry = COMMAND_SIGNATURES.get(cmd);
+  if (!sigEntry?.hasNonMathSlot) return false;
+  return sigEntry.params.some((p) => p.mode === "text");
+}
 
 /** Single-char delimiters valid immediately after `\left` or `\right` */
 export const SINGLE_CHAR_DELIMS = new Set([
@@ -144,7 +189,6 @@ export const ENV_MANDATORY_HEADER_ARGS = new Set([
   "alignat",
   "alignat*",
   "alignedat",
-  "flalign",
 ]);
 
 /** Environments that may take an optional `[t]` / `[b]` / `[c]` header argument */

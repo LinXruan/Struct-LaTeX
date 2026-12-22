@@ -25,6 +25,7 @@ export const ZH_MESSAGES: I18nMessages = {
   "val.jsEmptyName": "JavaScript 规则名称不能为空",
   "val.jsEmptyCode": "JavaScript 规则代码不能为空",
   "val.jsSyntax": "JavaScript 语法错误: {msg}",
+  "val.invalidStringField": "字段 \"{field}\" 必须是字符串",
   "val.fileRoot": "rules.json 根节点必须是对象",
   "val.fileVersion": "rules.json version 必须为 1",
   "val.fileRulesArray": "rules.json 必须包含 rules 数组",

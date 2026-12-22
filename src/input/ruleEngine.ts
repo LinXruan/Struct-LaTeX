@@ -9,8 +9,10 @@ import {
   OutputDialect,
   ResolvedRuleAction,
 } from "./types";
+import { formatErrorMessage, sanitizeJsRuleAction } from "./validation";
 
 export { evaluateRulePreview } from "./previewEvaluator";
+export type { RulePreviewOptions } from "./previewEvaluator";
 
 export type JsErrorReporter = (rule: InputRule, message: string) => void;
 
@@ -56,6 +58,51 @@ export function expandRegexTemplate(replacement: string, groups: readonly string
   });
 }
 
+/**
+ * Expands a regex replacement template in a single pass:
+ * - Unescaped `$0` in `replacement` (even preceding backslashes) sets `cursorOffset` (first only) and is omitted.
+ * - `$1`, `$2`, ... append captured group text verbatim without re-scanning captured content for `$0`.
+ */
+export function expandRegexReplacement(
+  replacement: string,
+  groups: readonly string[]
+): { insert: string; cursorOffset: number } {
+  let out = "";
+  let cursorOffset: number | null = null;
+  let i = 0;
+
+  while (i < replacement.length) {
+    if (replacement[i] === "$" && i + 1 < replacement.length) {
+      const next = replacement[i + 1];
+      if (next === "0") {
+        let backslashes = 0;
+        for (let j = i - 1; j >= 0 && replacement[j] === "\\"; j--) backslashes++;
+        if (backslashes % 2 === 0) {
+          if (cursorOffset === null) cursorOffset = out.length;
+          i += 2;
+          continue;
+        }
+      } else if (next >= "1" && next <= "9") {
+        let end = i + 2;
+        while (end < replacement.length && replacement[end] >= "0" && replacement[end] <= "9") {
+          end++;
+        }
+        const idx = Number(replacement.slice(i + 1, end));
+        out += groups[idx] ?? "";
+        i = end;
+        continue;
+      }
+    }
+    out += replacement[i];
+    i++;
+  }
+
+  return {
+    insert: out,
+    cursorOffset: cursorOffset ?? out.length,
+  };
+}
+
 function resolveRawRuleAction(
   compiled: CompiledRule,
   ctx: InputRuleContext,
@@ -89,26 +136,17 @@ function resolveRawRuleAction(
     }
 
     const match = compiled.pattern.exec(ctx.text);
-    if (!match) return null;
+    if (!match || match[0].length === 0) return null;
     if (!passesWordBoundary(compiled.rule, ctx.text, match.index)) return null;
 
-    const substituted = expandRegexTemplate(compiled.rule.replacement, match);
-    const expanded = expandTemplate(substituted);
+    const expanded = expandRegexReplacement(compiled.rule.replacement, match);
     return { replaceLength: match[0].length, deleteAfter: 0, ...expanded };
   }
 
   try {
-    const raw = compiled.fn(ctx);
-    if (!raw) return null;
-    const replaceLength = Math.max(0, Math.min(raw.replaceLength, ctx.text.length));
-    const deleteAfter = Math.max(0, Math.min(raw.deleteAfter ?? 0, ctx.after.length));
-    const cursorOffset =
-      raw.cursorOffset === undefined
-        ? raw.insert.length
-        : Math.max(0, Math.min(raw.cursorOffset, raw.insert.length));
-    return { replaceLength, deleteAfter, insert: raw.insert, cursorOffset };
+    return sanitizeJsRuleAction(compiled.fn(ctx), ctx.text.length, ctx.after.length);
   } catch (err) {
-    onJsError?.(compiled.rule, (err as Error).message || String(err));
+    onJsError?.(compiled.rule, formatErrorMessage(err));
     return null;
   }
 }

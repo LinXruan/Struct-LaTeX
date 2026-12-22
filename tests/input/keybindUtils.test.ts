@@ -5,10 +5,13 @@ import type { EditorView } from "@codemirror/view";
 import { tryExecuteSmartInputKeydown } from "../../src/editor/smartInput";
 import {
   expandPlatformComboVariants,
+  isValidConfirmKey,
   KeyEventLike,
   matchesKeyEventCombo,
   normalizeComboForPlatform,
+  normalizeHotkey,
   normalizeKeyCombo,
+  resolveFeatureKeybind,
   textCharToConfirmKey,
 } from "../../src/input/keybindUtils";
 import { compileRules } from "../../src/input/ruleCompiler";
@@ -200,5 +203,19 @@ describe("Keybind Utils — Plus Key & Cross-Platform Ctrl/Mod Matching", () => 
     assert.equal(textCharToConfirmKey("a"), "A");
     assert.equal(textCharToConfirmKey(""), null);
     assert.equal(textCharToConfirmKey("ab"), null);
+  });
+
+  it("normalizes single space key ' ' to 'Space' while rejecting empty or multi-whitespace strings (Bug 2.14)", () => {
+    assert.equal(normalizeKeyCombo(" "), "Space");
+    assert.equal(normalizeHotkey(" "), "Space");
+    assert.equal(isValidConfirmKey(" "), true);
+    assert.equal(resolveFeatureKeybind(" ", "Tab"), "Space");
+
+    for (const blank of ["", "   ", "\t", "\n"]) {
+      assert.equal(normalizeKeyCombo(blank), null);
+      assert.equal(normalizeHotkey(blank), null);
+      assert.equal(isValidConfirmKey(blank), false);
+      assert.equal(resolveFeatureKeybind(blank, "Tab"), "Tab");
+    }
   });
 });

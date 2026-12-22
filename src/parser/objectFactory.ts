@@ -1,4 +1,8 @@
-import { ENV_MANDATORY_HEADER_ARGS, ENV_OPTIONAL_HEADER_ARGS } from "./commandTable";
+import {
+  CommandSignature,
+  ENV_MANDATORY_HEADER_ARGS,
+  ENV_OPTIONAL_HEADER_ARGS,
+} from "./commandTable";
 import { Token } from "./tokenizer";
 import {
   AtomObject,
@@ -6,6 +10,7 @@ import {
   BracketSubtype,
   LatexObject,
   Slot,
+  SlotMode,
   TriggerRange,
   WordObject,
 } from "./types";
@@ -24,19 +29,82 @@ export function skipWhitespaceTokens(tokens: readonly Token[], start: number, en
   return i;
 }
 
+export interface MatchedCommandSlot {
+  openIdx: number;
+  closeIdx: number;
+  mode: SlotMode;
+}
+
+export interface CommandSlotMatch {
+  slots: MatchedCommandSlot[];
+  nextIdx: number;
+}
+
 /**
- * Advances past optional (`[t]`/`[b]`/`[c]`) and mandatory (`{...}`) header arguments
- * immediately following `\begin{env}`. Shared by Pass-2 bar matching and env bracket building.
+ * Matches ordered parameter slots declared by `sig` starting immediately after `cmdIdx`.
+ * - When `strictMandatory` is true, returns `null` if any mandatory parameter is missing.
+ * - When `strictMandatory` is false, stops at the first missing mandatory parameter and
+ *   returns all matched slots so far.
  */
-export function resolveEnvHeaderEndIdx(
+export function matchCommandSignatureSlots(
+  tokens: readonly Token[],
+  matches: ReadonlyMap<number, number>,
+  cmdIdx: number,
+  endIdx: number,
+  sig: CommandSignature,
+  strictMandatory: boolean
+): CommandSlotMatch | null {
+  const slots: MatchedCommandSlot[] = [];
+  let cursor = cmdIdx + 1;
+
+  for (let p = 0; p < sig.params.length; p++) {
+    const param = sig.params[p];
+    const peek = skipWhitespaceTokens(tokens, cursor, endIdx);
+    const closeIdx = matches.get(peek);
+    const expectedOpen = param.kind === "brace" ? "brace_open" : "bracket_open";
+    const expectedClose = param.kind === "brace" ? "brace_close" : "bracket_close";
+
+    if (
+      peek < endIdx &&
+      tokens[peek].kind === expectedOpen &&
+      closeIdx !== undefined &&
+      closeIdx < endIdx &&
+      tokens[closeIdx].kind === expectedClose
+    ) {
+      slots.push({ openIdx: peek, closeIdx, mode: param.mode });
+      cursor = closeIdx + 1;
+      continue;
+    }
+
+    if (param.optional) continue;
+    if (strictMandatory) return null;
+    break;
+  }
+
+  return { slots, nextIdx: cursor };
+}
+
+export interface EnvHeaderInfo {
+  headerEndIdx: number;
+  gapTriggers: TriggerRange[];
+}
+
+/**
+ * Resolves optional (`[t]`/`[b]`/`[c]`) and mandatory (`{...}`) header arguments
+ * immediately following `\begin{env}`, returning the first body token index and
+ * trigger ranges covering whitespace between `\begin{env}` and its header arguments.
+ */
+export function resolveEnvHeader(
   source: string,
   tokens: readonly Token[],
   matches: ReadonlyMap<number, number>,
   openIdx: number,
   endIdx: number
-): number {
+): EnvHeaderInfo {
   const envName = tokens[openIdx].envName ?? "";
   let headerEndIdx = openIdx + 1;
+  let prevEndPos = tokens[openIdx].to;
+  const gapTriggers: TriggerRange[] = [];
 
   if (ENV_OPTIONAL_HEADER_ARGS.has(envName)) {
     const peek = skipWhitespaceTokens(tokens, headerEndIdx, endIdx);
@@ -50,6 +118,8 @@ export function resolveEnvHeaderEndIdx(
     ) {
       const argText = source.slice(tokens[peek].to, tokens[optClose].from).trim();
       if (argText === "t" || argText === "b" || argText === "c") {
+        gapTriggers.push({ from: prevEndPos, to: tokens[peek].from });
+        prevEndPos = tokens[optClose].to;
         headerEndIdx = optClose + 1;
       }
     }
@@ -64,11 +134,26 @@ export function resolveEnvHeaderEndIdx(
       argClose !== undefined &&
       argClose < endIdx
     ) {
+      gapTriggers.push({ from: prevEndPos, to: tokens[peek].from });
       headerEndIdx = argClose + 1;
     }
   }
 
-  return headerEndIdx;
+  return { headerEndIdx, gapTriggers };
+}
+
+/**
+ * Advances past optional (`[t]`/`[b]`/`[c]`) and mandatory (`{...}`) header arguments
+ * immediately following `\begin{env}`. Shared by Pass-2 bar matching and env bracket building.
+ */
+export function resolveEnvHeaderEndIdx(
+  source: string,
+  tokens: readonly Token[],
+  matches: ReadonlyMap<number, number>,
+  openIdx: number,
+  endIdx: number
+): number {
+  return resolveEnvHeader(source, tokens, matches, openIdx, endIdx).headerEndIdx;
 }
 
 export function createAtom(
@@ -157,7 +242,7 @@ export function buildBracketTriggers(
   slots: readonly Slot[],
   coreTo: number,
   headTo?: number,
-  extraOpenTrigger?: number
+  extraOpenTriggers?: readonly TriggerRange[]
 ): TriggerRange[] {
   const triggers: TriggerRange[] = [];
 
@@ -165,8 +250,10 @@ export function buildBracketTriggers(
     const firstOpen = slots[0]?.openFrom ?? headTo;
     triggers.push({ from: headTo, to: firstOpen });
   }
-  if (extraOpenTrigger !== undefined && extraOpenTrigger !== slots[0]?.openCoreTo) {
-    triggers.push({ from: extraOpenTrigger, to: extraOpenTrigger });
+  if (extraOpenTriggers) {
+    for (const tr of extraOpenTriggers) {
+      triggers.push(tr);
+    }
   }
 
   for (let s = 0; s < slots.length; s++) {

@@ -1,7 +1,7 @@
 import { Setting } from "obsidian";
 import { t } from "../i18n";
 import { evaluateRulePreview } from "../input/ruleEngine";
-import { InputRule, OutputDialect, RuleScope, TriggerMode } from "../input/types";
+import { InputRule, InputRuleHelpers, OutputDialect, RuleScope, TriggerMode } from "../input/types";
 import { cloneRule } from "../input/validation";
 import { renderGuardsFields, renderKeybindFields } from "./ruleEditorFields";
 import { buildPreviewPanel, renderJsReferenceBlock, showValidationFailure } from "./ruleInlinePanels";
@@ -10,6 +10,7 @@ export interface RuleEditorViewOptions {
   rule: InputRule;
   dialect: OutputDialect;
   parseAmbiguousBars: boolean;
+  helpers?: InputRuleHelpers | null;
   isNew: boolean;
   hideHeader?: boolean;
   onSave: (updated: InputRule) => Promise<void>;
@@ -198,7 +199,10 @@ export function renderRuleEditorView(
   let refreshPreview: () => void = () => {};
   renderTypeBody(view, draft, () => refreshPreview());
   refreshPreview = buildPreviewPanel(view, draft, options.dialect, (r, d) =>
-    evaluateRulePreview(r, d, { parseAmbiguousBars: options.parseAmbiguousBars })
+    evaluateRulePreview(r, d, {
+      parseAmbiguousBars: options.parseAmbiguousBars,
+      helpers: options.helpers,
+    })
   );
   refreshPreview();
   renderGuardsFields(view, draft, () => refreshPreview());

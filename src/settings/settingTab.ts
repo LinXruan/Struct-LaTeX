@@ -130,6 +130,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
         rule: target,
         dialect: this.host.settings.outputDialect,
         parseAmbiguousBars: this.host.settings.parseAmbiguousBars,
+        helpers: this.host.ruleStore.getCompiled().helpers,
         isNew,
         hideHeader: true,
         onSave: async (saved) => {

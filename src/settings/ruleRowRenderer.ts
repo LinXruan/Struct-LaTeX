@@ -2,7 +2,7 @@ import { setIcon, ToggleComponent } from "obsidian";
 import { t } from "../i18n";
 import { formatTriggerBadge } from "../input/keybindUtils";
 import { evaluateRulePreview } from "../input/ruleEngine";
-import { InputRule, OutputDialect } from "../input/types";
+import { InputRule, InputRuleHelpers, OutputDialect } from "../input/types";
 import { cloneRule, validateRule } from "../input/validation";
 import { LazyMathPreviewManager } from "./mathPreview";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
@@ -10,6 +10,7 @@ import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
 export interface RuleRowCallbacks {
   getDialect: () => OutputDialect;
   getParseAmbiguousBars?: () => boolean;
+  getHelpers?: () => InputRuleHelpers | null;
   previewManager: LazyMathPreviewManager;
   onCommitRule: (rule: InputRule, isNewDraft: boolean) => Promise<void>;
   onToggleEnabled: (rule: InputRule, enabled: boolean) => Promise<void>;
@@ -44,6 +45,7 @@ export function renderRuleRow(
   const previewOf = (r: InputRule) =>
     evaluateRulePreview(r, callbacks.getDialect(), {
       parseAmbiguousBars: callbacks.getParseAmbiguousBars?.() ?? true,
+      helpers: callbacks.getHelpers?.(),
     });
 
   const syncInlineValidity = () => {

@@ -1,8 +1,11 @@
-import { ALIGN_BREAK_RELATIONS } from "../parser/commandTable";
-import { tokenizeMath } from "../parser/tokenizer";
+import {
+  ALIGN_BREAK_RELATIONS,
+  COMMAND_SIGNATURES,
+  CommandSignature,
+} from "../parser/commandTable";
+import { matchDelimiters } from "../parser/matcher";
+import { Token, tokenizeMath } from "../parser/tokenizer";
 import { OutputDialect } from "./types";
-
-const TEXT_MODE_COMMANDS = new Set(["\\text", "\\textrm", "\\textbf", "\\textit", "\\mbox"]);
 
 const UPPER_BB: Readonly<Record<string, string>> = {
   A: "𝔸", B: "𝔹", C: "ℂ", D: "𝔻", E: "𝔼", F: "𝔽", G: "𝔾",
@@ -135,6 +138,44 @@ interface EmittedChunk {
  */
 const RAW_LIMIT_BIG_OPS: ReadonlySet<string> = new Set(["∑", "∏"]);
 
+function markNonMathSlots(
+  tokens: readonly Token[],
+  matches: ReadonlyMap<number, number>,
+  cmdIdx: number,
+  sig: CommandSignature,
+  protectedTokens: Uint8Array
+): void {
+  let cursor = cmdIdx + 1;
+  for (const param of sig.params) {
+    let peek = cursor;
+    while (peek < tokens.length && tokens[peek].kind === "whitespace") peek++;
+    if (peek >= tokens.length) break;
+
+    const expectedOpen = param.kind === "brace" ? "brace_open" : "bracket_open";
+    const expectedClose = param.kind === "brace" ? "brace_close" : "bracket_close";
+
+    if (tokens[peek].kind !== expectedOpen) {
+      if (param.optional) continue;
+      break;
+    }
+
+    const closeIdx = matches.get(peek);
+    if (closeIdx !== undefined && tokens[closeIdx].kind === expectedClose) {
+      if (param.mode !== "math") {
+        protectedTokens.fill(1, peek, closeIdx + 1);
+      }
+      cursor = closeIdx + 1;
+      continue;
+    }
+
+    if (param.optional) continue;
+    if (param.mode !== "math") {
+      protectedTokens.fill(1, peek, tokens.length);
+    }
+    break;
+  }
+}
+
 function buildConvertedChunks(
   source: string,
   dialect: "latex" | "unicode",
@@ -142,32 +183,28 @@ function buildConvertedChunks(
 ): EmittedChunk[] {
   const tokens = tokenizeMath(source);
   const chunks: EmittedChunk[] = [];
-  let textBraceDepth = 0;
-  let expectingTextBrace = false;
+  let matches: ReadonlyMap<number, number> | null = null;
+  let protectedTokens: Uint8Array | null = null;
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
 
-    if (expectingTextBrace) {
-      expectingTextBrace = false;
-      if (tok.kind === "brace_open") {
-        textBraceDepth = 1;
+    if (protectedTokens?.[i]) {
+      chunks.push({ from: tok.from, to: tok.to, text: tok.text });
+      continue;
+    }
+
+    if (tok.kind === "command") {
+      const sig = COMMAND_SIGNATURES.get(tok.text);
+      if (sig?.hasNonMathSlot) {
+        if (!matches || !protectedTokens) {
+          matches = matchDelimiters(tokens, source, { parseAmbiguousBars: false }).matches;
+          protectedTokens = new Uint8Array(tokens.length);
+        }
+        markNonMathSlots(tokens, matches, i, sig, protectedTokens);
         chunks.push({ from: tok.from, to: tok.to, text: tok.text });
         continue;
       }
-    }
-
-    if (textBraceDepth > 0) {
-      if (tok.kind === "brace_open") textBraceDepth++;
-      else if (tok.kind === "brace_close") textBraceDepth--;
-      chunks.push({ from: tok.from, to: tok.to, text: tok.text });
-      continue;
-    }
-
-    if (tok.kind === "command" && TEXT_MODE_COMMANDS.has(tok.text)) {
-      expectingTextBrace = true;
-      chunks.push({ from: tok.from, to: tok.to, text: tok.text });
-      continue;
     }
 
     // Never touch \left/\right delimiters or \begin/\end environment headers

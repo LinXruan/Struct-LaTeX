@@ -132,10 +132,10 @@ export const SYMBOL_AND_ENV_TEXT_RULES: TextInputRule[] = [
   mathText("env-cases", "多行环境与对齐", "分段函数 cases", "cases", "\\begin{cases}\n$0\n\\end{cases}", WB),
   mathText("env-align", "多行环境与对齐", "对齐环境 align", "align", "\\begin{align}\n$0\n\\end{align}", WB),
 
-  // Composite align line breaks (`excludeInCommand: false` since `\\` is not a `\cmd`)
-  mathText("brk-eq", "多行环境与对齐", "换行等号对齐", "\\\\=", "\\\\ =& ", { excludeInCommand: false }),
-  mathText("brk-approx", "多行环境与对齐", "换行约等对齐", "\\\\~", "\\\\ \\approx& ", { excludeInCommand: false }),
-  mathText("brk-implies", "多行环境与对齐", "换行推出对齐", "\\\\>", "\\\\ \\Rightarrow& ", { excludeInCommand: false }),
-  mathText("brk-impliedby", "多行环境与对齐", "换行被推出对齐", "\\\\<", "\\\\ \\Leftarrow& ", { excludeInCommand: false }),
-  mathText("brk-iff", "多行环境与对齐", "换行等价对齐", "\\\\e", "\\\\ \\Leftrightarrow& ", { excludeInCommand: false }),
+  // Composite align line breaks (default command guards allow `\\` while blocking `\\\` + `\cmd`)
+  mathText("brk-eq", "多行环境与对齐", "换行等号对齐", "\\\\=", "\\\\ =& "),
+  mathText("brk-approx", "多行环境与对齐", "换行约等对齐", "\\\\~", "\\\\ \\approx& "),
+  mathText("brk-implies", "多行环境与对齐", "换行推出对齐", "\\\\>", "\\\\ \\Rightarrow& "),
+  mathText("brk-impliedby", "多行环境与对齐", "换行被推出对齐", "\\\\<", "\\\\ \\Leftarrow& "),
+  mathText("brk-iff", "多行环境与对齐", "换行等价对齐", "\\\\e", "\\\\ \\Leftrightarrow& "),
 ];

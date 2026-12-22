@@ -298,7 +298,22 @@ describe("Official Default Rules — JS Rules & Non-Matrix Input Flows", () => {
     // Environments & align breaks
     assert.equal(simulateTyping("cases", "latex"), "\\begin{cases}\n▮\n\\end{cases}");
     assert.equal(simulateTyping("\\\\=", "latex"), "\\\\ =& ▮");
+    assert.equal(simulateTyping("x \\\\=", "latex"), "x \\\\ =& ▮");
+    assert.equal(simulateTyping("\\\\~", "latex"), "\\\\ \\approx& ▮");
+    assert.equal(simulateTyping("\\\\>", "latex"), "\\\\ \\Rightarrow& ▮");
+    assert.equal(simulateTyping("\\\\<", "latex"), "\\\\ \\Leftarrow& ▮");
+    assert.equal(simulateTyping("\\\\e", "latex"), "\\\\ \\Leftrightarrow& ▮");
+    assert.equal(simulateTyping("x\\\\e", "latex"), "x\\\\ \\Leftrightarrow& ▮");
     assert.equal(simulateTyping("\\\\e", "unicode"), "\\\\ ⇔& ▮");
+
+    // Bug 2.4: `\\` followed by a command (`\e`, `\=`, `\~`, `\>`, `\<`) must NOT trigger `brk-*`
+    assert.equal(simulateTyping("\\\\\\e", "latex"), "\\\\\\e▮");
+    assert.equal(simulateTyping("\\\\\\epsilon", "latex"), "\\\\\\epsilon▮");
+    assert.equal(simulateTyping("\\\\\\=", "latex"), "\\\\\\=▮");
+    assert.equal(simulateTyping("\\\\\\~", "latex"), "\\\\\\~▮");
+    assert.equal(simulateTyping("\\\\\\>", "latex"), "\\\\\\>▮");
+    assert.equal(simulateTyping("\\\\\\<", "latex"), "\\\\\\<▮");
+    assert.equal(simulateTyping("a \\\\\\e", "latex"), "a \\\\\\e▮");
   });
 
   it("handles dedicated Matrix group rules (shells, R×C grids, determinants, vectors, identity, symbolic & previews)", () => {

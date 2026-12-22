@@ -405,3 +405,99 @@ describe("Structural Delete — Guards, Whitelist & Unmatched Degradation", () =
     assert.deepEqual(resolveForwardStructuralDelete(textTree, 9), { kind: "block" });
   });
 });
+
+describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Triggers", () => {
+  it("[1.2] keeps raw slots opaque on Backspace while preserving outer command deletion", () => {
+    // Backspace inside URL/label parentheses falls back to native 1-char deletion
+    expectNative("\\href{https://a.com/(▮x)}{y}");
+    expectNative("\\href{https://a.com/(x)▮}{y}");
+    expectNative("\\label{eq:(▮1)}");
+    expectNative("\\label{eq:(1)▮}");
+    expectNative("\\textcolor{rgb(▮1,0,0)}{x}");
+
+    // Outer command skeleton triggers still delete the entire command bracket
+    expectDelete("\\href{▮https://a.com/(x)}{y}", "▮");
+    expectDelete("\\href{https://a.com/(x)}{▮y}", "▮");
+    expectDelete("\\href{https://a.com/(x)}{y}▮", "▮");
+    expectDelete("\\label{eq:(1)}▮", "▮");
+
+    // Raw slot has no parsed children
+    const hrefTree = buildMathTree("\\href{https://a.com/(x)}{y}");
+    assert.equal(hrefTree.roots.length, 1);
+    if (hrefTree.roots[0].kind === "bracket") {
+      assert.equal(hrefTree.roots[0].slots[0].raw, true);
+      assert.deepEqual(hrefTree.roots[0].slots[0].children, []);
+      assert.equal(hrefTree.roots[0].slots[1].children.length, 1);
+    }
+  });
+
+  it("[1.5] promotes braceless command scripts symmetrically on forward structural delete", () => {
+    const noSpace = "a_\\frac{1}{2}";
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(noSpace), 2), {
+      kind: "delete",
+      span: { from: 1, to: 13 },
+    });
+    // Deleting inside `{1}` still removes only `1`
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(noSpace), 8), {
+      kind: "delete",
+      span: { from: 8, to: 9 },
+    });
+
+    const withSpace = "a_ \\frac{1}{2}";
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(withSpace), 3), {
+      kind: "delete",
+      span: { from: 1, to: 14 },
+    });
+
+    // Preserves parallel sibling superscript while removing subscript cluster
+    const withSibling = "a_\\frac{1}{2}^3";
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(withSibling), 2), {
+      kind: "delete",
+      span: { from: 1, to: 13 },
+    });
+
+    // Absorbs dangling separator before script when removing last entity
+    const spacedHost = "a _ \\frac{1}{2}";
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(spacedHost), 4), {
+      kind: "delete",
+      span: { from: 1, to: 15 },
+    });
+
+    // Superscript braceless command promotes identically
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("e^\\mathbb{R}"), 2), {
+      kind: "delete",
+      span: { from: 1, to: 12 },
+    });
+  });
+
+  it("[1.6] promotes braceless command scripts with whitespace after `_` / `^` on Backspace", () => {
+    expectDelete("a_ \\frac▮{1}{2}", "a▮");
+    expectDelete("a_ \\frac{▮1}{2}", "a▮");
+    expectDelete("a_ \\frac{1}{2}▮", "a▮");
+    expectDelete("a_ ▮\\frac{1}{2}", "a▮");
+    expectDelete("a_▮ \\frac{1}{2}", "a▮");
+    expectDelete("a_   \\mathbb{R}▮", "a▮");
+    expectDelete("a^ \\sqrt{x}▮", "a▮");
+    expectDelete("a^\n\\frac{1}{2}▮", "a▮");
+    expectNative("a_ \\frac{1▮}{2}");
+  });
+
+  it("[1.9] triggers whole-env deletion across header whitespace while keeping header interiors editable", () => {
+    expectDelete("\\begin{array} ▮{cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{array}▮ {cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{array}  \n  ▮{cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{array} [t] ▮{cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{array} ▮[t] {cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{array}[t]▮{cc}a&b\\end{array}", "▮");
+    expectDelete("\\begin{aligned} ▮[t] a &= b\\end{aligned}", "▮");
+    expectDelete("\\begin{aligned} [t] ▮a &= b\\end{aligned}", "▮");
+
+    // Header argument interiors stay editable (native 1-char backspace)
+    expectNative("\\begin{array}{c▮c}a&b\\end{array}");
+    expectNative("\\begin{array} {c▮c}a&b\\end{array}");
+    expectNative("\\begin{array} {▮cc}a&b\\end{array}");
+    expectNative("\\begin{array} [▮t] {cc}a&b\\end{array}");
+    expectNative("\\begin{array} [t▮] {cc}a&b\\end{array}");
+    expectNative("\\begin{array} [t] {c▮c}a&b\\end{array}");
+  });
+});

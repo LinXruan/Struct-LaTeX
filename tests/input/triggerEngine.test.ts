@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { t } from "../../src/i18n";
 import { buildRuleContext } from "../../src/input/contextBuilder";
 import {
   compileTriggerRules,
@@ -267,6 +268,142 @@ describe("Trigger Engine — Validation, Guards, Text/Regex/JS Evaluation & Pref
     // When cursor after stripping prefix is NOT at a valid structural delete site (`123d` -> `123|`), returns null
     const noDelSpan = resolvePureStructuralDeleteWithTrigger("123d", 3, 4);
     assert.equal(noDelSpan, null);
+  });
+
+  it("enforces unique regex flags, string trigger/exampleInput, safe JS errors, and finite JS returns (Bugs 2.2, 2.10, 2.9, 2.3, 2.5)", () => {
+    // Bug 2.2: duplicate regex flags rejected
+    assert.equal(
+      validateTriggerRule({ id: "r-dup", name: "dup", group: "g", type: "regex", enabled: true, trigger: "a", flags: "ii" }).valid,
+      false
+    );
+    assert.equal(
+      validateTriggerRule({ id: "r-ok", name: "ok", group: "g", type: "regex", enabled: true, trigger: "a", flags: "iu" }).valid,
+      true
+    );
+
+    // Bug 2.10: non-string trigger rejected
+    for (const bad of [null, undefined, 42]) {
+      assert.equal(validateTriggerRule({ id: "t-bad", name: "t", group: "g", type: "text", enabled: true, trigger: bad }).valid, false);
+      assert.equal(validateTriggerRule({ id: "r-bad", name: "r", group: "g", type: "regex", enabled: true, trigger: bad }).valid, false);
+    }
+
+    // Bug 2.9: non-string exampleInput rejected and preview does not throw
+    const badEx = { id: "j-ex", name: "j", group: "g", type: "js", enabled: true, exampleInput: 123, code: "return 1;" };
+    assert.equal(validateTriggerRule(badEx).valid, false);
+    const badExPreview = evaluateTriggerPreview(badEx as unknown as TriggerRule);
+    assert.equal(badExPreview.matched, false);
+    assert.ok(badExPreview.error);
+
+    // Bug 2.3: throw null / undefined isolated cleanly
+    const throwNull: TriggerRule = {
+      id: "t-null",
+      name: "null",
+      group: "g",
+      type: "js",
+      enabled: true,
+      exampleInput: "x",
+      code: "throw null;",
+    };
+    const throwUndef: TriggerRule = {
+      ...throwNull,
+      id: "t-undef",
+      code: "throw undefined;",
+    };
+    const errs: string[] = [];
+    const ctx = makeMathCtx("ab", "x", "cd");
+    assert.deepEqual(
+      evaluateTriggerRules(compileTriggerRules([throwNull, throwUndef]), ctx, (r, m) => errs.push(`${r.id}:${m}`)),
+      []
+    );
+    assert.deepEqual(errs, ["t-null:null", "t-undef:undefined"]);
+    assert.equal(evaluateTriggerPreview(throwNull).error, "null");
+    assert.equal(evaluateTriggerPreview(throwUndef).error, "undefined");
+
+    // Bug 2.5: NaN / Infinity / negative numeric fields in object return rejected
+    const badObjTriggers: TriggerRule[] = [
+      'return { replaceLength: Number("x"), deleteAfter: 0 };',
+      "return { replaceLength: Infinity };",
+      "return { replaceLength: -1 };",
+      'return { replaceLength: 1, deleteAfter: Number("z") };',
+      "return { replaceLength: 1, deleteAfter: Infinity };",
+      "return { replaceLength: 1, deleteAfter: -1 };",
+      'return { replaceLength: 1, deleteAfter: "1" };',
+    ].map((code, i) => ({
+      id: `t-bad-obj-${i}`,
+      name: `bad-${i}`,
+      group: "g",
+      type: "js" as const,
+      enabled: true,
+      code,
+    }));
+    const validObjTrigger: TriggerRule = {
+      id: "t-ok-obj",
+      name: "ok",
+      group: "g",
+      type: "js",
+      enabled: true,
+      code: "return { replaceLength: 1.9, deleteAfter: 1.8 };",
+    };
+    const matches = evaluateTriggerRules(compileTriggerRules([...badObjTriggers, validObjTrigger]), ctx);
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].rule.id, "t-ok-obj");
+    assert.deepEqual(matches[0].action, { replaceLength: 1, deleteAfter: 1 });
+  });
+
+  it("reports missing sample for regex triggers without exampleInput and keeps surrogate pairs intact in preview (Bugs 2.13, 2.15)", () => {
+    // Bug 2.13: regex trigger without exampleInput returns jsNoSample instead of feeding trigger source as sample
+    const regexNoSample: TriggerRule = {
+      id: "r-no-sample",
+      name: "letters",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      trigger: "[a-z]+",
+    };
+    assert.deepEqual(evaluateTriggerPreview(regexNoSample), {
+      matched: false,
+      summary: t("preview.jsNoSample"),
+    });
+    assert.deepEqual(evaluateTriggerPreview({ ...regexNoSample, exampleInput: "   " }), {
+      matched: false,
+      summary: t("preview.jsNoSample"),
+    });
+
+    // Regex trigger WITH exampleInput evaluates normally
+    assert.equal(evaluateTriggerPreview({ ...regexNoSample, exampleInput: "abc" }).matched, true);
+    const mismatch = evaluateTriggerPreview({ ...regexNoSample, exampleInput: "123" });
+    assert.equal(mismatch.matched, false);
+    assert.equal(mismatch.summary, t("trigger.preview.noMatch", { sample: "123" }));
+
+    // Text trigger without exampleInput still uses its literal trigger
+    const textTrig: TriggerRule = {
+      id: "t-sample",
+      name: "o",
+      group: "g",
+      type: "text",
+      enabled: true,
+      trigger: "o",
+    };
+    assert.equal(evaluateTriggerPreview(textTrig).matched, true);
+
+    // Bug 2.15: JS trigger preview preserves trailing surrogate pair as a single 2-unit ctx.key
+    const surrTrig1: TriggerRule = {
+      id: "j-surr-trig-1",
+      name: "surr1",
+      group: "g",
+      type: "js",
+      enabled: true,
+      exampleInput: "𝔸",
+      code: 'if (ctx.before === "" && ctx.key === "𝔸" && ctx.key.length === 2) return 2; return null;',
+    };
+    const surrTrig2: TriggerRule = {
+      ...surrTrig1,
+      id: "j-surr-trig-2",
+      exampleInput: "x𝔸",
+      code: 'if (ctx.before === "x" && ctx.key === "𝔸" && ctx.key.length === 2) return 2; return null;',
+    };
+    assert.equal(evaluateTriggerPreview(surrTrig1).matched, true);
+    assert.equal(evaluateTriggerPreview(surrTrig2).matched, true);
   });
 });
 

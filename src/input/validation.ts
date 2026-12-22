@@ -1,13 +1,13 @@
 import { t } from "../i18n";
 import { isValidConfirmKey, normalizeHotkey } from "./keybindUtils";
-import { InputRule, InputRuleContext, RulesFileData, ValidationResult } from "./types";
+import { InputRule, InputRuleContext, ResolvedRuleAction, RulesFileData, ValidationResult } from "./types";
 
 const VALID_TYPES = new Set(["text", "regex", "js"]);
 const VALID_SCOPES = new Set(["math", "text", "any"]);
 const VALID_MODES = new Set(["auto", "confirm", "hotkey"]);
 const VALID_REGEX_FLAGS = /^[ius]*$/;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -16,6 +16,66 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function compileJsCallback<T extends (ctx: InputRuleContext) => unknown>(code: string): T {
   return new Function("ctx", code) as T;
+}
+
+/**
+ * Returns true when `flags` only contains unique characters from `i`, `u`, `s`.
+ */
+export function hasUniqueValidRegexFlags(flags: string): boolean {
+  return VALID_REGEX_FLAGS.test(flags) && new Set(flags).size === flags.length;
+}
+
+/**
+ * Safely formats any thrown value (including `null` / `undefined` / primitives) as an error message.
+ */
+export function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message || String(err);
+  try {
+    return String(err);
+  } catch {
+    return "[unprintable error]";
+  }
+}
+
+/**
+ * Validates and clamps a JS rule return payload into a safe `ResolvedRuleAction`.
+ */
+export function sanitizeJsRuleAction(
+  raw: unknown,
+  maxReplace: number,
+  maxDeleteAfter: number
+): ResolvedRuleAction | null {
+  if (!isRecord(raw) || typeof raw.insert !== "string") return null;
+  if (
+    typeof raw.replaceLength !== "number" ||
+    !Number.isFinite(raw.replaceLength) ||
+    raw.replaceLength < 0
+  ) {
+    return null;
+  }
+  const replaceLength = Math.max(0, Math.min(Math.floor(raw.replaceLength), maxReplace));
+
+  let deleteAfter = 0;
+  if (raw.deleteAfter !== undefined) {
+    if (
+      typeof raw.deleteAfter !== "number" ||
+      !Number.isFinite(raw.deleteAfter) ||
+      raw.deleteAfter < 0
+    ) {
+      return null;
+    }
+    deleteAfter = Math.max(0, Math.min(Math.floor(raw.deleteAfter), maxDeleteAfter));
+  }
+
+  let cursorOffset = raw.insert.length;
+  if (raw.cursorOffset !== undefined) {
+    if (typeof raw.cursorOffset !== "number" || !Number.isFinite(raw.cursorOffset)) {
+      return null;
+    }
+    cursorOffset = Math.max(0, Math.min(Math.floor(raw.cursorOffset), raw.insert.length));
+  }
+
+  return { replaceLength, deleteAfter, insert: raw.insert, cursorOffset };
 }
 
 /**
@@ -54,33 +114,45 @@ export function validateRule(raw: unknown): ValidationResult {
     }
   }
 
+  if (raw.preview !== undefined && typeof raw.preview !== "string") {
+    errors.push(t("val.invalidStringField", { field: "preview" }));
+  }
+  if (raw.exampleInput !== undefined && typeof raw.exampleInput !== "string") {
+    errors.push(t("val.invalidStringField", { field: "exampleInput" }));
+  }
+
   if (type === "text") {
-    const trigger = typeof raw.trigger === "string" ? raw.trigger : "";
-    const replacement = typeof raw.replacement === "string" ? raw.replacement : "";
-    if (triggerMode !== "hotkey" && trigger.length === 0) {
+    if (typeof raw.trigger !== "string") {
+      errors.push(t("val.invalidStringField", { field: "trigger" }));
+    } else if (triggerMode !== "hotkey" && raw.trigger.length === 0) {
       errors.push(t("val.textEmptyTrigger"));
     }
-    if (replacement.length === 0) {
+    if (typeof raw.replacement !== "string") {
+      errors.push(t("val.invalidStringField", { field: "replacement" }));
+    } else if (raw.replacement.length === 0) {
       errors.push(t("val.textEmptyReplace"));
     }
   } else if (type === "regex") {
-    const trigger = typeof raw.trigger === "string" ? raw.trigger : "";
-    const replacement = typeof raw.replacement === "string" ? raw.replacement : "";
+    const trigger = typeof raw.trigger === "string" ? raw.trigger : null;
     const flags = raw.flags === undefined ? "" : raw.flags;
 
-    if (triggerMode !== "hotkey" && trigger.length === 0) {
+    if (trigger === null) {
+      errors.push(t("val.invalidStringField", { field: "trigger" }));
+    } else if (triggerMode !== "hotkey" && trigger.length === 0) {
       errors.push(t("val.regexEmptyTrigger"));
     }
-    if (replacement.length === 0) {
+    if (typeof raw.replacement !== "string") {
+      errors.push(t("val.invalidStringField", { field: "replacement" }));
+    } else if (raw.replacement.length === 0) {
       errors.push(t("val.regexEmptyReplace"));
     }
-    if (typeof flags !== "string" || !VALID_REGEX_FLAGS.test(flags)) {
+    if (typeof flags !== "string" || !hasUniqueValidRegexFlags(flags)) {
       errors.push(t("val.regexInvalidFlags"));
-    } else if (trigger.length > 0) {
+    } else if (trigger !== null) {
       try {
         new RegExp(`(?:${trigger})$`, flags);
       } catch (err) {
-        errors.push(t("val.regexSyntax", { msg: (err as Error).message }));
+        errors.push(t("val.regexSyntax", { msg: formatErrorMessage(err) }));
       }
     }
   } else if (type === "js") {
@@ -95,7 +167,7 @@ export function validateRule(raw: unknown): ValidationResult {
       try {
         compileJsCallback(code);
       } catch (err) {
-        errors.push(t("val.jsSyntax", { msg: (err as Error).message }));
+        errors.push(t("val.jsSyntax", { msg: formatErrorMessage(err) }));
       }
     }
   }
