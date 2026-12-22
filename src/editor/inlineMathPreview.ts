@@ -12,6 +12,7 @@ import {
 import { editorLivePreviewField } from "obsidian";
 import { InlineMathPreviewPosition } from "../input/types";
 import {
+  classifyInlinePreviewTransition,
   computeInlineMathPreviewAnchorRect,
   InlineMathPreviewTarget,
   isMultiLinePreviewSpan,
@@ -59,19 +60,24 @@ function renderIntoTooltipDom(view: EditorView, dom: HTMLElement, tex: string): 
       return;
     }
     if (!res.cached) {
-      void flushFinishRenderMath().then(() => {
-        if (dom.isConnected) repositionTooltips(view);
-      });
+      void flushFinishRenderMath()
+        .then(() => {
+          if (dom.isConnected) repositionTooltips(view);
+        })
+        .catch(() => {});
     }
   };
 
   if (isMathJaxLoaded()) {
+    const win = view.dom.ownerDocument.defaultView ?? window;
     const cachedNode = getCachedTexDom(tex, false);
     if (cachedNode) {
       dom.replaceChildren(cachedNode);
+      win.requestAnimationFrame(() => {
+        if (dom.isConnected) repositionTooltips(view);
+      });
       return;
     }
-    const win = view.dom.ownerDocument.defaultView ?? window;
     win.requestAnimationFrame(() => {
       if (!dom.isConnected) return;
       apply();
@@ -80,11 +86,13 @@ function renderIntoTooltipDom(view: EditorView, dom: HTMLElement, tex: string): 
     return;
   }
 
-  void ensureMathJax().then(() => {
-    if (!dom.isConnected) return;
-    apply();
-    repositionTooltips(view);
-  });
+  void ensureMathJax()
+    .then(() => {
+      if (!dom.isConnected) return;
+      apply();
+      repositionTooltips(view);
+    })
+    .catch(() => {});
 }
 
 function syncTooltipFontSize(view: EditorView, dom: HTMLElement): void {
@@ -173,7 +181,7 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
   const computeTooltip = (state: EditorView["state"]): PreviewTooltip | null => {
     if (!state.field(editorFocusField, false)) return null;
     if (!state.field(editorLivePreviewField, false)) return null;
-    if (isVisualMathActive(state)) return null;
+    if (state.readOnly || isVisualMathActive(state)) return null;
     const target = resolveInlineMathPreviewTarget(state, options.getPosition());
     return target ? createPreviewTooltip(target) : null;
   };
@@ -181,27 +189,23 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
   const previewTooltipField = StateField.define<PreviewTooltip | null>({
     create: (state) => computeTooltip(state),
     update(prev, tr) {
-      const prevLivePreview = Boolean(tr.startState.field(editorLivePreviewField, false));
-      const nextLivePreview = Boolean(tr.state.field(editorLivePreviewField, false));
-      const prevVisual = isVisualMathActive(tr.startState);
-      const nextVisual = isVisualMathActive(tr.state);
-      const relevantEffect = tr.effects.some(
-        (e) => e.is(refreshInlineMathPreviewEffect) || e.is(setEditorFocusEffect)
-      );
+      const transition = classifyInlinePreviewTransition({
+        docChanged: tr.docChanged,
+        selectionChanged: Boolean(tr.selection),
+        relevantEffect: tr.effects.some(
+          (e) => e.is(refreshInlineMathPreviewEffect) || e.is(setEditorFocusEffect)
+        ),
+        prevLivePreview: Boolean(tr.startState.field(editorLivePreviewField, false)),
+        nextLivePreview: Boolean(tr.state.field(editorLivePreviewField, false)),
+        prevVisual: isVisualMathActive(tr.startState),
+        nextVisual: isVisualMathActive(tr.state),
+        prevReadOnly: tr.startState.readOnly,
+        nextReadOnly: tr.state.readOnly,
+        hasFocus: Boolean(tr.state.field(editorFocusField, false)),
+      });
 
-      if (
-        !tr.docChanged &&
-        !tr.selection &&
-        !relevantEffect &&
-        prevLivePreview === nextLivePreview &&
-        prevVisual === nextVisual
-      ) {
-        return prev;
-      }
-
-      if (!tr.state.field(editorFocusField, false) || !nextLivePreview || nextVisual) {
-        return null;
-      }
+      if (transition === "keep") return prev;
+      if (transition === "clear") return null;
 
       const target = resolveInlineMathPreviewTarget(tr.state, options.getPosition());
       if (!target) return null;

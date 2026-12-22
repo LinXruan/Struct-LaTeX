@@ -1,7 +1,7 @@
 import { isolateHistory } from "@codemirror/commands";
-import { EditorState, Extension, Prec } from "@codemirror/state";
+import { EditorState, Extension, Prec, Text } from "@codemirror/state";
 import { EditorView, ViewUpdate } from "@codemirror/view";
-import { buildRuleContext } from "../input/contextBuilder";
+import { buildRuleContext, splitLastCodePoint } from "../input/contextBuilder";
 import {
   expandPlatformComboVariants,
   keyboardEventToCombo,
@@ -10,6 +10,7 @@ import {
 import { CompiledRuleSet } from "../input/ruleCompiler";
 import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
+import { buildMathTree } from "../parser/builder";
 import {
   flattenMultilineInsert,
   getLineBlockquoteInfo,
@@ -17,6 +18,7 @@ import {
   isPosInMarkdownTable,
 } from "./blockquoteContext";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
+import { extractComposeCommit } from "./mathTriggerRunner";
 
 const CHORD_TIMEOUT_MS = 1200;
 
@@ -32,6 +34,8 @@ export interface SmartInputProvider {
 interface PendingChord {
   prefix: string;
   expiresAt: number;
+  doc: Text;
+  head: number;
 }
 
 export interface SmartInputEdit {
@@ -47,13 +51,6 @@ interface ResolvedTextMatch {
   analyzed: AnalyzedMathBlock | null;
 }
 
-function isSurrogatePair(text: string): boolean {
-  if (text.length !== 2) return false;
-  const hi = text.charCodeAt(0);
-  const lo = text.charCodeAt(1);
-  return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
-}
-
 function buildContextPair(
   state: EditorState,
   pos: number,
@@ -67,18 +64,29 @@ function buildContextPair(
   const lineBefore = state.doc.sliceString(line.from, pos) + extraBefore;
   const lineAfter = state.doc.sliceString(pos, line.to);
 
-  const mathCtx = analyzed
-    ? buildRuleContext({
-        key,
-        before: analyzed.tree.source.slice(0, pos - analyzed.region.contentFrom) + extraBefore,
-        after: analyzed.tree.source.slice(pos - analyzed.region.contentFrom),
-        inMath: true,
-        inBlockMath: analyzed.region.isBlock,
-        inCode: false,
-        tree: analyzed.tree,
-        relPos: pos - analyzed.region.contentFrom,
-      })
-    : null;
+  const baseRelPos = analyzed ? pos - analyzed.region.contentFrom : 0;
+  let effectiveTree = analyzed?.tree ?? null;
+  let effectiveRelPos = baseRelPos;
+  let mathCtx = null;
+
+  if (analyzed) {
+    const mathBefore = analyzed.tree.source.slice(0, baseRelPos) + extraBefore;
+    const mathAfter = analyzed.tree.source.slice(baseRelPos);
+    if (extraBefore.length > 0) {
+      effectiveTree = buildMathTree(mathBefore + mathAfter, { parseAmbiguousBars });
+      effectiveRelPos = mathBefore.length;
+    }
+    mathCtx = buildRuleContext({
+      key,
+      before: mathBefore,
+      after: mathAfter,
+      inMath: true,
+      inBlockMath: analyzed.region.isBlock,
+      inCode: false,
+      tree: effectiveTree,
+      relPos: effectiveRelPos,
+    });
+  }
 
   const lineCtx = buildRuleContext({
     key,
@@ -87,8 +95,8 @@ function buildContextPair(
     inMath: Boolean(analyzed),
     inBlockMath: analyzed?.region.isBlock ?? false,
     inCode,
-    tree: analyzed?.tree ?? null,
-    relPos: analyzed ? pos - analyzed.region.contentFrom : 0,
+    tree: effectiveTree,
+    relPos: effectiveRelPos,
   });
 
   return { math: mathCtx, line: lineCtx, analyzed };
@@ -171,6 +179,10 @@ function dispatchSmartInputEdit(view: EditorView, edit: SmartInputEdit): void {
 
 const sharedPendingChords = new WeakMap<EditorView, PendingChord>();
 
+export function clearPendingChord(view: EditorView): void {
+  sharedPendingChords.delete(view);
+}
+
 /**
  * Purely evaluates incoming text (single char, confirm char, or IME whole-word commit)
  * against character confirm-key rules first, then auto-trigger rules.
@@ -188,11 +200,10 @@ export function resolveSmartInputText(
   const dialect = provider.getDialect();
   const parseBars = provider.getParseAmbiguousBars?.() ?? true;
 
-  const lastChar = text[text.length - 1];
-  const confirmKey = textCharToConfirmKey(lastChar);
+  const { before: extraBefore, key } = splitLastCodePoint(text);
+  const confirmKey = textCharToConfirmKey(key);
   if (confirmKey && compiled.confirmRulesByKey.has(confirmKey)) {
-    const prefix = text.slice(0, -1);
-    const ctxPair = buildContextPair(state, pos, "", parseBars, prefix);
+    const ctxPair = buildContextPair(state, pos, "", parseBars, extraBefore);
     const confirmMatch = evaluateConfirmKey(
       compiled,
       ctxPair,
@@ -212,9 +223,6 @@ export function resolveSmartInputText(
     }
   }
 
-  const isPair = isSurrogatePair(text);
-  const extraBefore = isPair ? "" : text.slice(0, -1);
-  const key = isPair ? text : lastChar;
   const ctxPair = buildContextPair(state, pos, key, parseBars, extraBefore);
   const autoMatch = evaluateAutoInput(compiled, ctxPair, dialect, provider.onJsError);
   if (!autoMatch) return null;
@@ -260,13 +268,19 @@ export function tryExecuteSmartInputKeydown(
   view: EditorView,
   provider: SmartInputProvider
 ): boolean {
-  if (!provider.isEnabled()) return false;
   const { state } = view;
-  if (state.readOnly || view.composing || event.isComposing) return false;
-  if (state.selection.ranges.length > 1) return false;
-
   const sel = state.selection.main;
-  if (!sel.empty) return false;
+  if (
+    !provider.isEnabled() ||
+    state.readOnly ||
+    view.composing ||
+    event.isComposing ||
+    state.selection.ranges.length > 1 ||
+    !sel.empty
+  ) {
+    sharedPendingChords.delete(view);
+    return false;
+  }
 
   const combo = keyboardEventToCombo(event, provider.isMac);
   if (!combo) return false;
@@ -280,7 +294,7 @@ export function tryExecuteSmartInputKeydown(
 
   if (pending) {
     sharedPendingChords.delete(view);
-    if (now <= pending.expiresAt) {
+    if (now <= pending.expiresAt && pending.doc === state.doc && pending.head === sel.head) {
       if (combo === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -348,7 +362,12 @@ export function tryExecuteSmartInputKeydown(
   }
 
   if (isChordPrefix) {
-    sharedPendingChords.set(view, { prefix: combo, expiresAt: now + CHORD_TIMEOUT_MS });
+    sharedPendingChords.set(view, {
+      prefix: combo,
+      expiresAt: now + CHORD_TIMEOUT_MS,
+      doc: state.doc,
+      head: sel.head,
+    });
     event.preventDefault();
     event.stopPropagation();
     return true;
@@ -358,56 +377,58 @@ export function tryExecuteSmartInputKeydown(
 }
 
 function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvider): void {
-  if (!update.docChanged || update.view.composing || update.state.readOnly) return;
   if (!provider.isEnabled()) return;
-  if (update.state.selection.ranges.length > 1 || !update.state.selection.main.empty) return;
+  const commit = extractComposeCommit(update);
+  if (!commit) return;
 
-  const isComposeCommit = update.transactions.some(
-    (tr) => tr.isUserEvent("input.type.compose") && !tr.isUserEvent("struct-latex.input")
+  const resolved = resolveSmartInputText(
+    update.startState,
+    commit.insertFrom,
+    commit.inserted,
+    provider
   );
-  if (!isComposeCommit) return;
-
-  let insertFrom = -1;
-  let inserted = "";
-  let changeCount = 0;
-  update.changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
-    changeCount++;
-    if (fromA === toA) {
-      insertFrom = fromA;
-      inserted = ins.toString();
-    }
-  });
-  if (changeCount !== 1 || insertFrom < 0 || inserted.length === 0) return;
-  if (update.state.selection.main.head !== insertFrom + inserted.length) return;
-
-  const resolved = resolveSmartInputText(update.startState, insertFrom, inserted, provider);
   if (!resolved) return;
 
-  const expectedDoc = update.state.doc;
+  const expectedState = update.state;
   const edit = computeSmartInputEdit(
     update.startState,
-    insertFrom,
+    commit.insertFrom,
     resolved.pendingText,
     resolved.action,
     resolved.analyzed,
-    inserted.length,
-    expectedDoc.length
+    commit.inserted.length,
+    expectedState.doc.length
   );
 
   queueMicrotask(() => {
-    if (update.view.state.doc !== expectedDoc) return;
+    if (update.view.state !== expectedState) return;
     dispatchSmartInputEdit(update.view, edit);
   });
 }
 
 export function createSmartInputKeydownExtension(provider: SmartInputProvider): Extension {
-  return Prec.highest(
+  const domHandlers = Prec.highest(
     EditorView.domEventHandlers({
       keydown(event, view) {
         return tryExecuteSmartInputKeydown(event, view, provider);
       },
+      blur(_event, view) {
+        sharedPendingChords.delete(view);
+      },
     })
   );
+
+  const cleanupListener = EditorView.updateListener.of((update) => {
+    if (
+      update.docChanged ||
+      update.selectionSet ||
+      (update.focusChanged && !update.view.hasFocus)
+    ) {
+      sharedPendingChords.delete(update.view);
+    }
+  });
+
+  return [domHandlers, cleanupListener];
 }
 
 export function createSmartInputTextExtension(provider: SmartInputProvider): Extension {

@@ -3,6 +3,7 @@ import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
 import {
   DANGEROUS_BARE_ATOMS,
   isIncompleteCommandWord,
+  isSafeSingleScriptBody,
   parseBracelessScript,
 } from "./bracelessNormalizer";
 import {
@@ -121,10 +122,31 @@ function renderDelimText(raw: string): string {
 }
 
 function renderSingleScriptBody(bodyText: string, classes: string): string {
-  if (DANGEROUS_BARE_ATOMS.has(bodyText) || isIncompleteCommandWord(bodyText)) {
+  if (!isSafeSingleScriptBody(bodyText)) {
     return wrapRawLiteral(classes, bodyText);
   }
   return wrapClass(classes, convertTokenForMathJaxRender(bodyText));
+}
+
+function findUnsafeInList(objects: readonly LatexObject[]): string | null {
+  for (const obj of objects) {
+    if (obj.kind === "word") {
+      if (UNSAFE_BLOCK_COMMANDS.has(obj.text)) return obj.text;
+      continue;
+    }
+    if (obj.kind === "bracket") {
+      if (obj.subtype === "cmd" && obj.name && UNSAFE_BLOCK_COMMANDS.has(obj.name)) {
+        return obj.name;
+      }
+      for (let s = 0; s < obj.slots.length; s++) {
+        const slot = obj.slots[s];
+        if (slot.textMode || slot.raw) continue;
+        const found = findUnsafeInList(slot.children);
+        if (found !== null) return found;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -132,12 +154,7 @@ function renderSingleScriptBody(bodyText: string, classes: string): string {
  * or `null` when `tree` can be rendered in visual mode.
  */
 export function findUnsafeVisualCommand(tree: MathTree): string | null {
-  for (const obj of tree.allObjects) {
-    if (obj.kind === "word" && UNSAFE_BLOCK_COMMANDS.has(obj.text)) {
-      return obj.text;
-    }
-  }
-  return null;
+  return findUnsafeInList(tree.roots);
 }
 
 /**

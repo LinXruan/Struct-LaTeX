@@ -43,7 +43,15 @@ function collectBracketSegments(node: BracketObject, segments: JumpSegment[]): v
 
   // Closing segment: last slot body end through closing delimiter + trailing whitespace
   const lastSlot = slots[slots.length - 1];
-  pushSegment(segments, lastSlot.bodyTo, node.coreTo, node.to, false);
+  if (node.coreTo > lastSlot.bodyTo) {
+    pushSegment(segments, lastSlot.bodyTo, node.coreTo, node.to, false);
+  } else if (node.to > node.coreTo && segments.length > 0) {
+    const lastSeg = segments[segments.length - 1];
+    if (node.to > lastSeg.to) {
+      lastSeg.to = node.to;
+      lastSeg.solidRunTo = Math.max(lastSeg.solidRunTo, node.to);
+    }
+  }
 }
 
 function collectListSegments(objects: readonly LatexObject[], segments: JumpSegment[]): void {

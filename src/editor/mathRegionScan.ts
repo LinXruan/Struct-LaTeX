@@ -277,7 +277,6 @@ export function collectVisibleMathRegions(
     const enclosingStart = findRegionAt(state, range.from);
     if (enclosingStart) {
       pushRegion(enclosingStart);
-      if (!enclosingStart.isClosed) continue;
       scanFrom = Math.max(scanFrom, enclosingStart.blockTo);
     }
     if (scanFrom > range.to) continue;
@@ -293,6 +292,7 @@ export function collectVisibleMathRegions(
       to: scanLimit,
       enter(node) {
         if (node.node.firstChild !== null) return;
+        if (enclosingStart && node.to <= enclosingStart.blockTo) return;
         const name = node.name;
         if (beginFrom !== -1 && isShallowerQuoteLine(doc, node.from, beginQuoteDepth)) {
           pushRegion(

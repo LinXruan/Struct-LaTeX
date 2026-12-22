@@ -1,5 +1,6 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorState, Text } from "@codemirror/state";
+import { SyntaxNode } from "@lezer/common";
 import { buildMathTree } from "../parser/builder";
 import { collectJumpSegments } from "../parser/jumpResolver";
 import { JumpSegment, MathParseOptions, MathTree } from "../parser/types";
@@ -123,6 +124,67 @@ export function findEmptyMathBlockDeleteSpan(
   return null;
 }
 
+function isEscapedByBackslash(doc: Text, pos: number): boolean {
+  let count = 0;
+  for (let i = pos - 1; i >= 0 && doc.sliceString(i, i + 1) === "\\"; i--) {
+    count++;
+  }
+  return count % 2 === 1;
+}
+
+function hasMathContentToken(node: SyntaxNode | null): boolean {
+  let cur = node;
+  while (cur) {
+    if (isMathTokenName(cur.name) && !cur.name.startsWith("HyperMD-")) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function hasBlockingMathTokenAtEmptyPair(
+  state: EditorState,
+  pos: number,
+  delimWidth: 1 | 2
+): boolean {
+  if (isInCodeOrFrontmatter(state, pos)) return true;
+
+  const treeRegion = findTreeMathRegion(state, pos);
+  if (treeRegion && (treeRegion.contentFrom !== pos || treeRegion.contentTo !== pos)) {
+    return true;
+  }
+
+  const tree = syntaxTree(state);
+  const left = tree.resolveInner(pos, -1);
+  const right = tree.resolveInner(pos, 1);
+
+  if (hasNameFragment(left, "formatting-math-end")) return true;
+  if (hasNameFragment(right, "formatting-math-begin") && right.from >= pos) return true;
+
+  if (delimWidth === 1) {
+    if (isBlockMathDelimAt(state, pos)) return true;
+
+    const leftAllowed =
+      isMathBeginName(left.name) &&
+      left.from === pos - 1 &&
+      (left.to === pos || left.to === pos + 1);
+    const rightAllowed =
+      isMathEndName(right.name) ||
+      (isMathBeginName(right.name) && right.from === pos - 1 && right.to === pos + 1);
+
+    return (
+      (hasMathContentToken(left) && !leftAllowed) ||
+      (hasMathContentToken(right) && !rightAllowed)
+    );
+  }
+
+  const leftAllowed = isMathBeginName(left.name);
+  const rightAllowed = isMathEndName(right.name);
+  return (
+    (hasMathContentToken(left) && !leftAllowed) ||
+    (hasMathContentToken(right) && !rightAllowed)
+  );
+}
+
 /**
  * Detects an empty inline math pair `$|$` when cursor sits strictly between the two `$`.
  */
@@ -133,8 +195,8 @@ export function findEmptyInlinePairRegion(state: EditorState, pos: number): Math
   if (doc.sliceString(pos - 1, pos + 1) !== "$$") return null;
   if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "$") return null;
   if (pos + 1 < docLen && doc.sliceString(pos + 1, pos + 2) === "$") return null;
-  if (pos >= 2 && doc.sliceString(pos - 2, pos - 1) === "\\") return null;
-  if (isBlockMathDelimAt(state, pos)) return null;
+  if (isEscapedByBackslash(doc, pos - 1)) return null;
+  if (hasBlockingMathTokenAtEmptyPair(state, pos, 1)) return null;
 
   return {
     blockFrom: pos - 1,
@@ -158,14 +220,8 @@ export function findEmptyBlockPairRegion(state: EditorState, pos: number): MathR
   if (doc.sliceString(pos - 2, pos + 2) !== "$$$$") return null;
   if (pos >= 3 && doc.sliceString(pos - 3, pos - 2) === "$") return null;
   if (pos + 2 < docLen && doc.sliceString(pos + 2, pos + 3) === "$") return null;
-  if (pos >= 3 && doc.sliceString(pos - 3, pos - 2) === "\\") return null;
-
-  const tree = syntaxTree(state);
-  const left = tree.resolveInner(pos, -1);
-  const right = tree.resolveInner(pos, 1);
-  if (hasNameFragment(left, "formatting-math-end") || hasNameFragment(right, "formatting-math-begin")) {
-    return null;
-  }
+  if (isEscapedByBackslash(doc, pos - 2)) return null;
+  if (hasBlockingMathTokenAtEmptyPair(state, pos, 2)) return null;
 
   return {
     blockFrom: pos - 2,

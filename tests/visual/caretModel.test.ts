@@ -8,6 +8,7 @@ import {
   planBracelessScriptNormalization,
 } from "../../src/visual/bracelessNormalizer";
 import { collectCaretStops, findCaretStopIndex, resolveVisualJumpTarget } from "../../src/visual/caretModel";
+import { buildAnnotatedRenderTex } from "../../src/visual/renderTexBuilder";
 
 function applyEdits(source: string, edits: readonly { from: number; to: number; insert: string }[]): string {
   let out = "";
@@ -400,4 +401,139 @@ test("\\middle| separates left/right stop markers, \\color switches skip raw slo
   });
   assert.ok(plan);
   assert.equal(applyEdits(src, plan.edits), "a_{\\mathbb{R}} + e^{\\frac{1}{2}}");
+});
+
+function extractRenderedMarkers(tex: string): Set<string> {
+  const markers = new Set<string>();
+  for (const m of tex.matchAll(/\\class\{([^}]+)\}/g)) {
+    for (const cls of m[1].trim().split(/\s+/)) {
+      markers.add(cls);
+    }
+  }
+  return markers;
+}
+
+function assertAllStopMarkersRendered(src: string): ReturnType<typeof collectCaretStops> {
+  const tree = buildMathTree(src);
+  const rendered = buildAnnotatedRenderTex(tree);
+  assert.equal(rendered.ok, true, `Expected ok render for ${src}`);
+  const markers = extractRenderedMarkers(rendered.tex);
+  const stops = collectCaretStops(tree);
+
+  for (const stop of stops) {
+    for (const m of stop.leftMarkers) {
+      assert.ok(markers.has(m), `${src}: missing leftMarker ${m} in rendered TeX: ${rendered.tex}`);
+    }
+    if (stop.hostMarker) {
+      assert.ok(
+        markers.has(stop.hostMarker),
+        `${src}: missing hostMarker ${stop.hostMarker} in rendered TeX: ${rendered.tex}`
+      );
+    }
+    if (stop.rightMarker) {
+      assert.ok(
+        markers.has(stop.rightMarker),
+        `${src}: missing rightMarker ${stop.rightMarker} in rendered TeX: ${rendered.tex}`
+      );
+    }
+    if (stop.placeholderMarker) {
+      assert.ok(
+        markers.has(stop.placeholderMarker),
+        `${src}: missing placeholderMarker ${stop.placeholderMarker} in rendered TeX: ${rendered.tex}`
+      );
+    }
+  }
+  return stops;
+}
+
+test("[3.3] dependents attached to marker-less hosts emit only rendered DOM markers and preserve dependent clusters", () => {
+  const markerlessHostCases = [
+    "\\begin{cases} a & ^2 \\end{cases}",
+    "\\color{red}^2",
+    "a \\\\ ^2",
+    "\\left( a \\middle| ^2 \\right)",
+    "\\displaystyle^2",
+    "\\color{red}'",
+    "\\begin{cases} a & ' \\end{cases}",
+    "_{1}^{2}",
+    "_1^2",
+  ];
+  for (const src of markerlessHostCases) {
+    const stops = assertAllStopMarkersRendered(src);
+    if (!src.startsWith("_")) {
+      for (const stop of stops) {
+        assert.equal(stop.hostMarker, undefined, `${src}: marker-less host must not set hostMarker`);
+      }
+    }
+  }
+
+  // Consecutive dependents on the same marker-less host stay clustered together with hostMarker: undefined
+  const clusteredStops = assertAllStopMarkersRendered("\\color{red}_1^2");
+  const endStop = clusteredStops[clusteredStops.length - 1];
+  assert.equal(endStop.hostMarker, undefined);
+  assert.equal(endStop.leftMarkers.length, 2);
+  assert.ok(endStop.leftMarkers.every((m) => m.startsWith("mjx-sl-sc-")));
+});
+
+test("[3.5] braceless command scripts with trailing whitespace keep caret stops and jumps 100% symmetric", () => {
+  const cases = [
+    "x_\\frac{1}{2} + y",
+    "a_\\frac{1}{b_\\frac{2}{3} } + y",
+  ];
+  for (const src of cases) {
+    const tree = buildMathTree(src);
+    const segs = collectJumpSegments(tree);
+    const stops = collectCaretStops(tree);
+    const stopOffsets = stops.map((s) => s.offset);
+
+    const stepAll = (
+      fn: (pos: number) => number | null,
+      start: number
+    ): number[] => {
+      const out = [start];
+      let cur = start;
+      while (true) {
+        const next = fn(cur);
+        if (next === null) break;
+        out.push(next);
+        cur = next;
+      }
+      return out;
+    };
+
+    const structFwd = stepAll((p) => resolveStructuralJump(tree, p, segs, "rightSingle"), 0);
+    const structBwd = stepAll((p) => resolveStructuralJump(tree, p, segs, "leftSingle"), src.length).reverse();
+    const visFwd = stepAll((p) => resolveVisualJumpTarget(tree, p, stops, segs, "rightSingle"), 0);
+    const visBwd = stepAll((p) => resolveVisualJumpTarget(tree, p, stops, segs, "leftSingle"), src.length).reverse();
+
+    assert.deepEqual(structFwd, stopOffsets, `${src}: structural rightSingle mismatch`);
+    assert.deepEqual(structBwd, stopOffsets, `${src}: structural leftSingle mismatch`);
+    assert.deepEqual(visFwd, stopOffsets, `${src}: visual rightSingle mismatch`);
+    assert.deepEqual(visBwd, stopOffsets, `${src}: visual leftSingle mismatch`);
+  }
+
+  // Also verify raw-slot braceless command script with trailing space stays symmetric visually
+  const rawSrc = "x_\\hspace{2em} + y";
+  const rawTree = buildMathTree(rawSrc);
+  const rawSegs = collectJumpSegments(rawTree);
+  const rawStops = collectCaretStops(rawTree);
+  const rawFwd: number[] = [0];
+  let cur = 0;
+  while (true) {
+    const next = resolveVisualJumpTarget(rawTree, cur, rawStops, rawSegs, "rightSingle");
+    if (next === null) break;
+    rawFwd.push(next);
+    cur = next;
+  }
+  const rawBwd: number[] = [rawSrc.length];
+  cur = rawSrc.length;
+  while (true) {
+    const prev = resolveVisualJumpTarget(rawTree, cur, rawStops, rawSegs, "leftSingle");
+    if (prev === null) break;
+    rawBwd.push(prev);
+    cur = prev;
+  }
+  rawBwd.reverse();
+  assert.deepEqual(rawFwd, rawStops.map((s) => s.offset));
+  assert.deepEqual(rawBwd, rawFwd);
 });

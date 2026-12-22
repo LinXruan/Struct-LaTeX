@@ -1,5 +1,6 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
 import { BracketObject, LatexObject, Slot, WordObject } from "../parser/types";
+import { parseBracelessScript } from "./bracelessNormalizer";
 
 /** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
 export const INVISIBLE_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
@@ -80,6 +81,31 @@ export function isMiddleDelimWord(obj: LatexObject): boolean {
 
 export function isAttachedPrime(obj: LatexObject): boolean {
   return obj.kind === "atom" && obj.text === "'" && Boolean(obj.host);
+}
+
+/**
+ * Returns the DOM marker class rendered for `obj` at its `start` or `end` edge, or
+ * `undefined` when `obj` emits no standalone marker element (invisible modifiers,
+ * environment separators, and `\middle` delimiters).
+ */
+export function getRenderedEdgeMarker(
+  obj: LatexObject,
+  source: string,
+  edge: "start" | "end",
+  inEnv: boolean = obj.parent?.subtype === "env"
+): string | undefined {
+  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) {
+    return undefined;
+  }
+  if (obj.kind === "bracket") {
+    if (obj.subtype === "script") return scriptMarker(obj.id);
+    if (isPlainSplitDelim(obj, source)) {
+      return edge === "start" ? delimOpenMarker(obj.id) : delimCloseMarker(obj.id);
+    }
+    return objectMarker(obj.id);
+  }
+  if (parseBracelessScript(obj)) return scriptMarker(obj.id);
+  return objectMarker(obj.id);
 }
 
 function isTableRuleModifier(obj: LatexObject): boolean {

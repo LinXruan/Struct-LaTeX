@@ -18,6 +18,45 @@ export interface PreviewAnchorRect {
   bottom: number;
 }
 
+export interface InlinePreviewUpdateContext {
+  readonly docChanged: boolean;
+  readonly selectionChanged: boolean;
+  readonly relevantEffect: boolean;
+  readonly prevLivePreview: boolean;
+  readonly nextLivePreview: boolean;
+  readonly prevVisual: boolean;
+  readonly nextVisual: boolean;
+  readonly prevReadOnly: boolean;
+  readonly nextReadOnly: boolean;
+  readonly hasFocus: boolean;
+}
+
+export type InlinePreviewTransition = "keep" | "clear" | "recompute";
+
+/**
+ * Classifies how the inline math preview tooltip field should react to a CM6 transaction.
+ */
+export function classifyInlinePreviewTransition(
+  ctx: InlinePreviewUpdateContext
+): InlinePreviewTransition {
+  if (
+    !ctx.docChanged &&
+    !ctx.selectionChanged &&
+    !ctx.relevantEffect &&
+    ctx.prevLivePreview === ctx.nextLivePreview &&
+    ctx.prevVisual === ctx.nextVisual &&
+    ctx.prevReadOnly === ctx.nextReadOnly
+  ) {
+    return "keep";
+  }
+
+  if (!ctx.hasFocus || !ctx.nextLivePreview || ctx.nextVisual || ctx.nextReadOnly) {
+    return "clear";
+  }
+
+  return "recompute";
+}
+
 /**
  * Returns true when the formula end coordinate sits on a lower visual line than its start.
  */

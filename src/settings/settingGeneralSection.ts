@@ -1,4 +1,5 @@
 import { App, Platform, PluginManifest, setIcon, Setting } from "obsidian";
+import { EditorRefreshScope } from "../editor/editorRefresh";
 import { t } from "../i18n";
 import { keyboardEventToCombo, normalizeKeyCombo, resolveFeatureKeybind } from "../input/keybindUtils";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
@@ -8,6 +9,7 @@ import { createSettingCard } from "./settingNavComponents";
 import { renderTriggerRulesSection } from "./settingTriggerList";
 import { TriggerStore } from "./triggerStore";
 
+export type { EditorRefreshScope };
 export type SettingsSubPage = "input" | "delete" | "jump" | "visualMath" | "special" | "about";
 export type SettingsPage = "home" | SettingsSubPage;
 
@@ -20,7 +22,7 @@ export interface GeneralSettingsHost {
   saveSettings(): Promise<void>;
   syncLocale(): void;
   onLanguageUpdated?: () => Promise<void>;
-  onSpecialSettingsChanged?: () => void;
+  onSpecialSettingsChanged?: (scopes?: readonly EditorRefreshScope[]) => void;
 }
 
 export interface KeybindFeaturePageOptions {

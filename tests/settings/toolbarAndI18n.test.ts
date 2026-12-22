@@ -179,6 +179,29 @@ describe("I18n — Dictionary Parity, Obsidian Language Resolution & Localized M
       setLocale(prev);
     }
   });
+
+  it("[3.9] interpolates variables in a single pass without expanding $ replacement patterns or cross-variable placeholders", () => {
+    assert.equal(
+      t("preview.regexMismatch", { sample: "$&" }, "zh"),
+      '示例 "$&" 未匹配当前正则'
+    );
+    assert.equal(
+      t("preview.regexMismatch", { sample: "$'" }, "zh"),
+      '示例 "$\'" 未匹配当前正则'
+    );
+    assert.equal(
+      t("preview.regexMismatch", { sample: "$$" }, "zh"),
+      '示例 "$$" 未匹配当前正则'
+    );
+    assert.equal(
+      t("trigger.preview.matched", { sample: "{count}", count: 99 }, "zh"),
+      '示例 "{count}" 命中：删除末尾 99 个字符并触发'
+    );
+    assert.equal(
+      t("trigger.preview.matched", { sample: "{count}" }, "en"),
+      'Example "{count}" matched: deletes {count} char(s) and triggers'
+    );
+  });
 });
 
 describe("Feature Keybind Matching & Plugin Settings Defaults", () => {

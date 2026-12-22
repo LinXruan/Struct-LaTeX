@@ -103,7 +103,7 @@ export function renderRainbowBracketsSection(
         host.settings.rainbowBracketsEnabled = v;
         configWrap.toggleClass("struct-latex-hidden", !v);
         await host.saveSettings();
-        host.onSpecialSettingsChanged?.();
+        host.onSpecialSettingsChanged?.(["rainbowBrackets"]);
       })
     );
 
@@ -190,7 +190,7 @@ export function renderRainbowBracketsSection(
     if (host.settings.rainbowBracketColors !== normalized) {
       host.settings.rainbowBracketColors = normalized;
       await host.saveSettings();
-      host.onSpecialSettingsChanged?.();
+      host.onSpecialSettingsChanged?.(["rainbowBrackets"]);
     }
   };
 

@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { clearPendingChord } from "../smartInput";
 import { CaretRect, MeasuredGeometry } from "./geometryMap";
 import {
   classifyProxyBeforeInput,
@@ -82,6 +83,8 @@ export class VisualProxyAdapter {
 
   destroy(): void {
     this.destroyed = true;
+    this.composing = false;
+    this.suppressNextInputKind = null;
   }
 
   isActiveElement(): boolean {
@@ -109,11 +112,17 @@ export class VisualProxyAdapter {
 
     el.addEventListener("blur", (event) => {
       if (this.destroyed) return;
+      if (this.composing) {
+        this.composing = false;
+        resetProxyTextarea(el);
+      }
+      this.suppressNextInputKind = null;
       const next = event.relatedTarget as
         | (Node & { closest?: (sel: string) => Element | null })
         | null;
       if (next && this.host.isOwnedFocusTarget(next)) return;
       if (next && typeof next.closest === "function" && next.closest(".mobile-toolbar")) return;
+      clearPendingChord(this.host.getView());
       this.host.hideTransientUi();
       this.host.onFocusChanged(false);
       if (next === this.host.getView().contentDOM) return;
@@ -200,7 +209,7 @@ export class VisualProxyAdapter {
       const session = this.createEditSession();
       if (decision.kind === "backspace") session.backspace();
       else if (decision.kind === "enter") session.insertEnter();
-      else session.commitTextInput(decision.text, false);
+      else session.commitTextInput(decision.text, decision.isPaste);
     });
 
     el.addEventListener("copy", (event) => {

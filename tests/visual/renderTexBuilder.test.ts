@@ -282,3 +282,35 @@ test("keeps raw non-math command slots verbatim across spacing, color, box, link
   assert.equal(bracelessKern.ok, true);
   assert.equal(bracelessKern.tex.includes("mjx-sl-raw"), false);
 });
+
+test("[3.4] escapes bare & inside braceless scripts via wrapRawLiteral instead of emitting bare &", () => {
+  for (const src of ["a_&b", "\\begin{cases} a_&c \\end{cases}", "f'^&"]) {
+    const res = buildAnnotatedRenderTex(buildMathTree(src));
+    assert.equal(res.ok, true, `Expected ok for ${src}`);
+    assert.ok(res.tex.includes("\\text{\\texttt{\\&}}"), `Expected escaped & in ${res.tex}`);
+    assert.equal(
+      /\\class\{[^}]*mjx-sl-sc[^}]*\}\{&\}/.test(res.tex),
+      false,
+      `Must never emit bare & inside script class: ${res.tex}`
+    );
+  }
+});
+
+test("[3.7] findUnsafeVisualCommand skips text and raw slots while still rejecting math-mode unsafe commands", () => {
+  for (const safe of [
+    "\\text{\\def}",
+    "\\frac{\\text{\\over}}{x}",
+    "\\label{\\def}",
+    "\\text{\\newcommand{\\foo}{1}}",
+  ]) {
+    const tree = buildMathTree(safe);
+    assert.equal(canRenderVisualTree(tree), true, `Expected safe visual tree for ${safe}`);
+    assert.equal(buildAnnotatedRenderTex(tree).ok, true, `Expected ok render for ${safe}`);
+  }
+
+  for (const unsafe of ["\\def\\foo{1}", "{a \\over b}", "\\newcommand{\\foo}{1}"]) {
+    const tree = buildMathTree(unsafe);
+    assert.equal(canRenderVisualTree(tree), false, `Expected fallback for ${unsafe}`);
+    assert.equal(buildAnnotatedRenderTex(tree).ok, false, `Expected fallback render for ${unsafe}`);
+  }
+});

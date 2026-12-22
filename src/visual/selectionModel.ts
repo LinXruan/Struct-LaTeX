@@ -68,10 +68,16 @@ function buildMathUnits(objects: readonly LatexObject[], inEnv: boolean): Select
   const units: SelectableUnit[] = [];
   for (const obj of objects) {
     if (isInvisibleModifier(obj)) {
-      if (units.length > 0) {
-        const prev = units[units.length - 1];
+      const prev = units[units.length - 1];
+      if (prev && !prev.isSeparator) {
         prev.objects.push(obj);
         prev.to = obj.to;
+      } else {
+        units.push({
+          from: obj.coreFrom,
+          to: obj.to,
+          objects: [obj],
+        });
       }
       continue;
     }

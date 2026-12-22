@@ -300,4 +300,160 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     }
     assert.equal(h.getState().doc.toString(), "$\\myCustomOp \\int$");
   });
+
+  it("recognizes GFM Markdown table rows past 50 rows (65 and 200 rows) and caches per document (BUG 4.5)", () => {
+    const compiled = compileRules(createDefaultRules("zh"));
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compiled,
+      getDialect: () => "latex",
+    };
+
+    const makeLongTable = (totalRows: number): string => {
+      const lines = ["| Col A | Formula |", "| --- | --- |"];
+      for (let r = 3; r <= totalRows; r++) {
+        lines.push(`| R${r} | $$mb2$$ |`);
+      }
+      return lines.join("\n");
+    };
+
+    // 65-row table: row 1, row 2, row 10, row 60, row 65 all recognized
+    const doc65 = makeLongTable(65);
+    const h65 = makeMockView(doc65, 0);
+    const s65 = h65.getState();
+    for (const row of [1, 2, 10, 60, 65]) {
+      assert.equal(
+        isPosInMarkdownTable(s65, s65.doc.line(row).from + 2),
+        true,
+        `65-row table should recognize row ${row}`
+      );
+    }
+
+    // Multiline matrix at row 60 flattens cleanly without splitting the table
+    const row60Line = s65.doc.line(60);
+    const pos60 = row60Line.from + row60Line.text.indexOf("mb2") + 3;
+    const h60Edit = makeMockView(doc65, pos60);
+    assert.equal(tryExecuteSmartInputText(h60Edit.view, pos60, "2", provider), true);
+    assert.equal(h60Edit.getState().doc.lines, 65);
+    assert.equal(
+      h60Edit.getState().doc.line(60).text,
+      "| R60 | $$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$ |"
+    );
+
+    // 200-row table queried bottom-up (warming block cache) and top-down
+    const doc200 = makeLongTable(200);
+    const h200 = makeMockView(doc200, 0);
+    const s200 = h200.getState();
+    for (const row of [200, 60, 10, 2, 1, 150, 200]) {
+      assert.equal(
+        isPosInMarkdownTable(s200, s200.doc.line(row).from + 1),
+        true,
+        `200-row table should recognize row ${row}`
+      );
+    }
+
+    // Prose containing `$|x|$` right above a table header row is NOT a table row
+    const proseAboveTable = "Let $|x| = 1$.\n| H1 | H2 |\n| --- | --- |\n| a | b |";
+    const hProse = makeMockView(proseAboveTable, 5);
+    const sProse = hProse.getState();
+    assert.equal(isPosInMarkdownTable(sProse, sProse.doc.line(1).from + 5), false);
+    assert.equal(isPosInMarkdownTable(sProse, sProse.doc.line(2).from + 2), true);
+    assert.equal(isPosInMarkdownTable(sProse, sProse.doc.line(4).from + 2), true);
+  });
+
+  it("rebuilds math tree and advances relPos for multi-char IME commits crossing slot boundaries (BUG 4.3)", () => {
+    let observed: {
+      relPos: number;
+      inTextMode: boolean;
+      hasCurrentSlot: boolean;
+      prevKind: string | null;
+      prevText: string | null;
+    } | null = null;
+
+    const rules: InputRule[] = [
+      {
+        id: "probe-multichar-ctx",
+        name: "Probe multi-char ctx",
+        group: "test",
+        type: "js",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        code: `
+          if (ctx.key !== "x") return null;
+          return {
+            replaceLength: 1,
+            insert: JSON.stringify({
+              relPos: ctx.relPos,
+              inTextMode: ctx.inTextMode,
+              hasCurrentSlot: ctx.currentSlot !== null,
+              prevKind: ctx.prevObject ? ctx.prevObject.kind : null,
+              prevText: ctx.prevObject ? ctx.tree.source.slice(ctx.prevObject.from, ctx.prevObject.to) : null,
+            }),
+          };
+        `,
+      },
+      {
+        id: "confirm-space-alpha",
+        name: "Space confirm alpha",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "confirm",
+        confirmKey: "Space",
+        trigger: "alp",
+        replacement: "\\alpha",
+      },
+    ];
+    const compiled = compileRules(rules);
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compiled,
+      getDialect: () => "latex",
+    };
+
+    // `$\text{hi}$` with cursor at pos=9 (before `}`) receiving multi-char `"} x"`
+    const h = makeMockView("$\\text{hi}$", 9);
+    assert.equal(tryExecuteSmartInputText(h.view, 9, "} x", provider), true);
+    const outDoc = h.getState().doc.toString();
+    const jsonStart = outDoc.indexOf("{", outDoc.indexOf("} ") + 2);
+    const jsonEnd = outDoc.lastIndexOf("}$");
+    observed = JSON.parse(outDoc.slice(jsonStart, jsonEnd)) as typeof observed;
+    assert.deepEqual(observed, {
+      relPos: 10,
+      inTextMode: false,
+      hasCurrentSlot: false,
+      prevKind: "bracket",
+      prevText: "\\text{hi} ",
+    });
+
+    // Multi-char Space confirm commit exiting `\text{hi}` passes default excludeInTextMode guard
+    const hConfirm = makeMockView("$\\text{hi}$", 9);
+    assert.equal(tryExecuteSmartInputText(hConfirm.view, 9, "} alp ", provider), true);
+    assert.equal(hConfirm.getState().doc.toString(), "$\\text{hi} \\alpha}$");
+
+    // Trailing astral surrogate pair in multi-char batch splits cleanly without lone surrogates
+    const astralRules: InputRule[] = [
+      {
+        id: "astral-key",
+        name: "Astral key",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "ℝ",
+        replacement: "\\mathbb{R}",
+      },
+    ];
+    const astralProvider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compileRules(astralRules),
+      getDialect: () => "latex",
+    };
+    const hAstral = makeMockView("$x+$", 3);
+    assert.equal(tryExecuteSmartInputText(hAstral.view, 3, "aℝ", astralProvider), true);
+    assert.equal(hAstral.getState().doc.toString(), "$x+a\\mathbb{R}$");
+  });
 });

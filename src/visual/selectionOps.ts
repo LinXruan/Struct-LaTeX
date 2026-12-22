@@ -90,7 +90,7 @@ export function extractSelectionLatex(tree: MathTree, selFrom: number, selTo: nu
   const from = resolved.container.units[resolved.firstIdx].from;
   const to = resolved.container.units[resolved.lastIdx].to;
   const raw = tree.source.slice(from, to);
-  return resolved.container.textMode ? raw : raw.replace(/[ \t]+$/, "");
+  return resolved.container.textMode ? raw : raw.replace(/\s+$/, "");
 }
 
 function collectObjectTreeMarkers(

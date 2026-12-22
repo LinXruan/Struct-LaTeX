@@ -155,7 +155,7 @@ class VisualMathInteractionPlugin {
     private readonly visualField: StateField<VisualFieldValue>
   ) {
     this.runtime.clearViewDestroyed(view);
-    void ensureMathJax();
+    void ensureMathJax().catch(() => {});
     this.syncClasses(view);
     this.syncProxyFocus(view);
     this.scheduleActiveNormalization(view, false);
@@ -182,6 +182,7 @@ class VisualMathInteractionPlugin {
   destroy(): void {
     this.runtime.markViewDestroyed(this.view);
     this.clearPendingDrag();
+    this.view.dom.classList.remove("sl-visual-active", "sl-visual-block-active");
     this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
     this.view.contentDOM.removeEventListener("click", this.onClickCapture, true);
     this.view.contentDOM.removeEventListener("focus", this.onContentFocus);

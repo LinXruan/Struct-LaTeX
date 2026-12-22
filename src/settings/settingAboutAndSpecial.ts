@@ -6,7 +6,7 @@ import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "167";
+export const BUILD_TAG = "168";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
@@ -72,7 +72,7 @@ export function renderSpecialSettingsPage(
       toggle.setValue(host.settings.parseAmbiguousBars).onChange(async (v) => {
         host.settings.parseAmbiguousBars = v;
         await host.saveSettings();
-        host.onSpecialSettingsChanged?.();
+        host.onSpecialSettingsChanged?.(["oddBars", "rainbowBrackets", "visualMath"]);
       })
     );
 
@@ -104,7 +104,7 @@ export function renderSpecialSettingsPage(
         .onChange(async (v) => {
           host.settings.inlineMathPreview = v as InlineMathPreviewPosition;
           await host.saveSettings();
-          host.onSpecialSettingsChanged?.();
+          host.onSpecialSettingsChanged?.(["inlineMathPreview"]);
         })
     );
 

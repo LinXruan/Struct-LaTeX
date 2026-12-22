@@ -9,6 +9,7 @@ import {
   stepStructuralSelection,
 } from "../../src/visual/selectionCommands";
 import {
+  getFormulaSelectableSpan,
   isFullFormulaSelection,
   resolveStructuralSelection,
 } from "../../src/visual/selectionModel";
@@ -288,5 +289,63 @@ describe("Visual selection operations (delete, replace, clipboard, highlight run
     assert.equal(textRuns.length, 1);
     assert.equal(textRuns[0].markers.some((m) => m.startsWith("mjx-sl-sc-")), false);
     assert.ok(textRuns[0].markers.includes("mjx-sl-id-5")); // apostrophe `'`
+  });
+
+  it("[3.6] retains leading and cell-leading invisible modifiers in selectable spans while keeping Shift+ArrowRight clean", () => {
+    for (const src of ["\\color{blue} x+y", "\\displaystyle x+y", "\\color{blue} \\displaystyle x+y"]) {
+      const tree = buildMathTree(src);
+      assert.deepEqual(getFormulaSelectableSpan(tree), { from: 0, to: src.length });
+      const xPos = src.indexOf("x");
+      const selAll = resolveVisualSelectAll(tree, xPos, xPos);
+      assert.deepEqual(selAll, { kind: "range", from: 0, to: src.length });
+      assert.equal(extractSelectionLatex(tree, selAll.from, selAll.to), src);
+      assert.deepEqual(resolveVisualSelectAll(tree, 0, src.length), { kind: "document" });
+
+      // Shift+ArrowRight from before `x` still selects `x` cleanly
+      const step = stepStructuralSelection(tree, xPos, xPos, 1);
+      assert.ok(step);
+      assert.equal(src.slice(step.anchor, step.head), "x");
+    }
+
+    // Standalone invisible modifier formula has non-null span and progressive Select All
+    const onlyColor = "\\color{red}";
+    const onlyColorTree = buildMathTree(onlyColor);
+    assert.deepEqual(getFormulaSelectableSpan(onlyColorTree), { from: 0, to: 11 });
+    assert.deepEqual(resolveVisualSelectAll(onlyColorTree, 11, 11), {
+      kind: "range",
+      from: 0,
+      to: 11,
+    });
+    assert.deepEqual(resolveVisualSelectAll(onlyColorTree, 0, 11), { kind: "document" });
+
+    // Cell-leading invisible modifier is preserved inside cell 1
+    const casesSrc = "\\begin{cases} a & \\color{blue} y \\end{cases}";
+    const casesTree = buildMathTree(casesSrc);
+    const yPos = casesSrc.indexOf("y");
+    const cellSel = resolveVisualSelectAll(casesTree, yPos, yPos);
+    assert.equal(cellSel.kind, "range");
+    assert.equal(extractSelectionLatex(casesTree, cellSel.from, cellSel.to), "\\color{blue} y");
+  });
+
+  it("[3.10] strips trailing newlines and whitespace in math extractSelectionLatex while preserving \\text{} verbatim", () => {
+    const lfMat = "\\begin{pmatrix}\n a\n & b\n\\end{pmatrix}";
+    const lfTree = buildMathTree(lfMat);
+    const aPos = lfMat.indexOf("a\n");
+    const lfSel = resolveStructuralSelection(lfTree, aPos, aPos + 1);
+    assert.ok(lfSel);
+    assert.ok(lfMat.slice(lfSel.from, lfSel.to).includes("\n"));
+    assert.equal(extractSelectionLatex(lfTree, lfSel.from, lfSel.to), "a");
+
+    const crlfMat = "\\begin{pmatrix}\r\n a\r\n & b\r\n\\end{pmatrix}";
+    const crlfTree = buildMathTree(crlfMat);
+    const crlfAPos = crlfMat.indexOf("a\r\n");
+    const crlfSel = resolveStructuralSelection(crlfTree, crlfAPos, crlfAPos + 1);
+    assert.ok(crlfSel);
+    assert.ok(crlfMat.slice(crlfSel.from, crlfSel.to).includes("\r\n"));
+    assert.equal(extractSelectionLatex(crlfTree, crlfSel.from, crlfSel.to), "a");
+
+    const textWithNewline = "\\text{foo \n}";
+    const textTree = buildMathTree(textWithNewline);
+    assert.equal(extractSelectionLatex(textTree, 6, 11), "foo \n");
   });
 });

@@ -8,6 +8,7 @@ import { RuleStore } from "./ruleStore";
 import { renderAboutPage, renderSpecialSettingsPage } from "./settingAboutAndSpecial";
 import { renderVisualMathSettingsPage } from "./settingVisualMathPage";
 import {
+  EditorRefreshScope,
   renderFeatureCategoryPage,
   SettingsPage,
   SettingsSubPage,
@@ -33,7 +34,7 @@ export interface StructLatexSettingHost extends Plugin {
   saveSettings(): Promise<void>;
   syncLocale(): Locale;
   onLanguageUpdated?: () => Promise<void>;
-  onSpecialSettingsChanged?: () => void;
+  onSpecialSettingsChanged?: (scopes?: readonly EditorRefreshScope[]) => void;
 }
 
 function formatRuleEditorTitle(type: "text" | "regex" | "js", isNew: boolean, isTrigger = false): string {

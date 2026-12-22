@@ -47,6 +47,7 @@ export interface VisualMathExtensionOptions {
   isArrowEntryEnabled?: () => boolean;
   bridgeConfig: VisualBridgeConfig;
   ensureFocusBridge?: (view: EditorView) => void;
+  onProxyFocusChanged?: (focused: boolean, ownerDoc?: Document) => void;
 }
 
 export interface VisualFieldValue {
@@ -137,6 +138,10 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 
   isViewDestroyed(view: EditorView): boolean {
     return this.destroyedViews.has(view);
+  }
+
+  onProxyFocusChanged(focused: boolean, ownerDoc?: Document): void {
+    this.options.onProxyFocusChanged?.(focused, ownerDoc);
   }
 }
 

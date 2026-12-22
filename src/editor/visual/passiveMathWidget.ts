@@ -37,16 +37,18 @@ export class PassiveMathWidget extends WidgetType {
       el.replaceChildren();
       const res = renderTexToElement(el, this.tex, this.display);
       if (res.ok && !res.cached) {
-        void flushFinishRenderMath();
+        void flushFinishRenderMath().catch(() => {});
       }
     };
 
     if (isMathJaxLoaded()) {
       render();
     } else {
-      void ensureMathJax().then(() => {
-        if (el.isConnected) render();
-      });
+      void ensureMathJax()
+        .then(() => {
+          if (el.isConnected) render();
+        })
+        .catch(() => {});
     }
 
     return el;

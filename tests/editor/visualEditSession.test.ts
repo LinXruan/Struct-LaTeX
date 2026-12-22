@@ -9,6 +9,7 @@ import { VisualBridgeConfig, VisualEditSession } from "../../src/editor/visual/v
 import { VisualKeyboardController } from "../../src/editor/visual/visualKeyboardController";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { compileRules } from "../../src/input/ruleCompiler";
+import { compileTriggerRules } from "../../src/input/triggerEngine";
 
 const MATH_NODE_SET = new NodeSet([
   NodeType.none,
@@ -277,5 +278,165 @@ describe("VisualEditSession — Inline Math Closing Dollar Exit", () => {
     controller.handleKeydown(makeTab("Unidentified"));
     assert.equal(returnedFocus, true);
     assert.equal(state.selection.main.head, 9);
+  });
+});
+
+describe("VisualEditSession — Multiline Sanitization [5.1] & Multi-Char Triggers [4.7]", () => {
+  it("flattens interior newlines and strips outer pure-newline lines in inline math", () => {
+    const cases: Array<[string, string]> = [
+      ["a\nb", "$xa b$"],
+      ["a\r\nb", "$xa b$"],
+      ["a\rb", "$xa b$"],
+      ["a\n  b", "$xa b$"],
+      ["\na\nb\n", "$xa b$"],
+      ["\n  a\n  b\n", "$xa b$"],
+      ["a\n", "$xa$"],
+      ["\n", "$x$"],
+      [" \r\n \n ", "$x$"],
+      ["a_1\nb_2", "$xa_{1} b_{2}$"],
+    ];
+
+    for (const [pasted, expected] of cases) {
+      const h = createSessionHarness("$x$", 2);
+      h.session.commitTextInput(pasted, true);
+      assert.equal(h.getState().doc.toString(), expected, `paste ${JSON.stringify(pasted)}`);
+    }
+  });
+
+  it("sanitizes multiline replacement over a non-empty inline selection without corrupting $...$", () => {
+    let state = EditorState.create({
+      doc: "$x$",
+      selection: { anchor: 1, head: 2 },
+      extensions: [language.of(createSingleMathLanguage(false))],
+    });
+    const view = {
+      get state() {
+        return state;
+      },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    } as unknown as EditorView;
+
+    const region = findMathRegion(state, 1);
+    assert.ok(region);
+    const makeSession = () =>
+      new VisualEditSession(
+        view,
+        { region, source: state.doc.sliceString(region.contentFrom, region.contentTo), stops: [] },
+        {
+          getParseAmbiguousBars: () => true,
+          smartInput: {
+            isEnabled: () => false,
+            getCompiledRules: () => compileRules([]),
+            getDialect: () => "latex",
+          },
+          smartJumps: [],
+          smartBackspace: { isEnabled: () => false },
+        }
+      );
+
+    // Pure-newline paste over selection is skipped without corrupting $x$
+    makeSession().commitTextInput("\n", true);
+    assert.equal(state.doc.toString(), "$x$");
+
+    // Multiline paste over selection collapses interior newline to space
+    makeSession().commitTextInput("a\nb", true);
+    assert.equal(state.doc.toString(), "$a b$");
+  });
+
+  it("flattens newlines inside inline \\text{} while skipping braceless script normalization", () => {
+    const h = createSessionHarness("$\\text{hi}$", 9);
+    h.session.commitTextInput("a\nb_1", true);
+    assert.equal(h.getState().doc.toString(), "$\\text{hia b_1}$");
+  });
+
+  it("preserves multiline newlines in block math while normalizing CRLF and CR to LF", () => {
+    const h = createSessionHarness("$$\nx\n$$", 4, true);
+    h.session.commitTextInput("a\r\nb\rc\nd", true);
+    assert.equal(h.getState().doc.toString(), "$$\nxa\nb\nc\nd\n$$");
+  });
+
+  it("executes 3+ char smartJump and smartBackspace triggers on IME commits in visual mode", () => {
+    const jumpTriggers = compileTriggerRules([
+      { id: "j3", name: "3-char jump", group: "test", type: "text", enabled: true, trigger: "jjk" },
+    ]);
+    const deleteTriggers = compileTriggerRules([
+      { id: "d3", name: "3-char del", group: "test", type: "text", enabled: true, trigger: "ddd" },
+    ]);
+
+    const makeHarness = (doc: string, cursor: number) => {
+      let state = EditorState.create({
+        doc,
+        selection: { anchor: cursor },
+        extensions: [language.of(createSingleMathLanguage(false))],
+      });
+      const view = {
+        get state() {
+          return state;
+        },
+        composing: false,
+        dispatch(spec: TransactionSpec) {
+          state = state.update(spec).state;
+        },
+      } as unknown as EditorView;
+      const region = findMathRegion(state, cursor);
+      assert.ok(region);
+      const session = new VisualEditSession(
+        view,
+        { region, source: state.doc.sliceString(region.contentFrom, region.contentTo), stops: [] },
+        {
+          getParseAmbiguousBars: () => true,
+          smartInput: {
+            isEnabled: () => false,
+            getCompiledRules: () => compileRules([]),
+            getDialect: () => "latex",
+          },
+          smartJumps: [
+            {
+              mode: "rightSingle",
+              isEnabled: () => true,
+              getTriggerRules: () => jumpTriggers,
+              getParseAmbiguousBars: () => true,
+            },
+          ],
+          smartBackspace: {
+            isEnabled: () => true,
+            getTriggerRules: () => deleteTriggers,
+            getParseAmbiguousBars: () => true,
+          },
+        }
+      );
+      return { session, getState: () => state };
+    };
+
+    // 3-char jump trigger committed at once (`jjk`) jumps from numerator into denominator
+    const j1 = makeHarness("$\\frac{a}{b}$", 8);
+    j1.session.commitTextInput("jjk", false);
+    assert.equal(j1.getState().doc.toString(), "$\\frac{a}{b}$");
+    assert.equal(j1.getState().selection.main.head, 10);
+
+    // 4-char IME commit (`xjjk`) preserves unmatched prefix `x` and jumps into denominator
+    const j2 = makeHarness("$\\frac{a}{b}$", 8);
+    j2.session.commitTextInput("xjjk", false);
+    assert.equal(j2.getState().doc.toString(), "$\\frac{ax}{b}$");
+    assert.equal(j2.getState().selection.main.head, 11);
+
+    // 3-char backspace trigger committed at once (`ddd`) deletes `\frac{a}{b}` atomically
+    const d1 = makeHarness("$\\frac{a}{b}$", 12);
+    d1.session.commitTextInput("ddd", false);
+    assert.equal(d1.getState().doc.toString(), "$$");
+    assert.equal(d1.getState().selection.main.head, 1);
+
+    // 3-char backspace trigger inside empty inline math `$|$` deletes the empty math delimiters
+    const d2 = makeHarness("$$", 1);
+    d2.session.commitTextInput("ddd", false);
+    assert.equal(d2.getState().doc.toString(), "");
+
+    // Pasting the same trigger text (`isPaste=true`) inserts verbatim instead of triggering
+    const pasted = makeHarness("$\\frac{a}{b}$", 8);
+    pasted.session.commitTextInput("jjk", true);
+    assert.equal(pasted.getState().doc.toString(), "$\\frac{ajjk}{b}$");
   });
 });

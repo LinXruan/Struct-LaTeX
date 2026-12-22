@@ -30,6 +30,7 @@ export interface VisualWidgetRuntime {
   enterSourceMode: (view: EditorView, region: MathRegion, anchorPos?: number) => void;
   isVisualActive: (view: EditorView) => boolean;
   isViewDestroyed: (view: EditorView) => boolean;
+  onProxyFocusChanged?: (focused: boolean, ownerDoc?: Document) => void;
 }
 
 export interface VisualMathWidgetData {

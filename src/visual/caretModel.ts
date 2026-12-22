@@ -7,18 +7,14 @@ import {
   Slot,
   StructuralJumpMode,
 } from "../parser/types";
-import { parseBracelessScript } from "./bracelessNormalizer";
 import {
   collectTextSlotSegments,
-  delimCloseMarker,
-  delimOpenMarker,
+  getRenderedEdgeMarker,
   isEnvSeparator,
   isInvisibleModifier,
   isMiddleDelimWord,
-  isPlainSplitDelim,
   objectMarker,
   placeholderMarker,
-  scriptMarker,
   splitSeparatedCells,
   textSpaceMarker,
 } from "./visualTreeModel";
@@ -38,31 +34,9 @@ export interface CaretStop {
   placeholderMarker?: string;
 }
 
-function getObjectEdgeMarker(
-  obj: LatexObject,
-  inEnv: boolean,
-  source: string,
-  edge: "start" | "end"
-): string | undefined {
-  if (isInvisibleModifier(obj) || isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) {
-    return undefined;
-  }
-  if (obj.kind === "bracket") {
-    if (obj.subtype === "script") return scriptMarker(obj.id);
-    if (isPlainSplitDelim(obj, source)) {
-      return edge === "start" ? delimOpenMarker(obj.id) : delimCloseMarker(obj.id);
-    }
-    return objectMarker(obj.id);
-  }
-  if (parseBracelessScript(obj)) return scriptMarker(obj.id);
-  return objectMarker(obj.id);
-}
-
-function getHostEndMarker(host: LatexObject, source: string): string {
-  if (host.kind === "bracket" && isPlainSplitDelim(host, source)) {
-    return delimCloseMarker(host.id);
-  }
-  return objectMarker(host.id);
+interface HostClusterState {
+  host?: LatexObject;
+  markers: string[];
 }
 
 function findNextVisibleMarker(
@@ -74,7 +48,7 @@ function findNextVisibleMarker(
   for (let i = startIdx; i < objects.length; i++) {
     const obj = objects[i];
     if (isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) return undefined;
-    const marker = getObjectEdgeMarker(obj, inEnv, source, "start");
+    const marker = getRenderedEdgeMarker(obj, source, "start", inEnv);
     if (marker) return marker;
   }
   return undefined;
@@ -129,9 +103,9 @@ export class CaretStopCollector {
             from: seg.child.coreFrom,
             to: seg.child.to,
             startMarker:
-              getObjectEdgeMarker(seg.child, false, source, "start") ?? objectMarker(seg.child.id),
+              getRenderedEdgeMarker(seg.child, source, "start", false) ?? objectMarker(seg.child.id),
             endMarker:
-              getObjectEdgeMarker(seg.child, false, source, "end") ?? objectMarker(seg.child.id),
+              getRenderedEdgeMarker(seg.child, source, "end", false) ?? objectMarker(seg.child.id),
             bracket: seg.child.kind === "bracket" ? seg.child : undefined,
           }
     );
@@ -173,6 +147,28 @@ export class CaretStopCollector {
     }
   }
 
+  private advanceHostCluster(
+    cluster: HostClusterState,
+    obj: LatexObject,
+    marker: string
+  ): { leftMarkers: string[]; hostMarker?: string } {
+    const host = obj.host;
+    if (!host) {
+      cluster.host = obj;
+      cluster.markers = [marker];
+      return { leftMarkers: [marker], hostMarker: undefined };
+    }
+
+    const hostMarker = getRenderedEdgeMarker(host, this.tree.source, "end");
+    if (cluster.host === host) {
+      cluster.markers = [...cluster.markers, marker];
+    } else {
+      cluster.host = host;
+      cluster.markers = hostMarker ? [hostMarker, marker] : [marker];
+    }
+    return { leftMarkers: [...cluster.markers], hostMarker };
+  }
+
   private collectList(
     objects: readonly LatexObject[],
     slotKey: string,
@@ -202,8 +198,7 @@ export class CaretStopCollector {
     }
 
     const source = this.tree.source;
-    let clusterHost: LatexObject | undefined;
-    let clusterMarkers: string[] = [];
+    const cluster: HostClusterState = { markers: [] };
 
     this.stops.push({
       offset: objects[0].coreFrom,
@@ -225,53 +220,9 @@ export class CaretStopCollector {
         continue;
       }
 
-      if (parseBracelessScript(obj)) {
-        const scMarker = scriptMarker(obj.id);
-        if (obj.host && clusterHost === obj.host) {
-          clusterMarkers = [...clusterMarkers, scMarker];
-        } else {
-          clusterHost = obj.host;
-          clusterMarkers = obj.host ? [getHostEndMarker(obj.host, source), scMarker] : [scMarker];
-        }
-        this.stops.push({
-          offset: obj.to,
-          slotKey,
-          leftMarkers: [...clusterMarkers],
-          hostMarker: clusterHost ? getHostEndMarker(clusterHost, source) : undefined,
-          rightMarker,
-        });
-        continue;
-      }
-
-      if (obj.kind === "bracket") {
-        this.collectBracketInner(obj);
-        const marker =
-          getObjectEdgeMarker(obj, inEnv, source, "end") ?? objectMarker(obj.id);
-        if (obj.host && clusterHost === obj.host) {
-          clusterMarkers = [...clusterMarkers, marker];
-        } else if (obj.host) {
-          clusterHost = obj.host;
-          clusterMarkers = [getHostEndMarker(obj.host, source), marker];
-        } else {
-          clusterHost = obj;
-          clusterMarkers = [marker];
-        }
-        if (this.stops.length > 0 && this.stops[this.stops.length - 1].offset === obj.to) {
-          this.stops.pop();
-        }
-        this.stops.push({
-          offset: obj.to,
-          slotKey,
-          leftMarkers: [...clusterMarkers],
-          hostMarker: obj.host ? getHostEndMarker(obj.host, source) : undefined,
-          rightMarker,
-        });
-        continue;
-      }
-
       if (isMiddleDelimWord(obj)) {
-        clusterHost = undefined;
-        clusterMarkers = [];
+        cluster.host = undefined;
+        cluster.markers = [];
         this.stops.push({
           offset: obj.to,
           slotKey,
@@ -281,21 +232,25 @@ export class CaretStopCollector {
         continue;
       }
 
-      const marker = objectMarker(obj.id);
-      if (obj.host && clusterHost === obj.host) {
-        clusterMarkers = [...clusterMarkers, marker];
-      } else if (obj.host) {
-        clusterHost = obj.host;
-        clusterMarkers = [getHostEndMarker(obj.host, source), marker];
-      } else {
-        clusterHost = obj;
-        clusterMarkers = [marker];
+      if (obj.kind === "bracket") {
+        this.collectBracketInner(obj);
       }
+
+      const marker = getRenderedEdgeMarker(obj, source, "end", inEnv) ?? objectMarker(obj.id);
+      const { leftMarkers, hostMarker } = this.advanceHostCluster(cluster, obj, marker);
+
+      if (obj.kind === "bracket" && this.stops.length > 0) {
+        const lastOffset = this.stops[this.stops.length - 1].offset;
+        if (lastOffset === obj.to || lastOffset === obj.coreTo) {
+          this.stops.pop();
+        }
+      }
+
       this.stops.push({
         offset: obj.to,
         slotKey,
-        leftMarkers: [...clusterMarkers],
-        hostMarker: obj.host ? getHostEndMarker(obj.host, source) : undefined,
+        leftMarkers,
+        hostMarker,
         rightMarker,
       });
     }

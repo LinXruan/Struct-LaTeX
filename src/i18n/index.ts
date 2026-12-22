@@ -31,10 +31,9 @@ export function getLocale(): Locale {
 
 export function t(key: I18nKey, vars?: Record<string, string | number>, locale?: Locale): string {
   const dict = DICTIONARIES[locale ?? activeLocale] ?? ZH_MESSAGES;
-  let text = dict[key];
+  const text = dict[key];
   if (!vars) return text;
-  for (const [k, v] of Object.entries(vars)) {
-    text = text.replace(new RegExp(`\\{${k}\\}`, "g"), String(v));
-  }
-  return text;
+  return text.replace(/\{([^{}]+)\}/g, (match, name: string) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+  );
 }

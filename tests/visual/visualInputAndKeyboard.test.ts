@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import { findMathRegion, MathRegion } from "../../src/editor/mathRegion";
 import { executeSmartJump } from "../../src/editor/smartJump";
 import {
+  AsyncPasteElementLike,
+  canCommitAsyncVisualPaste,
   classifyProxyBeforeInput,
   classifyProxyInput,
   PROXY_SENTINEL,
@@ -15,7 +17,11 @@ import {
   VisualBridgeConfig,
   VisualEditSession,
 } from "../../src/editor/visual/visualEditSession";
-import { VisualKeyboardController } from "../../src/editor/visual/visualKeyboardController";
+import {
+  classifyUnhandledModifierKey,
+  shouldBypassObsidianRootScope,
+  VisualKeyboardController,
+} from "../../src/editor/visual/visualKeyboardController";
 import {
   isVisualMathActive,
   visualMathActiveFacet,
@@ -58,17 +64,22 @@ function makeMockView(docStr: string, anchor: number, head = anchor) {
   };
 }
 
-function makeKeyEvent(key: string, shiftKey = false) {
+function makeKeyEvent(
+  key: string,
+  shiftKey = false,
+  mods: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; altGraph?: boolean } = {}
+) {
   let prevented = false;
   let stopped = false;
   const ev = {
     key,
     code: key,
     shiftKey,
-    ctrlKey: false,
-    metaKey: false,
-    altKey: false,
+    ctrlKey: Boolean(mods.ctrlKey),
+    metaKey: Boolean(mods.metaKey),
+    altKey: Boolean(mods.altKey),
     isComposing: false,
+    getModifierState: (name: string) => name === "AltGraph" && Boolean(mods.altGraph),
     preventDefault: () => {
       prevented = true;
     },
@@ -131,6 +142,7 @@ describe("Proxy textarea mobile input classification & deduplication", () => {
     assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}x`, "insertText", false, null), {
       kind: "text",
       text: "x",
+      isPaste: false,
     });
     assert.deepEqual(classifyProxyBeforeInput("deleteContentBackward", true, true), {
       kind: "none",
@@ -138,6 +150,342 @@ describe("Proxy textarea mobile input classification & deduplication", () => {
     assert.deepEqual(classifyProxyInput("", "deleteContentBackward", true, null), {
       kind: "ignore",
     });
+  });
+
+  it("preserves paste/drop source on input events and never turns pasted newlines into Enter [5.8]", () => {
+    for (const inputType of [
+      "insertFromPaste",
+      "insertFromPasteAsQuotation",
+      "insertFromDrop",
+      "insertFromYank",
+    ]) {
+      assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}$`, inputType, false, null), {
+        kind: "text",
+        text: "$",
+        isPaste: true,
+      });
+      assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\n`, inputType, false, null), {
+        kind: "text",
+        text: "\n",
+        isPaste: true,
+      });
+      assert.deepEqual(classifyProxyInput("", inputType, false, null), {
+        kind: "ignore",
+      });
+    }
+    assert.deepEqual(classifyProxyInput(`${PROXY_SENTINEL}\r\n`, "insertFromPaste", false, null), {
+      kind: "text",
+      text: "\r\n",
+      isPaste: true,
+    });
+  });
+});
+
+describe("Async visual clipboard paste guard [5.3]", () => {
+  const makeLeaf = (active: boolean): AsyncPasteElementLike => ({
+    classList: { contains: (cls) => cls === "mod-active" && active },
+  });
+
+  const makeEl = (inMenu = false): AsyncPasteElementLike => ({
+    closest: (sel) => (sel === ".menu" && inMenu ? {} : null),
+  });
+
+  const makeCtx = (overrides: Record<string, unknown> = {}) => {
+    const doc = { id: "doc1" };
+    const sel = { id: 1, eq(other: { id: number }) { return other.id === this.id; } };
+    const body = makeEl(false);
+    const insideEl = makeEl(false);
+    return {
+      destroyed: false,
+      rootConnected: true,
+      text: "x+1",
+      readOnly: false,
+      doc,
+      expectedDoc: doc,
+      selection: sel,
+      expectedSelection: sel,
+      viewDestroyed: false,
+      visualActive: true,
+      ownerDocument: {
+        activeElement: insideEl,
+        body,
+        hasFocus: () => true,
+      },
+      workspaceLeaf: makeLeaf(true),
+      isInsideEditor: (el: AsyncPasteElementLike) => el === insideEl,
+      proxyIsActiveElement: false,
+      wantsFocus: true,
+      ...overrides,
+    };
+  };
+
+  it("allows commit when editor/proxy holds focus or focus is neutral with wantsFocus", () => {
+    assert.equal(canCommitAsyncVisualPaste(makeCtx()), true);
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          proxyIsActiveElement: true,
+          ownerDocument: { activeElement: null, body: makeEl(), hasFocus: () => true },
+          wantsFocus: false,
+        })
+      ),
+      true
+    );
+
+    const body = makeEl();
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: body, body, hasFocus: () => true },
+          wantsFocus: true,
+        })
+      ),
+      true
+    );
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: null, body, hasFocus: () => true },
+          wantsFocus: true,
+        })
+      ),
+      true
+    );
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: makeEl(true), body, hasFocus: () => true },
+          wantsFocus: true,
+        })
+      ),
+      true
+    );
+  });
+
+  it("rejects commit when lifecycle, state, leaf, window focus, or focus intent changed", () => {
+    const body = makeEl();
+    const otherInput = makeEl(false);
+    const otherSel = { id: 2, eq(other: { id: number }) { return other.id === this.id; } };
+
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ destroyed: true })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ rootConnected: false })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ text: "" })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ readOnly: true })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ doc: { id: "doc2" } })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ selection: otherSel })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ viewDestroyed: true })), false);
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ visualActive: false })), false);
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: null, body, hasFocus: () => false },
+        })
+      ),
+      false
+    );
+    assert.equal(canCommitAsyncVisualPaste(makeCtx({ workspaceLeaf: makeLeaf(false) })), false);
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: body, body, hasFocus: () => true },
+          wantsFocus: false,
+        })
+      ),
+      false
+    );
+    assert.equal(
+      canCommitAsyncVisualPaste(
+        makeCtx({
+          ownerDocument: { activeElement: otherInput, body, hasFocus: () => true },
+          wantsFocus: true,
+        })
+      ),
+      false
+    );
+  });
+});
+
+describe("VisualKeyboardController — Unhandled Modifier Key Guard [5.11]", () => {
+  it("classifies pure modifiers, F-keys, AltGr/Option chars, paste, global shortcuts, and blocked keys", () => {
+    // Pure modifiers and F-keys always allow
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Shift", true).ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Control", false, { ctrlKey: true }).ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("F2").ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("F4", false, { altKey: true }).ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("F12").ev, true), "allow");
+
+    // International character combos: AltGr and macOS Option+char
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("{", false, { ctrlKey: true, altKey: true }).ev, false),
+      "allow"
+    );
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("}", false, { altKey: true, altGraph: true }).ev, false),
+      "allow"
+    );
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("[", false, { altKey: true }).ev, true),
+      "allow"
+    );
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("Dead", false, { altKey: true }).ev, true),
+      "allow"
+    );
+
+    // Native paste stops propagation without preventDefault
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("v", false, { ctrlKey: true }).ev, false), "paste");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("V", true, { ctrlKey: true }).ev, false), "paste");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("v", false, { metaKey: true }).ev, true), "paste");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("V", true, { metaKey: true }).ev, true), "paste");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("v", false, { ctrlKey: true }).ev, true), "block");
+
+    // Global Obsidian / workspace shortcuts
+    for (const k of ["p", "o", "f", "h", "g", "n", "t", "w", "s", ",", "q", "e", "0", "1", "9", "=", "+", "-"]) {
+      assert.equal(
+        classifyUnhandledModifierKey(makeKeyEvent(k, false, { ctrlKey: true }).ev, false),
+        "allow",
+        `Win Mod+${k}`
+      );
+      assert.equal(
+        classifyUnhandledModifierKey(makeKeyEvent(k, false, { metaKey: true }).ev, true),
+        "allow",
+        `Mac Mod+${k}`
+      );
+    }
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("F", true, { ctrlKey: true }).ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("T", true, { metaKey: true }).ev, true), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("I", true, { ctrlKey: true }).ev, false), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("+", true, { ctrlKey: true }).ev, false), "allow");
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("ArrowLeft", false, { ctrlKey: true, altKey: true }).ev, false),
+      "allow"
+    );
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("ArrowRight", false, { metaKey: true, altKey: true }).ev, true),
+      "allow"
+    );
+    assert.equal(
+      classifyUnhandledModifierKey(makeKeyEvent("i", false, { metaKey: true, altKey: true }).ev, true),
+      "allow"
+    );
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Tab", false, { ctrlKey: true }).ev, true), "allow");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Tab", true, { metaKey: true }).ev, true), "allow");
+
+    // Blocked editor shortcuts
+    for (const k of ["b", "i", "k", "/", "d", "x", "c", "Backspace", "Delete", "ArrowLeft", "ArrowRight"]) {
+      assert.equal(
+        classifyUnhandledModifierKey(makeKeyEvent(k, false, { ctrlKey: true }).ev, false),
+        "block",
+        `Win block Mod+${k}`
+      );
+      assert.equal(
+        classifyUnhandledModifierKey(makeKeyEvent(k, false, { metaKey: true }).ev, true),
+        "block",
+        `Mac block Mod+${k}`
+      );
+    }
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Backspace", false, { altKey: true }).ev, false), "block");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("Backspace", false, { altKey: true }).ev, true), "block");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("ArrowLeft", false, { altKey: true }).ev, true), "block");
+    assert.equal(classifyUnhandledModifierKey(makeKeyEvent("k", false, { ctrlKey: true }).ev, true), "block");
+
+    // Capture-phase Obsidian root Scope bypass aligns with the whitelist
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("b", false, { ctrlKey: true }).ev, false), true);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("v", false, { ctrlKey: true }).ev, false), true);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("Escape").ev, false), true);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("p", false, { ctrlKey: true }).ev, false), false);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("F2").ev, false), false);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("{", false, { ctrlKey: true, altKey: true }).ev, false), false);
+    assert.equal(shouldBypassObsidianRootScope(makeKeyEvent("Shift", true).ev, false), false);
+  });
+
+  it("wires modifier guard after SmartInput hotkeys and handles paste/block/allow on collapsed and selected states", () => {
+    const docStr = "$a+b$";
+    const region: MathRegion = {
+      blockFrom: 0,
+      blockTo: docStr.length,
+      contentFrom: 1,
+      contentTo: docStr.length - 1,
+      isBlock: false,
+      isClosed: true,
+    };
+    const active = { region, source: "a+b", stops: collectCaretStops(buildMathTree("a+b")) };
+
+    const makeConfig = (withModBRule: boolean): VisualBridgeConfig => ({
+      getParseAmbiguousBars: () => true,
+      isMac: false,
+      smartInput: {
+        isEnabled: () => withModBRule,
+        getCompiledRules: () =>
+          compileRules(
+            withModBRule
+              ? [
+                  {
+                    id: "custom-mod-b",
+                    name: "Bold math",
+                    group: "test",
+                    type: "text",
+                    enabled: true,
+                    scope: "any",
+                    triggerMode: "hotkey",
+                    hotkey: "Mod+B",
+                    trigger: "",
+                    replacement: "\\mathbf{$0}",
+                  },
+                ]
+              : []
+          ),
+        getDialect: () => "latex",
+      },
+      smartJumps: [],
+      smartBackspace: { isEnabled: () => false },
+    });
+
+    // 1. Unhandled Ctrl+B is blocked (preventDefault + stopPropagation)
+    const v1 = makeMockView(docStr, 2);
+    const modB1 = makeKeyEvent("b", false, { ctrlKey: true });
+    new VisualKeyboardController(v1.view, active, null, makeConfig(false), () => undefined).handleKeydown(modB1.ev);
+    assert.equal(modB1.isPrevented(), true);
+    assert.equal(modB1.isStopped(), true);
+    assert.equal(v1.getState().doc.toString(), "$a+b$");
+
+    // 2. Custom SmartInput hotkey on Mod+B runs BEFORE the guard and succeeds
+    const v2 = makeMockView(docStr, 2);
+    const modB2 = makeKeyEvent("b", false, { ctrlKey: true });
+    new VisualKeyboardController(v2.view, active, null, makeConfig(true), () => undefined).handleKeydown(modB2.ev);
+    assert.equal(modB2.isPrevented(), true);
+    assert.equal(modB2.isStopped(), true);
+    assert.equal(v2.getState().doc.toString(), "$a\\mathbf{}+b$");
+
+    // 3. Whitelisted Ctrl+P bubbles untouched
+    const v3 = makeMockView(docStr, 2);
+    const modP = makeKeyEvent("p", false, { ctrlKey: true });
+    new VisualKeyboardController(v3.view, active, null, makeConfig(false), () => undefined).handleKeydown(modP.ev);
+    assert.equal(modP.isPrevented(), false);
+    assert.equal(modP.isStopped(), false);
+
+    // 4. Ctrl+V calls stopPropagation WITHOUT preventDefault so native proxy paste fires
+    const v4 = makeMockView(docStr, 2);
+    const modV = makeKeyEvent("v", false, { ctrlKey: true });
+    new VisualKeyboardController(v4.view, active, null, makeConfig(false), () => undefined).handleKeydown(modV.ev);
+    assert.equal(modV.isPrevented(), false);
+    assert.equal(modV.isStopped(), true);
+
+    // 5. Non-empty visual selection also blocks Ctrl+B, allows Ctrl+P, and passes paste on Ctrl+V
+    const vSel = makeMockView(docStr, 1, 4);
+    const selCtrlB = makeKeyEvent("b", false, { ctrlKey: true });
+    const selCtrlP = makeKeyEvent("p", false, { ctrlKey: true });
+    const selCtrlV = makeKeyEvent("v", false, { ctrlKey: true });
+    const ctrlSel = new VisualKeyboardController(vSel.view, active, null, makeConfig(false), () => undefined);
+    ctrlSel.handleKeydown(selCtrlB.ev);
+    ctrlSel.handleKeydown(selCtrlP.ev);
+    ctrlSel.handleKeydown(selCtrlV.ev);
+    assert.equal(selCtrlB.isPrevented(), true);
+    assert.equal(selCtrlB.isStopped(), true);
+    assert.equal(selCtrlP.isPrevented(), false);
+    assert.equal(selCtrlP.isStopped(), false);
+    assert.equal(selCtrlV.isPrevented(), false);
+    assert.equal(selCtrlV.isStopped(), true);
   });
 });
 

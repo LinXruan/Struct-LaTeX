@@ -11,7 +11,11 @@ import {
   MeasuredGeometry,
   measureVisualGeometry,
 } from "./geometryMap";
-import { readClipboardText, writeClipboardText } from "./proxyInputProtocol";
+import {
+  canCommitAsyncVisualPaste,
+  readClipboardText,
+  writeClipboardText,
+} from "./proxyInputProtocol";
 import { showVisualContextMenu } from "./visualActionMenu";
 import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
 import { handoffVisualFocusOnDestroy } from "./visualEditorFocusBridge";
@@ -96,6 +100,7 @@ export class VisualWidgetSession {
       onFocusChanged: (focused) => {
         this.root.classList.toggle("is-focused", focused);
         this.overlay.setFocused(focused);
+        this.data.runtime.onProxyFocusChanged?.(focused, this.root.ownerDocument);
       },
       hideTransientUi: () => this.overlay.hideTransientUi(),
       returnFocusToEditor: () => this.returnFocusToEditor(),
@@ -154,6 +159,9 @@ export class VisualWidgetSession {
 
     const { view, data } = this;
     const { runtime } = data;
+    if (proxyWasFocused) {
+      runtime.onProxyFocusChanged?.(false, this.root.ownerDocument);
+    }
     handoffVisualFocusOnDestroy({
       view,
       proxyWasFocused,
@@ -304,7 +312,9 @@ export class VisualWidgetSession {
         this.getWindow().requestAnimationFrame(() => finalizeMeasure(true));
       };
       if (!res.cached) {
-        void flushFinishRenderMath().then(scheduleFrame);
+        void flushFinishRenderMath()
+          .then(scheduleFrame)
+          .catch(() => {});
       } else {
         scheduleFrame();
       }
@@ -314,7 +324,11 @@ export class VisualWidgetSession {
       apply();
       return;
     }
-    void ensureMathJax().then(apply);
+    void ensureMathJax().then(apply, () => {
+      if (seq === this.renderSeq && !this.destroyed) {
+        runtime.enterSourceMode(this.view, this.data.region);
+      }
+    });
   }
 
   private createResizeObserver(): ResizeObserver | null {
@@ -371,9 +385,33 @@ export class VisualWidgetSession {
       },
       onPaste: () => {
         if (this.destroyed) return;
+        const expectedDoc = this.view.state.doc;
+        const expectedSelection = this.view.state.selection;
+        this.data.runtime.setWantsFocus(this.view, true);
         this.overlay.hideTransientUi();
         void readClipboardText().then((text) => {
-          if (this.destroyed || !this.root.isConnected || !text) return;
+          const ownerDoc = this.root.ownerDocument;
+          if (
+            !canCommitAsyncVisualPaste({
+              destroyed: this.destroyed,
+              rootConnected: this.root.isConnected,
+              text,
+              readOnly: this.view.state.readOnly,
+              doc: this.view.state.doc,
+              expectedDoc,
+              selection: this.view.state.selection,
+              expectedSelection,
+              viewDestroyed: this.data.runtime.isViewDestroyed(this.view),
+              visualActive: this.data.runtime.isVisualActive(this.view),
+              ownerDocument: ownerDoc,
+              workspaceLeaf: this.view.dom.closest?.(".workspace-leaf") ?? null,
+              isInsideEditor: (el) => this.root.contains(el) || this.view.dom.contains(el),
+              proxyIsActiveElement: this.proxy.isActiveElement(),
+              wantsFocus: this.data.runtime.getWantsFocus(this.view),
+            })
+          ) {
+            return;
+          }
           this.createEditSession().commitTextInput(text, true);
           this.proxy.focus();
         });

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { EditorSelection, Facet } from "@codemirror/state";
+import { EditorView, ViewUpdate } from "@codemirror/view";
+import { clearPendingChord } from "../../src/editor/smartInput";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { TriggerRule } from "../../src/input/triggerTypes";
 import { InputRule } from "../../src/input/types";
@@ -439,5 +442,306 @@ describe("PLAN 76 — CM6 Multi-Step State & Undo/Redo Invariants", () => {
       }
       assert.equal(h.getDoc(), tipDoc, `Full redo failed to restore tip doc in session ${session}`);
     }
+  });
+
+  it("clears pending chords on cursor/doc change, state early-returns, blur, and clearPendingChord without breaking modifier chords (BUG 4.4)", () => {
+    const chordRules: InputRule[] = [
+      {
+        id: "chord-k-f",
+        name: "Chord Ctrl+K F",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Ctrl+K F",
+        trigger: "",
+        replacement: "\\frac{$0}{}",
+      },
+      {
+        id: "chord-k-ctrl-g",
+        name: "Chord Ctrl+K Ctrl+G",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Ctrl+K Ctrl+G",
+        trigger: "",
+        replacement: "\\gamma",
+      },
+    ];
+
+    const h = createEditorHarness({ doc: "$a + b$", cursor: 6, rules: chordRules });
+
+    // 1. Lone modifier key (`Control`) between chord steps MUST preserve pending chord
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    assert.equal(h.pressKey("Control", { ctrlKey: true }).handledByPlugin, false);
+    assert.equal(h.pressKey("g", { ctrlKey: true }).handledByPlugin, true);
+    assert.equal(h.getDoc(), "$a + b\\gamma$");
+    assert.equal(h.undo(), true);
+    assert.equal(h.getDoc(), "$a + b$");
+
+    // 2. Cursor move invalidates pending chord (Escape is not swallowed and F does not fire)
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.setCursor(2);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    assert.equal(h.getDoc(), "$a + b$");
+
+    // 3. Doc edit invalidates pending chord
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.typeText("z");
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    assert.equal(h.getDoc(), "$az + b$");
+    assert.equal(h.undo(), true);
+
+    // 4. readOnly early-return clears pending chord even after readOnly is lifted
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.setReadOnly(true);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    h.setReadOnly(false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    assert.equal(h.getDoc(), "$a + b$");
+
+    // 5. view.composing & event.isComposing early-returns clear pending chord
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.setComposing(true);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    h.setComposing(false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    assert.equal(h.pressKey("f", { isComposing: true }).handledByPlugin, false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+
+    // 6. Non-empty selection & multi-cursor clear pending chord
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.setSelection(EditorSelection.single(1, 3));
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    h.setCursor(2);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    h.setSelection(EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(5)]));
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    h.setCursor(2);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+
+    // 7. Explicit `clearPendingChord(view)` clears pending chord immediately
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    clearPendingChord(h.view);
+    assert.equal(h.pressKey("Escape").handledByPlugin, false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    assert.equal(h.getDoc(), "$a + b$");
+
+    // 8. DOM `blur` handler and focus-loss `updateListener` both clear pending chord
+    type BlurEntry = { plugin: { domEventHandlers?: { blur?: (ev: FocusEvent, v: EditorView) => void } } };
+    const pluginFacet = (
+      EditorView.domEventHandlers({}) as unknown as {
+        extension: Array<{ facet: Facet<unknown, readonly BlurEntry[]> }>;
+      }
+    ).extension[0].facet;
+
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    for (const entry of h.getState().facet(pluginFacet)) {
+      entry.plugin.domEventHandlers?.blur?.({} as FocusEvent, h.view);
+    }
+    assert.equal(h.pressKey("Escape").handledByPlugin, false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+
+    assert.equal(h.pressKey("k", { ctrlKey: true }).handledByPlugin, true);
+    const focusLossUpdate = {
+      view: h.view,
+      state: h.getState(),
+      startState: h.getState(),
+      transactions: [],
+      docChanged: false,
+      selectionSet: false,
+      focusChanged: true,
+    } as unknown as ViewUpdate;
+    for (const listener of h.getState().facet(EditorView.updateListener)) {
+      listener(focusLossUpdate);
+    }
+    assert.equal(h.pressKey("Escape").handledByPlugin, false);
+    assert.equal(h.pressKey("f").handledByPlugin, false);
+    assert.equal(h.getDoc(), "$a + b$");
+  });
+
+  it("supports multi-char triggers (>2 chars, prefixed batches) and IME compose fallback for jump/delete triggers (BUG 4.7)", async () => {
+    const trigJk: TriggerRule = {
+      id: "t-jk",
+      name: "jk",
+      group: "test",
+      type: "text",
+      enabled: true,
+      trigger: "jk",
+    };
+    const trigJjk: TriggerRule = {
+      id: "t-jjk",
+      name: "jjk",
+      group: "test",
+      type: "text",
+      enabled: true,
+      trigger: "jjk",
+    };
+    const trigDd: TriggerRule = {
+      id: "t-dd",
+      name: "dd",
+      group: "test",
+      type: "text",
+      enabled: true,
+      trigger: "dd",
+    };
+    const trigDdd: TriggerRule = {
+      id: "t-ddd",
+      name: "ddd",
+      group: "test",
+      type: "text",
+      enabled: true,
+      trigger: "ddd",
+    };
+
+    // 1. Direct inputHandler >2-char triggers & prefixed multi-char batches
+    const hBatch = createEditorHarness({
+      doc: "$\\frac{x}{b}$",
+      cursor: 8, // after `x`, before `}`
+      jumpTriggers: { rightSingle: [trigJjk, trigJk] },
+      deleteTriggers: [trigDdd, trigDd],
+    });
+    assert.equal(hBatch.typeText("jjk").handledByPlugin, true);
+    assert.equal(hBatch.getDoc(), "$\\frac{x}{b}$");
+    assert.equal(hBatch.getCursor(), "$\\frac{x}{".length);
+
+    // Prefixed jump batch `"yjk"` preserves `"y"` and jumps to denominator
+    hBatch.setCursor(8);
+    assert.equal(hBatch.typeText("yjk").handledByPlugin, true);
+    assert.equal(hBatch.getDoc(), "$\\frac{xy}{b}$");
+    assert.equal(hBatch.getCursor(), "$\\frac{xy}{".length);
+    assert.equal(hBatch.undo(), true);
+    assert.equal(hBatch.getDoc(), "$\\frac{x}{b}$");
+
+    // Prefixed jump batch exiting tight inline math preserves `"y"` and appends exit space
+    const hExitBatch = createEditorHarness({
+      doc: "$x$",
+      cursor: 2,
+      jumpTriggers: { rightSingle: [trigJk] },
+    });
+    assert.equal(hExitBatch.typeText("yjk").handledByPlugin, true);
+    assert.equal(hExitBatch.getDoc(), "$xy$ ");
+    assert.equal(hExitBatch.getCursor(), 5);
+    assert.equal(hExitBatch.undo(), true);
+    assert.equal(hExitBatch.getDoc(), "$x$");
+
+    // Prefixed delete batch `"x\\frac{1}{2}dd"` preserves `"x"` and structurally deletes `\\frac{1}{2}`,
+    // while `" dd"` attaches space and deletes `\\frac{a}{b}`, and `"ddd"` deletes `\\frac{a}{b}`
+    const hDelBatch = createEditorHarness({
+      doc: "$\\frac{a}{b}$",
+      cursor: 12,
+      deleteTriggers: [trigDdd, trigDd],
+    });
+    assert.equal(hDelBatch.typeText("x\\frac{1}{2}dd").handledByPlugin, true);
+    assert.equal(hDelBatch.getDoc(), "$\\frac{a}{b}x$");
+    assert.equal(hDelBatch.getCursor(), 13);
+    assert.equal(hDelBatch.undo(), true);
+    assert.equal(hDelBatch.getDoc(), "$\\frac{a}{b}$");
+
+    assert.equal(hDelBatch.typeText(" dd").handledByPlugin, true);
+    assert.equal(hDelBatch.getDoc(), "$$");
+    assert.equal(hDelBatch.undo(), true);
+    assert.equal(hDelBatch.getDoc(), "$\\frac{a}{b}$");
+
+    assert.equal(hDelBatch.typeText("ddd").handledByPlugin, true);
+    assert.equal(hDelBatch.getDoc(), "$$");
+    assert.equal(hDelBatch.undo(), true);
+    assert.equal(hDelBatch.getDoc(), "$\\frac{a}{b}$");
+
+    // Multi-char trigger crossing `\text{...}` boundary respects excludeInTextMode
+    const hTextBoundary = createEditorHarness({
+      doc: "$\\text{hi}$",
+      cursor: 9, // before `}`
+      jumpTriggers: { rightSingle: [trigJk] },
+    });
+    assert.equal(hTextBoundary.typeText("} jk").handledByPlugin, true);
+    assert.equal(hTextBoundary.getDoc(), "$\\text{hi} }$");
+    assert.equal(hTextBoundary.getCursor(), "$\\text{hi} }".length);
+
+    const hEnterText = createEditorHarness({
+      doc: "$a + $",
+      cursor: 5,
+      jumpTriggers: { rightSingle: [trigJk] },
+    });
+    assert.equal(hEnterText.typeText("\\text{jk").handledByPlugin, false);
+    assert.equal(hEnterText.getDoc(), "$a + \\text{jk$");
+
+    // 2. IME compose commit fallback executes jump & delete triggers (2-char, 3-char, and prefixed)
+    const hComposeJump = createEditorHarness({
+      doc: "$\\frac{a}{b}$",
+      cursor: 8,
+      jumpTriggers: { rightSingle: [trigJjk, trigJk] },
+      deleteTriggers: [trigDdd, trigDd],
+    });
+    await hComposeJump.commitCompose("jk");
+    assert.equal(hComposeJump.getDoc(), "$\\frac{a}{b}$");
+    assert.equal(hComposeJump.getCursor(), "$\\frac{a}{".length);
+
+    hComposeJump.setCursor(8);
+    await hComposeJump.commitCompose("jjk");
+    assert.equal(hComposeJump.getDoc(), "$\\frac{a}{b}$");
+    assert.equal(hComposeJump.getCursor(), "$\\frac{a}{".length);
+
+    hComposeJump.setCursor(8);
+    await hComposeJump.commitCompose("yjk");
+    assert.equal(hComposeJump.getDoc(), "$\\frac{ay}{b}$");
+    assert.equal(hComposeJump.getCursor(), "$\\frac{ay}{".length);
+
+    // IME compose commit delete triggers
+    const hComposeDel = createEditorHarness({
+      doc: "$\\frac{a}{b}$",
+      cursor: 12,
+      deleteTriggers: [trigDdd, trigDd],
+    });
+    await hComposeDel.commitCompose("dd");
+    assert.equal(hComposeDel.getDoc(), "$$");
+
+    const hComposeDel3 = createEditorHarness({
+      doc: "$\\frac{a}{b}$",
+      cursor: 12,
+      deleteTriggers: [trigDdd],
+    });
+    await hComposeDel3.commitCompose("ddd");
+    assert.equal(hComposeDel3.getDoc(), "$$");
+
+    // 3. Selection-only JS jump trigger during compose commit MUST prevent smartInput double-firing
+    const jsZeroDeleteJump: TriggerRule = {
+      id: "t-js-zero",
+      name: "Zero delete jump",
+      group: "test",
+      type: "js",
+      enabled: true,
+      code: 'return ctx.text.endsWith("zz") ? { replaceLength: 0, deleteAfter: 0 } : null;',
+    };
+    const competingInputRules: InputRule[] = [
+      {
+        id: "in-zz",
+        name: "Input zz",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "zz",
+        replacement: "\\zeta",
+      },
+    ];
+    const hPriority = createEditorHarness({
+      doc: "$\\frac{a}{b}$",
+      cursor: 8,
+      jumpTriggers: { rightSingle: [jsZeroDeleteJump] },
+      rules: competingInputRules,
+    });
+    await hPriority.commitCompose("zz");
+    // Jump moved cursor to `{b}` with doc `"$\\frac{azz}{b}$"`; smartInput MUST NOT replace `zz` with `\zeta`
+    assert.equal(hPriority.getDoc(), "$\\frac{azz}{b}$");
+    assert.equal(hPriority.getCursor(), "$\\frac{azz}{".length);
   });
 });

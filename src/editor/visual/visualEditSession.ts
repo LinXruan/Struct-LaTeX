@@ -2,6 +2,7 @@ import { isolateHistory, selectAll } from "@codemirror/commands";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { resolveForwardStructuralDelete } from "../../parser/deleteResolver";
+import { MathTree } from "../../parser/types";
 import {
   isPosInTextOrRawSlot,
   normalizeBracelessScriptsInText,
@@ -80,6 +81,24 @@ export function nextCodePointPos(doc: Text, pos: number): number {
     }
   }
   return pos + 1;
+}
+
+/**
+ * Sanitizes text before inserting into a visual math region:
+ * - Block `$$...$$`: normalizes `\r\n` / bare `\r` to `\n`, preserving multiline content.
+ * - Inline `$...$`: strips outer pure-newline lines (avoiding leading/trailing spaces
+ *   that break Obsidian inline delimiters) and collapses interior line breaks to a single space.
+ */
+export function sanitizeVisualInsertText(text: string, isBlock: boolean): string {
+  if (!text.includes("\r") && !text.includes("\n")) return text;
+  if (isBlock) {
+    return text.replace(/\r\n|\r/g, "\n");
+  }
+  const trimmed = text
+    .replace(/^(?:[ \t]*(?:\r\n|\r|\n)+)+[ \t]*/, "")
+    .replace(/(?:[ \t]*(?:\r\n|\r|\n)+)+[ \t]*$/, "");
+  if (!trimmed) return "";
+  return trimmed.replace(/(?:[ \t]*(?:\r\n|\r|\n)+)+[ \t]*/g, " ");
 }
 
 function getRelativeSelectionInsideRegion(
@@ -162,6 +181,26 @@ export class VisualEditSession {
     return this.config.getParseAmbiguousBars();
   }
 
+  private prepareCommittedText(
+    text: string,
+    relPos: number,
+    normalizeScripts: boolean,
+    existingTree?: MathTree
+  ): string {
+    const region = this.active.region;
+    const sanitized = sanitizeVisualInsertText(text, region.isBlock);
+    if (!sanitized || !normalizeScripts) return sanitized;
+    const parseBars = this.parseBars();
+    const inTextOrRaw =
+      region.contentFrom < region.contentTo &&
+      isPosInTextOrRawSlot(
+        existingTree ??
+          analyzeMathRegion(this.view.state, region, { parseAmbiguousBars: parseBars }).tree,
+        relPos
+      );
+    return inTextOrRaw ? sanitized : normalizeBracelessScriptsInText(sanitized, parseBars);
+  }
+
   private dispatchPlainInsert(pos: number, text: string, userEvent = "input.type"): void {
     this.view.dispatch({
       changes: { from: pos, to: pos, insert: text },
@@ -187,11 +226,13 @@ export class VisualEditSession {
       from: relSel.from,
       to: relSel.to,
     };
-    const inTextOrRaw = isPosInTextOrRawSlot(tree, span.from);
-    const insertText =
-      (isPaste || text.length > 2) && !inTextOrRaw
-        ? normalizeBracelessScriptsInText(text, parseBars)
-        : text;
+    const insertText = this.prepareCommittedText(
+      text,
+      span.from,
+      isPaste || text.length > 2,
+      tree
+    );
+    if (text.length > 0 && insertText.length === 0) return false;
 
     const absFrom = region.contentFrom + span.from;
     const absTo = region.contentFrom + span.to;
@@ -350,51 +391,32 @@ export class VisualEditSession {
       return;
     }
 
+    const relPos = sel.head - this.active.region.contentFrom;
+
     if (isPaste) {
-      const region = this.active.region;
-      const relPos = sel.head - region.contentFrom;
-      const inTextOrRaw =
-        region.contentFrom < region.contentTo &&
-        isPosInTextOrRawSlot(
-          analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree,
-          relPos
-        );
-      const insertText = inTextOrRaw ? text : normalizeBracelessScriptsInText(text, parseBars);
+      const insertText = this.prepareCommittedText(text, relPos, true);
+      if (!insertText) return;
       this.dispatchPlainInsert(sel.head, insertText, "input.paste");
       return;
     }
 
-    if (text.length <= 2) {
-      if (!this.config.isSmartJumpTriggerDisabled?.()) {
-        for (const jumpOpt of this.config.smartJumps) {
-          if (tryExecuteSmartJumpTrigger(this.view, sel.head, text, jumpOpt, true)) return;
-        }
+    if (!this.config.isSmartJumpTriggerDisabled?.()) {
+      for (const jumpOpt of this.config.smartJumps) {
+        if (tryExecuteSmartJumpTrigger(this.view, sel.head, text, jumpOpt, true)) return;
       }
+    }
 
-      if (tryExecuteSmartBackspaceTrigger(this.view, sel.head, text, this.config.smartBackspace, true)) {
-        return;
-      }
+    if (tryExecuteSmartBackspaceTrigger(this.view, sel.head, text, this.config.smartBackspace, true)) {
+      return;
     }
 
     if (tryExecuteSmartInputText(this.view, sel.head, text, this.config.smartInput)) return;
 
     if (text === "$" && this.tryExitInlineMathOnDollar(sel.head, parseBars)) return;
 
-    if (text.length > 2) {
-      const region = this.active.region;
-      const relPos = sel.head - region.contentFrom;
-      const inTextOrRaw =
-        region.contentFrom < region.contentTo &&
-        isPosInTextOrRawSlot(
-          analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree,
-          relPos
-        );
-      const insertText = inTextOrRaw ? text : normalizeBracelessScriptsInText(text, parseBars);
-      this.dispatchPlainInsert(sel.head, insertText, "input.type");
-      return;
-    }
-
-    this.dispatchPlainInsert(sel.head, text);
+    const insertText = this.prepareCommittedText(text, relPos, text.length > 2);
+    if (!insertText) return;
+    this.dispatchPlainInsert(sel.head, insertText, "input.type");
   }
 
   /**

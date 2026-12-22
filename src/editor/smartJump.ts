@@ -10,7 +10,11 @@ import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel
 import { getLineBlockquoteInfo } from "./blockquoteContext";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
-import { runMathInputTriggers } from "./mathTriggerRunner";
+import {
+  extractComposeCommit,
+  runMathInputTriggers,
+  runPostCommitMathTriggers,
+} from "./mathTriggerRunner";
 
 export { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
 
@@ -198,12 +202,13 @@ function tryDispatchTriggerJump(
   pos: number,
   docDeleteBefore: number,
   docDeleteAfter: number,
+  unmatchedPrefix: string,
   parseAmbiguousBars: boolean,
   mode: StructuralJumpMode,
   visualMode = false
 ): boolean {
   const { state } = view;
-  if (docDeleteBefore === 0 && docDeleteAfter === 0) {
+  if (docDeleteBefore === 0 && docDeleteAfter === 0 && unmatchedPrefix.length === 0) {
     return executeSmartJump(view, parseAmbiguousBars, mode, visualMode);
   }
 
@@ -216,18 +221,10 @@ function tryDispatchTriggerJump(
   const mathSource = analyzed.tree.source;
   const relTrigFrom = trigFrom - contentFrom;
   const relTrigTo = trigTo - contentFrom;
+  const cleanRelPos = relTrigFrom + unmatchedPrefix.length;
+
   let targetCleanRelPos: number | null;
-  if (visualMode) {
-    const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);
-    const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
-    targetCleanRelPos = resolveVisualJumpTarget(
-      cleanTree,
-      relTrigFrom,
-      collectCaretStops(cleanTree),
-      undefined,
-      mode
-    );
-  } else {
+  if (unmatchedPrefix.length === 0 && !visualMode) {
     targetCleanRelPos = resolvePureStructuralJumpWithTrigger(
       mathSource,
       relTrigFrom,
@@ -235,11 +232,24 @@ function tryDispatchTriggerJump(
       parseAmbiguousBars,
       mode
     ).targetCleanRelPos;
+  } else {
+    const cleanSource =
+      mathSource.slice(0, relTrigFrom) + unmatchedPrefix + mathSource.slice(relTrigTo);
+    const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
+    targetCleanRelPos = visualMode
+      ? resolveVisualJumpTarget(
+          cleanTree,
+          cleanRelPos,
+          collectCaretStops(cleanTree),
+          undefined,
+          mode
+        )
+      : resolveStructuralJump(cleanTree, cleanRelPos, undefined, mode);
   }
 
   if (targetCleanRelPos !== null) {
     view.dispatch({
-      changes: { from: trigFrom, to: trigTo, insert: "" },
+      changes: { from: trigFrom, to: trigTo, insert: unmatchedPrefix },
       selection: { anchor: contentFrom + targetCleanRelPos },
       scrollIntoView: true,
       annotations: [isolateHistory.of("full")],
@@ -253,15 +263,16 @@ function tryDispatchTriggerJump(
     : resolveMathBlockExit(state, analyzed.region);
   if (!exitAction) return false;
 
-  const delSpec: ChangeSpec = { from: trigFrom, to: trigTo, insert: "" };
+  const replaceSpec: ChangeSpec = { from: trigFrom, to: trigTo, insert: unmatchedPrefix };
+  const delta = unmatchedPrefix.length - removedLen;
   const changes: ChangeSpec[] =
     exitAction.kind === "insert"
       ? exitAction.pos <= trigFrom
-        ? [{ from: exitAction.pos, to: exitAction.pos, insert: exitAction.text }, delSpec]
-        : [delSpec, { from: exitAction.pos, to: exitAction.pos, insert: exitAction.text }]
-      : [delSpec];
+        ? [{ from: exitAction.pos, to: exitAction.pos, insert: exitAction.text }, replaceSpec]
+        : [replaceSpec, { from: exitAction.pos, to: exitAction.pos, insert: exitAction.text }]
+      : [replaceSpec];
   const finalAnchor =
-    exitAction.anchor <= trigFrom ? exitAction.anchor : exitAction.anchor - removedLen;
+    exitAction.anchor <= trigFrom ? exitAction.anchor : exitAction.anchor + delta;
 
   view.dispatch({
     changes,
@@ -292,6 +303,7 @@ export function tryExecuteSmartJumpTrigger(
       pos,
       ctx.docDeleteBefore,
       ctx.docDeleteAfter,
+      ctx.unmatchedPrefix,
       ctx.parseAmbiguousBars,
       mode,
       visualMode
@@ -320,5 +332,36 @@ export function createSmartJumpExtension(options: SmartJumpOptions = {}): Extens
     })
   );
 
-  return [keybindExt, inputTriggerExt];
+  const composeFallbackExt = EditorView.updateListener.of((update) => {
+    if (!isEnabled() || (options.getTriggerRules?.() ?? []).length === 0) return;
+    const commit = extractComposeCommit(update);
+    if (!commit) return;
+
+    const expectedState = update.state;
+    const startState = update.startState;
+    const endPos = commit.insertFrom + commit.inserted.length;
+    queueMicrotask(() => {
+      if (update.view.state !== expectedState) return;
+      runPostCommitMathTriggers(
+        update.view,
+        startState,
+        commit.insertFrom,
+        commit.inserted,
+        options,
+        (ctx) =>
+          tryDispatchTriggerJump(
+            update.view,
+            ctx.analyzed,
+            endPos,
+            ctx.docDeleteBefore,
+            ctx.docDeleteAfter,
+            ctx.unmatchedPrefix,
+            ctx.parseAmbiguousBars,
+            mode
+          )
+      );
+    });
+  });
+
+  return [keybindExt, inputTriggerExt, composeFallbackExt];
 }

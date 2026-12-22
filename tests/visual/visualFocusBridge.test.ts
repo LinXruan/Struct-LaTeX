@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { EditorState, TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { MathRegion } from "../../src/editor/mathRegion";
+import { tryExecuteSmartInputKeydown } from "../../src/editor/smartInput";
+import { PROXY_SENTINEL } from "../../src/editor/visual/proxyInputProtocol";
 import {
   FocusContainerLike,
   handoffVisualFocusOnDestroy,
@@ -9,7 +14,9 @@ import {
   VisualEditorFocusBridge,
   VisualTeardownFocusView,
 } from "../../src/editor/visual/visualEditorFocusBridge";
+import { VisualBridgeConfig } from "../../src/editor/visual/visualEditSession";
 import { VisualProxyAdapter } from "../../src/editor/visual/visualProxyAdapter";
+import { compileRules } from "../../src/input/ruleCompiler";
 
 interface MockNode {
   classList: { contains: (cls: string) => boolean };
@@ -269,6 +276,158 @@ describe("VisualEditorFocusBridge — Obsidian Mobile Toolbar focus compatibilit
       }
       assert.equal(wantsFocus, true);
       assert.equal(blurCallbacks, 0);
+    } finally {
+      g.createEl = prevCreateEl;
+    }
+  });
+
+  it("resets IME composing state on blur (even to mobile toolbar), clears pending chord, and forwards paste inputType [5.2][5.8]", () => {
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const mockTextarea = {
+      className: "",
+      rows: 1,
+      value: "",
+      isConnected: true,
+      style: { setProperty: () => undefined },
+      ownerDocument: { activeElement: null as unknown },
+      setAttribute: () => undefined,
+      setSelectionRange: () => undefined,
+      focus: () => undefined,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    };
+    const doc = { createElement: () => mockTextarea } as unknown as Document;
+    const g = globalThis as unknown as Record<string, unknown>;
+    const prevCreateEl = g.createEl;
+    g.createEl = () => mockTextarea;
+
+    let state = EditorState.create({ doc: "$x$", selection: { anchor: 2 } });
+    const contentDOM = {};
+    const view = {
+      get state() {
+        return state;
+      },
+      contentDOM,
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    } as unknown as EditorView;
+
+    const getRegion = (): MathRegion => ({
+      blockFrom: 0,
+      blockTo: state.doc.length,
+      contentFrom: 1,
+      contentTo: state.doc.length - 1,
+      isBlock: false,
+      isClosed: true,
+    });
+
+    const compiled = compileRules([
+      {
+        id: "chord-kf",
+        name: "Chord Mod+K Mod+F",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "any",
+        triggerMode: "hotkey",
+        hotkey: "Mod+K Mod+F",
+        trigger: "",
+        replacement: "\\frac{}{}",
+      },
+    ]);
+
+    const config: VisualBridgeConfig = {
+      getParseAmbiguousBars: () => true,
+      isMac: false,
+      smartInput: {
+        isEnabled: () => true,
+        getCompiledRules: () => compiled,
+        getDialect: () => "latex",
+      },
+      smartJumps: [],
+      smartBackspace: { isEnabled: () => false },
+    };
+
+    const emit = (type: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn(ev);
+      }
+    };
+
+    try {
+      new VisualProxyAdapter(doc, {
+        getView: () => view,
+        getActiveContext: () => {
+          const region = getRegion();
+          return {
+            region,
+            source: state.doc.sliceString(region.contentFrom, region.contentTo),
+            stops: [],
+          };
+        },
+        getBridgeConfig: () => config,
+        getGeometry: () => null,
+        isOwnedFocusTarget: () => false,
+        ensureFocusBridge: () => undefined,
+        setWantsFocus: () => undefined,
+        onFocusChanged: () => undefined,
+        hideTransientUi: () => undefined,
+        returnFocusToEditor: () => undefined,
+      });
+
+      // 1. IME compositionstart -> blur WITHOUT compositionend -> focus -> normal input commits cleanly
+      emit("compositionstart");
+      mockTextarea.value = `${PROXY_SENTINEL}ni`;
+      emit("blur", { relatedTarget: null });
+      assert.equal(mockTextarea.value, PROXY_SENTINEL);
+
+      // A late compositionend after blur sees only sentinel and inserts nothing
+      emit("compositionend");
+      assert.equal(state.doc.toString(), "$x$");
+
+      emit("focus");
+      mockTextarea.value = `${PROXY_SENTINEL}a`;
+      emit("input", { inputType: "insertText" });
+      assert.equal(state.doc.toString(), "$xa$");
+
+      // 2. IME compositionstart -> blur to .mobile-toolbar STILL resets composing
+      emit("compositionstart");
+      mockTextarea.value = `${PROXY_SENTINEL}hao`;
+      emit("blur", {
+        relatedTarget: { closest: (sel: string) => (sel === ".mobile-toolbar" ? {} : null) },
+      });
+      assert.equal(mockTextarea.value, PROXY_SENTINEL);
+      emit("focus");
+      mockTextarea.value = `${PROXY_SENTINEL}b`;
+      emit("input", { inputType: "insertText" });
+      assert.equal(state.doc.toString(), "$xab$");
+
+      // 3. Pending chord started on this view is cleared when proxy blurs outside owned targets
+      const makeChordKey = (key: string) =>
+        ({
+          key,
+          code: `Key${key.toUpperCase()}`,
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          isComposing: false,
+          preventDefault() {},
+          stopPropagation() {},
+        }) as unknown as KeyboardEvent;
+      assert.equal(tryExecuteSmartInputKeydown(makeChordKey("k"), view, config.smartInput), true);
+      emit("blur", { relatedTarget: null });
+      assert.equal(tryExecuteSmartInputKeydown(makeChordKey("f"), view, config.smartInput), false);
+
+      // 4. Input event with insertFromPaste forwards isPaste=true (inserts literal '$' instead of exiting)
+      mockTextarea.value = `${PROXY_SENTINEL}$`;
+      emit("input", { inputType: "insertFromPaste" });
+      assert.equal(state.doc.toString(), "$xab$$");
     } finally {
       g.createEl = prevCreateEl;
     }

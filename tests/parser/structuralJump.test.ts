@@ -536,4 +536,80 @@ describe("Batch 2 — Opaque Raw Slot Jumping & Spaced Braceless Command Scripts
     expectJump("a_▮ \\frac{1}{2}", "a_ \\frac{▮1}{2}", "rightSingle");
     expectJump("a_ ▮\\frac{1}{2}", "a▮_ \\frac{1}{2}", "leftSingle");
   });
+
+  it("[3.5] preserves trailing whitespace on zero-width closing braceless command scripts symmetrically", () => {
+    expectJumpSequence("▮x_\\frac{1}{2} + y", [
+      "x▮_\\frac{1}{2} + y",
+      "x_▮\\frac{1}{2} + y",
+      "x_\\frac{▮1}{2} + y",
+      "x_\\frac{1▮}{2} + y",
+      "x_\\frac{1}{▮2} + y",
+      "x_\\frac{1}{2▮} + y",
+      "x_\\frac{1}{2} ▮+ y",
+      "x_\\frac{1}{2} + ▮y",
+      "x_\\frac{1}{2} + y▮",
+    ]);
+
+    expectJumpSequence(
+      "x_\\frac{1}{2} + y▮",
+      [
+        "x_\\frac{1}{2} + ▮y",
+        "x_\\frac{1}{2} ▮+ y",
+        "x_\\frac{1}{2▮} + y",
+        "x_\\frac{1}{▮2} + y",
+        "x_\\frac{1▮}{2} + y",
+        "x_\\frac{▮1}{2} + y",
+        "x_▮\\frac{1}{2} + y",
+        "x▮_\\frac{1}{2} + y",
+        "▮x_\\frac{1}{2} + y",
+      ],
+      true,
+      "leftSingle"
+    );
+
+    expectJump("x_\\frac{1}{2▮} + y", "x_\\frac{1}{2} ▮+ y", "rightMulti");
+    expectJump("x_\\frac{1}{2} ▮+ y", "x_\\frac{1}{2▮} + y", "leftMulti");
+
+    // Nested braceless command scripts with trailing spaces at both levels
+    expectJumpSequence("▮a_\\frac{1}{b_\\frac{2}{3} } + y", [
+      "a▮_\\frac{1}{b_\\frac{2}{3} } + y",
+      "a_▮\\frac{1}{b_\\frac{2}{3} } + y",
+      "a_\\frac{▮1}{b_\\frac{2}{3} } + y",
+      "a_\\frac{1▮}{b_\\frac{2}{3} } + y",
+      "a_\\frac{1}{▮b_\\frac{2}{3} } + y",
+      "a_\\frac{1}{b▮_\\frac{2}{3} } + y",
+      "a_\\frac{1}{b_▮\\frac{2}{3} } + y",
+      "a_\\frac{1}{b_\\frac{▮2}{3} } + y",
+      "a_\\frac{1}{b_\\frac{2▮}{3} } + y",
+      "a_\\frac{1}{b_\\frac{2}{▮3} } + y",
+      "a_\\frac{1}{b_\\frac{2}{3▮} } + y",
+      "a_\\frac{1}{b_\\frac{2}{3} ▮} + y",
+      "a_\\frac{1}{b_\\frac{2}{3} } ▮+ y",
+      "a_\\frac{1}{b_\\frac{2}{3} } + ▮y",
+      "a_\\frac{1}{b_\\frac{2}{3} } + y▮",
+    ]);
+
+    expectJumpSequence(
+      "a_\\frac{1}{b_\\frac{2}{3} } + y▮",
+      [
+        "a_\\frac{1}{b_\\frac{2}{3} } + ▮y",
+        "a_\\frac{1}{b_\\frac{2}{3} } ▮+ y",
+        "a_\\frac{1}{b_\\frac{2}{3} ▮} + y",
+        "a_\\frac{1}{b_\\frac{2}{3▮} } + y",
+        "a_\\frac{1}{b_\\frac{2}{▮3} } + y",
+        "a_\\frac{1}{b_\\frac{2▮}{3} } + y",
+        "a_\\frac{1}{b_\\frac{▮2}{3} } + y",
+        "a_\\frac{1}{b_▮\\frac{2}{3} } + y",
+        "a_\\frac{1}{b▮_\\frac{2}{3} } + y",
+        "a_\\frac{1}{▮b_\\frac{2}{3} } + y",
+        "a_\\frac{1▮}{b_\\frac{2}{3} } + y",
+        "a_\\frac{▮1}{b_\\frac{2}{3} } + y",
+        "a_▮\\frac{1}{b_\\frac{2}{3} } + y",
+        "a▮_\\frac{1}{b_\\frac{2}{3} } + y",
+        "▮a_\\frac{1}{b_\\frac{2}{3} } + y",
+      ],
+      true,
+      "leftSingle"
+    );
+  });
 });

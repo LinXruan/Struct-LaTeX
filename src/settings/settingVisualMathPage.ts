@@ -23,7 +23,7 @@ export function renderVisualMathSettingsPage(
         host.settings.visualMathEnabled = v;
         subWrap.toggleClass("struct-latex-hidden", !v);
         await host.saveSettings();
-        host.onSpecialSettingsChanged?.();
+        host.onSpecialSettingsChanged?.(["visualMath", "inlineMathPreview"]);
       })
     );
 

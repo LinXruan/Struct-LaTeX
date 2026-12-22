@@ -3,6 +3,7 @@ import { Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
+import { buildMathTree } from "../parser/builder";
 import { resolveStructuralDelete } from "../parser/deleteResolver";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import {
@@ -10,7 +11,11 @@ import {
   findEmptyMathBlockDeleteSpan,
   getAnalyzedMathBlock,
 } from "./mathRegion";
-import { runMathInputTriggers } from "./mathTriggerRunner";
+import {
+  extractComposeCommit,
+  runMathInputTriggers,
+  runPostCommitMathTriggers,
+} from "./mathTriggerRunner";
 
 export { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 
@@ -76,10 +81,11 @@ function tryDispatchTriggerDelete(
   pos: number,
   docDeleteBefore: number,
   docDeleteAfter: number,
+  unmatchedPrefix: string,
   parseAmbiguousBars: boolean,
   visualMode = false
 ): boolean {
-  if (docDeleteBefore === 0 && docDeleteAfter === 0) {
+  if (docDeleteBefore === 0 && docDeleteAfter === 0 && unmatchedPrefix.length === 0) {
     return executeSmartBackspace(view, parseAmbiguousBars, visualMode);
   }
 
@@ -91,26 +97,56 @@ function tryDispatchTriggerDelete(
   const mathSource = analyzed.tree.source;
   const relTrigFrom = trigFrom - contentFrom;
   const relTrigTo = trigTo - contentFrom;
-  const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);
+  const cleanSource =
+    mathSource.slice(0, relTrigFrom) + unmatchedPrefix + mathSource.slice(relTrigTo);
 
   if (cleanSource.trim().length === 0 && analyzed.region.isClosed) {
     return dispatchAtomicDelete(view, analyzed.region.blockFrom, analyzed.region.blockTo);
   }
 
-  const mergedRelSpan = resolvePureStructuralDeleteWithTrigger(
-    mathSource,
-    relTrigFrom,
-    relTrigTo,
-    parseAmbiguousBars,
-    visualMode
-  );
-  if (!mergedRelSpan) return false;
+  if (unmatchedPrefix.length === 0) {
+    const mergedRelSpan = resolvePureStructuralDeleteWithTrigger(
+      mathSource,
+      relTrigFrom,
+      relTrigTo,
+      parseAmbiguousBars,
+      visualMode
+    );
+    if (!mergedRelSpan) return false;
 
-  return dispatchAtomicDelete(
-    view,
-    contentFrom + mergedRelSpan.from,
-    contentFrom + mergedRelSpan.to
-  );
+    return dispatchAtomicDelete(
+      view,
+      contentFrom + mergedRelSpan.from,
+      contentFrom + mergedRelSpan.to
+    );
+  }
+
+  const cleanRelPos = relTrigFrom + unmatchedPrefix.length;
+  const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
+  const relSpan = resolveStructuralDelete(cleanTree, cleanRelPos, {
+    promotePostfixModifiers: visualMode,
+  });
+  if (!relSpan) return false;
+
+  const cleanFrom = Math.min(relSpan.from, relTrigFrom);
+  const cleanTo = Math.max(relSpan.to, cleanRelPos);
+  const mathTo = relTrigTo + (cleanTo - cleanRelPos);
+  const insert = cleanSource.slice(cleanFrom, relSpan.from) + cleanSource.slice(relSpan.to, cleanTo);
+  const absFrom = contentFrom + cleanFrom;
+  const absTo = contentFrom + mathTo;
+  const anchor = contentFrom + relSpan.from;
+
+  if (absFrom === absTo && insert.length === 0 && anchor === pos) {
+    return true;
+  }
+
+  view.dispatch({
+    changes: { from: absFrom, to: absTo, insert },
+    selection: { anchor },
+    annotations: [isolateHistory.of("full")],
+    userEvent: "delete.struct-latex",
+  });
+  return true;
 }
 
 /**
@@ -131,6 +167,7 @@ export function tryExecuteSmartBackspaceTrigger(
       pos,
       ctx.docDeleteBefore,
       ctx.docDeleteAfter,
+      ctx.unmatchedPrefix,
       ctx.parseAmbiguousBars,
       visualMode
     )
@@ -156,5 +193,35 @@ export function createSmartBackspaceExtension(options: SmartBackspaceOptions = {
     })
   );
 
-  return [keybindExt, inputTriggerExt];
+  const composeFallbackExt = EditorView.updateListener.of((update) => {
+    if (!isEnabled() || (options.getTriggerRules?.() ?? []).length === 0) return;
+    const commit = extractComposeCommit(update);
+    if (!commit) return;
+
+    const expectedState = update.state;
+    const startState = update.startState;
+    const endPos = commit.insertFrom + commit.inserted.length;
+    queueMicrotask(() => {
+      if (update.view.state !== expectedState) return;
+      runPostCommitMathTriggers(
+        update.view,
+        startState,
+        commit.insertFrom,
+        commit.inserted,
+        options,
+        (ctx) =>
+          tryDispatchTriggerDelete(
+            update.view,
+            ctx.analyzed,
+            endPos,
+            ctx.docDeleteBefore,
+            ctx.docDeleteAfter,
+            ctx.unmatchedPrefix,
+            ctx.parseAmbiguousBars
+          )
+      );
+    });
+  });
+
+  return [keybindExt, inputTriggerExt, composeFallbackExt];
 }

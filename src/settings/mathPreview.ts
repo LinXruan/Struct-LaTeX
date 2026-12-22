@@ -56,13 +56,15 @@ function renderUncachedMath(el: HTMLElement, tex: string): boolean {
 export function renderMathPreviewNow(el: HTMLElement, preview: RulePreviewResult): void {
   if (applyPreviewErrorOrCache(el, preview)) return;
 
-  void ensureMathJax().then(() => {
-    if (!el.isConnected) return;
-    if (applyPreviewErrorOrCache(el, preview)) return;
-    if (renderUncachedMath(el, preview.tex)) {
-      scheduleFinishRenderMath();
-    }
-  });
+  void ensureMathJax()
+    .then(() => {
+      if (!el.isConnected) return;
+      if (applyPreviewErrorOrCache(el, preview)) return;
+      if (renderUncachedMath(el, preview.tex)) {
+        scheduleFinishRenderMath();
+      }
+    })
+    .catch(() => {});
 }
 
 export class LazyMathPreviewManager {
@@ -120,7 +122,11 @@ export class LazyMathPreviewManager {
 
   private async drainQueue(): Promise<void> {
     if (this.destroyed || this.queue.length === 0) return;
-    await ensureMathJax();
+    try {
+      await ensureMathJax();
+    } catch {
+      return;
+    }
     if (this.destroyed) return;
 
     const start = performance.now();

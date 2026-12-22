@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { EditorSelection } from "@codemirror/state";
+import { defineLanguageFacet, Language, language } from "@codemirror/language";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import { isPosInBlockquote, isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
 import {
   analyzeMathRegion,
   collectVisibleMathRegions,
+  findEmptyBlockPairRegion,
+  findEmptyInlinePairRegion,
   findEmptyMathBlockDeleteSpan,
   findMathRegion,
   MAX_MATH_BLOCK_CHARS,
@@ -284,6 +288,30 @@ describe("PLAN 76 — Extreme Editor States, Frontmatter/Code Isolation & Contai
     assert.equal(vis2[0].contentTo, rFirst.contentTo);
     assert.equal(vis2[1].contentFrom, rSecond.contentFrom);
 
+    // 2a. Viewport starting inside unclosed block math MUST still collect trailing `$y$` (BUG 4.1)
+    const visFromInside = collectVisibleMathRegions(s2, [
+      { from: 4, to: unclosedThenSibling.length },
+    ]);
+    assert.equal(visFromInside.length, 2);
+    assert.equal(visFromInside[0].contentFrom, rFirst.contentFrom);
+    assert.equal(visFromInside[0].contentTo, rFirst.contentTo);
+    assert.equal(visFromInside[1].contentFrom, rSecond.contentFrom);
+    assert.equal(visFromInside[1].contentTo, rSecond.contentTo);
+
+    // Empty unclosed `$$` right at viewport start must neither re-open `$$` nor skip `$y$`
+    const emptyUnclosedThenSibling = "$$\n```\ncode\n```\n$y$";
+    const hEmptyUnclosed = createEditorHarness({ doc: emptyUnclosedThenSibling, cursor: 2 });
+    const visEmptyStart = collectVisibleMathRegions(hEmptyUnclosed.getState(), [
+      { from: 2, to: emptyUnclosedThenSibling.length },
+    ]);
+    assert.equal(visEmptyStart.length, 2);
+    assert.equal(visEmptyStart[0].isClosed, false);
+    assert.equal(visEmptyStart[0].blockTo, 2);
+    assert.equal(
+      emptyUnclosedThenSibling.slice(visEmptyStart[1].contentFrom, visEmptyStart[1].contentTo),
+      "y"
+    );
+
     // 2b. Unclosed block math followed directly by a new `$$` begin past visibleRange.to
     const twoStarts = "> > $$\n> > x\n> $$\n> y\n> $$";
     const h3 = createEditorHarness({ doc: twoStarts, cursor: twoStarts.indexOf("x") });
@@ -296,13 +324,113 @@ describe("PLAN 76 — Extreme Editor States, Frontmatter/Code Isolation & Contai
     assert.equal(visPartial.length, 1);
     assert.equal(visPartial[0].contentTo, r3.contentTo);
 
-    // 3. Adjacent & escaped boundaries
+    // 3. Adjacent & escaped boundaries (BUG 4.2 & 4.9)
     const adjDoc = "foo \\$$$ and $x$$y$ and $$a$$$$b$$";
     const hAdj = createEditorHarness({ doc: adjDoc, cursor: 0 });
     const sAdj = hAdj.getState();
     assert.equal(findMathRegion(sAdj, adjDoc.indexOf("\\$$$") + 2), null);
     assert.equal(findMathRegion(sAdj, adjDoc.indexOf("$x$$y$") + 3), null);
     assert.equal(findMathRegion(sAdj, adjDoc.indexOf("$$a$$$$b$$") + 5), null);
+
+    // Adjacent `$a$$b$` at pos=3 must NOT match empty inline pair or empty delete span
+    for (const nested of [false, true]) {
+      const hPair = createEditorHarness({ doc: "$a$$b$", cursor: 3, nested });
+      assert.equal(findEmptyInlinePairRegion(hPair.getState(), 3), null);
+      assert.equal(findEmptyMathBlockDeleteSpan(hPair.getState(), 3), null);
+
+      const hBlockPair = createEditorHarness({ doc: "$$a$$$$b$$", cursor: 5, nested });
+      assert.equal(findEmptyBlockPairRegion(hBlockPair.getState(), 5), null);
+      assert.equal(findEmptyMathBlockDeleteSpan(hBlockPair.getState(), 5), null);
+
+      // Genuine empty pairs after prose still work under both flat and nested HyperMD trees
+      const hProseInline = createEditorHarness({ doc: "foo $$", cursor: 5, nested });
+      assert.deepEqual(findEmptyInlinePairRegion(hProseInline.getState(), 5), {
+        blockFrom: 4,
+        blockTo: 6,
+        contentFrom: 5,
+        contentTo: 5,
+        isBlock: false,
+        isClosed: true,
+      });
+      const hProseBlock = createEditorHarness({ doc: "foo $$$$", cursor: 6, nested });
+      assert.deepEqual(findEmptyBlockPairRegion(hProseBlock.getState(), 6), {
+        blockFrom: 4,
+        blockTo: 8,
+        contentFrom: 6,
+        contentTo: 6,
+        isBlock: true,
+        isClosed: true,
+      });
+
+      // Backslash parity: even backslashes allow empty pair; odd backslashes reject it
+      const hEvenInline = createEditorHarness({ doc: "\\\\$$", cursor: 3, nested });
+      assert.deepEqual(findEmptyInlinePairRegion(hEvenInline.getState(), 3), {
+        blockFrom: 2,
+        blockTo: 4,
+        contentFrom: 3,
+        contentTo: 3,
+        isBlock: false,
+        isClosed: true,
+      });
+      assert.deepEqual(findEmptyMathBlockDeleteSpan(hEvenInline.getState(), 3), { from: 2, to: 4 });
+
+      const hOddInline1 = createEditorHarness({ doc: "\\$$", cursor: 2, nested });
+      assert.equal(findEmptyInlinePairRegion(hOddInline1.getState(), 2), null);
+      const hOddInline3 = createEditorHarness({ doc: "\\\\\\$$", cursor: 4, nested });
+      assert.equal(findEmptyInlinePairRegion(hOddInline3.getState(), 4), null);
+
+      const hEvenBlock = createEditorHarness({ doc: "\\\\$$$$", cursor: 4, nested });
+      assert.deepEqual(findEmptyBlockPairRegion(hEvenBlock.getState(), 4), {
+        blockFrom: 2,
+        blockTo: 6,
+        contentFrom: 4,
+        contentTo: 4,
+        isBlock: true,
+        isClosed: true,
+      });
+      const hOddBlock1 = createEditorHarness({ doc: "\\$$$$", cursor: 3, nested });
+      assert.equal(findEmptyBlockPairRegion(hOddBlock1.getState(), 3), null);
+      const hOddBlock3 = createEditorHarness({ doc: "\\\\\\$$$$", cursor: 5, nested });
+      assert.equal(findEmptyBlockPairRegion(hOddBlock3.getState(), 5), null);
+    }
+
+    // Single `math` content token covering `$a$$b$` / `$$a$$$$b$$` without begin/end delimiters
+    const singleMathNodeSet = new NodeSet([
+      NodeType.none,
+      NodeType.define({ id: 1, name: "Document", top: true }),
+      NodeType.define({ id: 2, name: "math" }),
+    ]);
+    const singleMathLang = new Language(
+      defineLanguageFacet({}),
+      new (class extends Parser {
+        createParse(input: Input): PartialParse {
+          const tree = Tree.build({
+            buffer: [2, 0, input.length, 4],
+            nodeSet: singleMathNodeSet,
+            topID: 1,
+            length: input.length,
+          });
+          return { parsedPos: input.length, stoppedAt: null, stopAt() {}, advance: () => tree };
+        }
+      })(),
+      [],
+      "single-math-token"
+    );
+    const singleInlineState = EditorState.create({
+      doc: "$a$$b$",
+      selection: EditorSelection.cursor(3),
+      extensions: [language.of(singleMathLang)],
+    });
+    assert.equal(findEmptyInlinePairRegion(singleInlineState, 3), null);
+    assert.equal(findEmptyMathBlockDeleteSpan(singleInlineState, 3), null);
+
+    const singleBlockState = EditorState.create({
+      doc: "$$a$$$$b$$",
+      selection: EditorSelection.cursor(5),
+      extensions: [language.of(singleMathLang)],
+    });
+    assert.equal(findEmptyBlockPairRegion(singleBlockState, 5), null);
+    assert.equal(findEmptyMathBlockDeleteSpan(singleBlockState, 5), null);
   });
 
   it("maintains region/cache/container invariants across randomized extreme Markdown documents", () => {

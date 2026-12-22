@@ -11,6 +11,7 @@ import {
   getLineBlockquoteInfo,
   isLineInBlockquote,
   isPosInBlockquote,
+  isPosInMarkdownTable,
   isQuotePrefixNode,
   maskContinuationQuotePrefixes,
   stripBlockquotePrefix,
@@ -820,5 +821,20 @@ describe("Real Obsidian Nested HyperMD Container & Lazy Continuation Regression 
       mbLazyView.getState().doc.toString(),
       "> [!note] Title\n> first line\n$$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$"
     );
+  });
+
+  it("recognizes >50-row blockquote tables without leaking across quote depth boundaries (BUG 4.5)", () => {
+    const lines = ["> | H1 | H2 |", "> | --- | --- |"];
+    for (let r = 3; r <= 65; r++) {
+      lines.push(`> | R${r} | $x_${r}$ |`);
+    }
+    lines.push("Let $|x| = 1$ outside quote.");
+    const state = makeState(lines.join("\n"), 0);
+
+    for (const row of [1, 2, 10, 60, 65]) {
+      assert.equal(isPosInMarkdownTable(state, state.doc.line(row).from + 4), true);
+    }
+    // Unquoted line with `|` directly below blockquote table must NOT inherit table state
+    assert.equal(isPosInMarkdownTable(state, state.doc.line(66).from + 5), false);
   });
 });

@@ -1,12 +1,18 @@
-import { Extension } from "@codemirror/state";
+import { Extension, StateEffect, StateEffectType } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
-import { editorInfoField, MarkdownView, Notice, Platform, Plugin, moment } from "obsidian";
+import { editorInfoField, MarkdownView, Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
+import {
+  buildScopedRefreshEffects,
+  createSerialAsyncQueue,
+  EditorRefreshScope,
+} from "./editor/editorRefresh";
 import {
   createInlineMathPreviewExtension,
   refreshInlineMathPreviewEffect,
 } from "./editor/inlineMathPreview";
+import { clearMathJaxCache } from "./editor/mathJaxCache";
 import { createOddBarHighlightExtension, refreshOddBarsEffect } from "./editor/oddBarHighlight";
 import {
   createRainbowBracketsExtension,
@@ -23,8 +29,12 @@ import {
   SmartInputProvider,
 } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
-import { VisualEditorFocusBridge } from "./editor/visual/visualEditorFocusBridge";
+import {
+  VISUAL_PROXY_CLASS,
+  VisualEditorFocusBridge,
+} from "./editor/visual/visualEditorFocusBridge";
 import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
+import { shouldBypassObsidianRootScope } from "./editor/visual/visualKeyboardController";
 import {
   createVisualMathExtension,
   refreshVisualMathEffect,
@@ -41,6 +51,19 @@ import {
 import { StructLatexSettingTab } from "./settings/settingTab";
 import { TriggerStore } from "./settings/triggerStore";
 
+const REFRESH_EFFECT_BY_SCOPE: Readonly<Record<EditorRefreshScope, StateEffectType<null>>> = {
+  oddBars: refreshOddBarsEffect,
+  rainbowBrackets: refreshRainbowBracketsEffect,
+  inlineMathPreview: refreshInlineMathPreviewEffect,
+  visualMath: refreshVisualMathEffect,
+};
+
+export function buildEditorRefreshEffects(
+  scopes?: readonly EditorRefreshScope[]
+): StateEffect<null>[] {
+  return buildScopedRefreshEffects(REFRESH_EFFECT_BY_SCOPE, scopes);
+}
+
 export function detectObsidianLanguage(): string {
   const maybeGetLang = (obsidianApi as { getLanguage?: () => string }).getLanguage;
   if (typeof maybeGetLang === "function") {
@@ -56,6 +79,10 @@ export default class StructLatexPlugin extends Plugin {
   triggerStore!: TriggerStore;
   private editorExtensions: Extension[] = [];
   private visualFocusBridge = new VisualEditorFocusBridge();
+  private visualKeymapScope: Scope | null = null;
+  private visualKeymapScopePushed = false;
+  private visualKeymapScopeWin: Window | null = null;
+  private readonly enqueueSave = createSerialAsyncQueue();
   private lastJsErrorAt = 0;
 
   syncLocale(): Locale {
@@ -138,6 +165,9 @@ export default class StructLatexPlugin extends Plugin {
         ensureFocusBridge: (view) => {
           const editor = view.state.field(editorInfoField, false)?.editor;
           this.visualFocusBridge.attachToEditor(editor);
+        },
+        onProxyFocusChanged: (focused, ownerDoc) => {
+          this.syncVisualKeymapScope(focused, ownerDoc);
         },
         bridgeConfig: {
           getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
@@ -233,18 +263,13 @@ export default class StructLatexPlugin extends Plugin {
     });
   }
 
-  onSpecialSettingsChanged(): void {
+  onSpecialSettingsChanged(scopes?: readonly EditorRefreshScope[]): void {
+    const effects = buildEditorRefreshEffects(scopes);
+    if (effects.length === 0) return;
     this.app.workspace.iterateAllLeaves((leaf) => {
       if (!(leaf.view instanceof MarkdownView)) return;
       const cm = (leaf.view.editor as unknown as { cm?: EditorView })?.cm;
-      cm?.dispatch({
-        effects: [
-          refreshOddBarsEffect.of(null),
-          refreshRainbowBracketsEffect.of(null),
-          refreshInlineMathPreviewEffect.of(null),
-          refreshVisualMathEffect.of(null),
-        ],
-      });
+      cm?.dispatch({ effects });
     });
   }
 
@@ -253,11 +278,46 @@ export default class StructLatexPlugin extends Plugin {
     this.settings = normalizePluginSettings(loaded);
   }
 
-  async saveSettings(): Promise<void> {
-    await this.saveData(this.settings);
+  saveSettings(): Promise<void> {
+    return this.enqueueSave(() => this.saveData(this.settings));
+  }
+
+  private popVisualKeymapScope(): void {
+    if (!this.visualKeymapScopePushed || !this.visualKeymapScope) return;
+    this.app.keymap.popScope(this.visualKeymapScope);
+    this.visualKeymapScopePushed = false;
+    this.visualKeymapScopeWin = null;
+  }
+
+  private syncVisualKeymapScope(focused: boolean, ownerDoc?: Document): void {
+    if (!focused) {
+      if (ownerDoc?.activeElement?.classList?.contains(VISUAL_PROXY_CLASS)) return;
+      this.popVisualKeymapScope();
+      return;
+    }
+
+    if (!this.visualKeymapScope) {
+      this.visualKeymapScope = new Scope(this.app.scope);
+      this.visualKeymapScope.register(null, null, (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target?.classList?.contains(VISUAL_PROXY_CLASS)) return undefined;
+        return shouldBypassObsidianRootScope(event, Platform.isMacOS) ? true : undefined;
+      });
+    }
+    const targetWin = ownerDoc?.defaultView ?? window;
+    if (this.visualKeymapScopePushed && this.visualKeymapScopeWin !== targetWin) {
+      this.popVisualKeymapScope();
+    }
+    if (!this.visualKeymapScopePushed) {
+      this.app.keymap.pushScope(this.visualKeymapScope);
+      this.visualKeymapScopePushed = true;
+      this.visualKeymapScopeWin = targetWin;
+    }
   }
 
   onunload(): void {
+    this.popVisualKeymapScope();
+    clearMathJaxCache();
     this.visualFocusBridge.uninstall();
     this.editorExtensions.length = 0;
   }
