@@ -109,6 +109,15 @@ test("planBracelessScriptNormalization preserves trailing whitespace and handles
   assert.ok(plan);
   assert.equal(applyEdits(src, plan.edits), "\\frac{x_{\\alpha} + y_{1}}{z_{3}^{T}} + a_{n}");
   assert.equal(plan.mappedRelPos, "\\frac{x_{\\alpha} + y_{1}}{z_{3}^{T}} + a_{n}".length);
+
+  // Nested braceless scripts inside a braceless command script normalize in a single idempotent pass
+  const nested = "x_\\frac{a_1}{b^2}";
+  const nestedPlan = planBracelessScriptNormalization(buildMathTree(nested), 11);
+  assert.ok(nestedPlan);
+  const normalizedNested = applyEdits(nested, nestedPlan.edits);
+  assert.equal(normalizedNested, "x_{\\frac{a_{1}}{b^{2}}}");
+  assert.equal(nestedPlan.mappedRelPos, 14); // x_{\frac{a_{1}|}{b^{2}}}
+  assert.equal(planBracelessScriptNormalization(buildMathTree(normalizedNested), nestedPlan.mappedRelPos), null);
 });
 
 test("planBracelessScriptNormalization skips text slots, raw color slots, dangerous bare tokens, and incomplete commands", () => {

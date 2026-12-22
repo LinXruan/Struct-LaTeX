@@ -93,23 +93,25 @@ export function parseBracelessScript(obj: LatexObject): BracelessScriptSpan | nu
   };
 }
 
-function collectBracelessScripts(
+function collectBracelessEdits(
   objects: readonly LatexObject[],
   source: string,
-  out: BracelessScriptSpan[]
+  relPos: number,
+  deferUnknown: boolean,
+  out: TextRangeEdit[]
 ): void {
   for (const obj of objects) {
     if (obj.kind === "bracket") {
-      if (obj.subtype === "script" && obj.slots.length === 1 && source[obj.slots[0].openFrom] !== "{") {
+      if (
+        obj.subtype === "script" &&
+        obj.slots.length === 1 &&
+        source[obj.slots[0].openFrom] !== "{"
+      ) {
         const slot = obj.slots[0];
-        out.push({
-          wordFrom: obj.coreFrom,
-          wordTo: obj.coreTo,
-          op: obj.name === "^" ? "^" : "_",
-          bodyFrom: slot.bodyFrom,
-          bodyTo: slot.bodyTo,
-          objId: obj.id,
-        });
+        const op = obj.name === "^" ? "^" : "_";
+        out.push({ from: obj.coreFrom, to: slot.bodyFrom, insert: `${op}{` });
+        collectBracelessEdits(slot.children, source, relPos, deferUnknown, out);
+        out.push({ from: slot.bodyTo, to: obj.coreTo, insert: "}" });
         continue;
       }
       if (isColorSwitchBracket(obj)) continue;
@@ -118,7 +120,7 @@ function collectBracelessScripts(
         if (skipFirst && s === 0) continue;
         const slot = obj.slots[s];
         if (slot.textMode) continue;
-        collectBracelessScripts(slot.children, source, out);
+        collectBracelessEdits(slot.children, source, relPos, deferUnknown, out);
       }
       continue;
     }
@@ -127,7 +129,16 @@ function collectBracelessScripts(
     if (!span) continue;
     const body = source.slice(span.bodyFrom, span.bodyTo);
     if (!isSafeSingleScriptBody(body)) continue;
-    out.push(span);
+    if (
+      deferUnknown &&
+      relPos === span.wordTo &&
+      /^\\[a-zA-Z]+$/.test(body) &&
+      !isKnownCommand(body)
+    ) {
+      continue;
+    }
+    out.push({ from: span.wordFrom, to: span.bodyFrom, insert: `${span.op}{` });
+    out.push({ from: span.bodyTo, to: span.wordTo, insert: "}" });
   }
 }
 
@@ -138,51 +149,36 @@ export interface BracelessNormalizationOptions {
 
 /**
  * Plans non-overlapping source edits to normalize all safe brace-less scripts in `tree`
- * (`x_1`, `^T`, `x_\alpha` -> `x_{1}`, `^{T}`, `x_{\alpha}`), while deterministically
- * mapping `relPos` across the edits. Returns `null` when nothing needs normalization.
+ * (`x_1`, `^T`, `x_\alpha`, `x_\frac{a_1}{b}` -> `x_{1}`, `^{T}`, `x_{\alpha}`, `x_{\frac{a_{1}}{b}}`)
+ * in a single idempotent pass while deterministically mapping `relPos` across the edits.
+ * Returns `null` when nothing needs normalization.
  */
 export function planBracelessScriptNormalization(
   tree: MathTree,
   relPos: number,
   options?: BracelessNormalizationOptions
 ): BracelessNormalizationPlan | null {
-  const spans: BracelessScriptSpan[] = [];
-  collectBracelessScripts(tree.roots, tree.source, spans);
-  if (spans.length === 0) return null;
-
   const deferUnknown = Boolean(options?.deferUnknownCommandAtCursor);
   const edits: TextRangeEdit[] = [];
+  collectBracelessEdits(tree.roots, tree.source, relPos, deferUnknown, edits);
+  if (edits.length === 0) return null;
+
   let delta = 0;
   let mappedRelPos = relPos;
   let cursorResolved = false;
 
-  for (const span of spans) {
-    const body = tree.source.slice(span.bodyFrom, span.bodyTo);
-    if (
-      deferUnknown &&
-      relPos === span.wordTo &&
-      /^\\[a-zA-Z]+$/.test(body) &&
-      !isKnownCommand(body)
-    ) {
-      continue;
-    }
-    const insert = `${span.op}{${body}}`;
-    edits.push({ from: span.wordFrom, to: span.wordTo, insert });
-
+  for (const ed of edits) {
     if (!cursorResolved) {
-      if (relPos <= span.wordFrom) {
+      if (relPos < ed.from || (relPos === ed.from && ed.to > ed.from)) {
         mappedRelPos = relPos + delta;
         cursorResolved = true;
-      } else if (relPos < span.wordTo) {
-        mappedRelPos = span.wordFrom + delta + 2 + Math.max(0, relPos - span.bodyFrom);
+      } else if (relPos < ed.to) {
+        mappedRelPos = ed.from + delta + ed.insert.length;
         cursorResolved = true;
       }
     }
-
-    delta += insert.length - (span.wordTo - span.wordFrom);
+    delta += ed.insert.length - (ed.to - ed.from);
   }
-
-  if (edits.length === 0) return null;
 
   if (!cursorResolved) {
     mappedRelPos = relPos + delta;
