@@ -29,7 +29,7 @@ function isExcludedInCommand(rule: InputRule): boolean {
 }
 
 function passesContextGuards(rule: InputRule, ctx: InputRuleContext): boolean {
-  if (rule.scope === "math" && !ctx.inMath) return false;
+  if (rule.scope === "math" && (!ctx.inMath || ctx.inCode)) return false;
   if (rule.scope === "text" && (ctx.inMath || ctx.inCode)) return false;
 
   const isMathRule = rule.scope === "math";
