@@ -95,6 +95,9 @@ export interface I18nMessages {
   "settings.about.version": string;
   "settings.about.author": string;
   "settings.about.repo": string;
+  "settings.about.qqGroup": string;
+  "settings.about.copyQqGroupTooltip": string;
+  "settings.about.qqGroupCopiedNotice": string;
   "settings.about.license": string;
   "settings.about.licenseValue": string;
   "settings.language.name": string;

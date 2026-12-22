@@ -197,5 +197,5 @@ return {
 
 ## 反馈与开源协议
 
-- 遇到问题或有新想法？欢迎在 [GitHub Issues](https://github.com/LinXruan/Struct-LaTeX/issues) 提交反馈。
+- 遇到问题或有新想法？欢迎在 [GitHub Issues](https://github.com/LinXruan/Struct-LaTeX/issues) 提交反馈，或加入反馈交流 QQ 群：`119852328`。
 - 本项目基于 [AGPL-3.0 协议](https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE) 开源。

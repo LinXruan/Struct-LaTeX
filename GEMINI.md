@@ -5,7 +5,7 @@
 - 动手前先读本文件，按任务需要查阅 [sources/REQUIREMENT.md](sources/REQUIREMENT.md) 与 [sources/OBSIDIAN_API.md](sources/OBSIDIAN_API.md)。
 - 非平凡改动前必须先落盘 `PLAN/PLAN_<n>.md`，再开始编码。
 - 阻塞、需求模糊或语义不确定时停下来问用户，不要猜测。
-- 完成标准是**构建/类型检查通过、自动化单测全绿**（测试默认用 `tools\gemini-console`）。
+- 完成标准是**类型检查/单测/Lint/构建全绿，并默认部署到本机测试库且完成测试验证**（通过 `tools\gemini-console` 执行 `verify deploy=true` 及真机 CDP 验证）。
 
 ## 1. PLAN 管理机制
 
@@ -43,9 +43,9 @@
 
 ## 4. 修改后检查
 
-1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖。
+1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖；**每次代码改动默认同步部署到本机测试库**（优先执行 `node tools/gemini-console/call.mjs verify deploy=true`）。
 2. `npm run lint`（`eslint-plugin-obsidianmd`）不得新增告警；已知保留项为 `src/input/validation.ts:18` 的单点 `compileJsCallback`（2 条 `new Function` 报错，供自定义 JS 规则/触发器使用）与 `src/settings/settingTab.ts:47` 的 1 条声明式设置警告（兼容 `minAppVersion: 1.4.0`），`styles.css:1032` 保留 1 条 `text-decoration` 兼容性警告。禁止重新引入 `DOMParser`、`importNode`、原生 `createElement` 或未公开 Obsidian 配置 API（如 `getConfig` / `setConfig` / `mobileToolbarCommands`）。
-3. 涉及编辑器行为改动时，使用 `tools/obs-debug/cli.mjs`（本地 CDP，不抢鼠标，仅限 `TestObsidian`）完成构建部署、插件热重载与真机冒烟剧本验证（或将 `manifest.json`、`main.js` 与 `styles.css` 同步至测试仓库并在真实 Obsidian 中实测），确认控制台零报错且不破坏原生输入、缩进、撤销栈与 IME。
+3. **默认真机测试**：代码改动部署后，默认使用 `tools/obs-debug/cli.mjs`（或 `gemini-console` 的 `obs_reload` / `obs_run` / `obs_eval` / `obs_shot`，本地 CDP、不抢鼠标、仅限 `TestObsidian`）完成插件热重载与对应功能的真机实测（编辑器改动须跑冒烟/回归剧本并确认不破坏原生输入、缩进、撤销栈与 IME），确认控制台零报错。
 4. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
 
 ## 5. 版本管理与提交规范

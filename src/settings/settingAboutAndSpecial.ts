@@ -1,4 +1,4 @@
-import { PluginManifest, Setting } from "obsidian";
+import { Notice, PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
 import { AutoSizeParensMode, InlineMathPreviewPosition } from "../input/types";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
@@ -6,8 +6,19 @@ import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "160";
+export const BUILD_TAG = "161";
+const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface LogoPathDef {
   readonly cls: string;
@@ -128,6 +139,22 @@ export function renderAboutPage(parent: HTMLElement, manifest: PluginManifest): 
     href: REPO_URL,
     attr: { target: "_blank", rel: "noopener noreferrer" },
   });
+
+  new Setting(card)
+    .setName(t("settings.about.qqGroup"))
+    .setDesc(QQ_GROUP_NUMBER)
+    .addExtraButton((btn) =>
+      btn
+        .setIcon("copy")
+        .setTooltip(t("settings.about.copyQqGroupTooltip"))
+        .onClick(() => {
+          void copyTextToClipboard(QQ_GROUP_NUMBER).then((copied) => {
+            if (copied) {
+              new Notice(t("settings.about.qqGroupCopiedNotice", { group: QQ_GROUP_NUMBER }));
+            }
+          });
+        })
+    );
 
   const licenseSetting = new Setting(card).setName(t("settings.about.license"));
   licenseSetting.descEl.createEl("a", {

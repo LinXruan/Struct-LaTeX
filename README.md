@@ -197,5 +197,5 @@ Each JS rule receives `ctx` (`key`, `before`, `text`, `after`, `inMath`, `inBloc
 
 ## Feedback & License
 
-- Found a bug or have a feature idea? Open an issue on [GitHub Issues](https://github.com/LinXruan/Struct-LaTeX/issues).
+- Found a bug or have a feature idea? Open an issue on [GitHub Issues](https://github.com/LinXruan/Struct-LaTeX/issues) (Chinese Community QQ Group: `119852328`).
 - Released under the [AGPL-3.0 License](https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE).
