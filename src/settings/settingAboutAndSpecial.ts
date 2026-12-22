@@ -6,7 +6,7 @@ import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "164";
+export const BUILD_TAG = "165";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 

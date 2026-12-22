@@ -104,8 +104,8 @@ export function extractLatexCommands(text: string): string[] {
 
 export interface CommandLookup {
   readonly hasExtras: boolean;
-  isKnownCommand(cmd: string): boolean;
-  isCommandPrefix(prefix: string): boolean;
+  readonly isKnownCommand: (cmd: string) => boolean;
+  readonly isCommandPrefix: (prefix: string) => boolean;
 }
 
 /**
