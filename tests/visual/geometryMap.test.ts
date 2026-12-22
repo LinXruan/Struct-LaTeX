@@ -484,3 +484,39 @@ test("measureVisualGeometry collects atomic MathJax boxes across breakable conta
   assert.equal(measured.atomicBoxes[1].height, 76);
   assert.equal(measured.atomicBoxes[1].top, -30);
 });
+
+test("findVerticalCaretStop navigates across fraction rows without jumping to outer tall wrappers or same-band operators", () => {
+  // Real MathJax display geometry measured in Obsidian for `y = \frac{a+b}{c+d}`
+  const stops: CaretStop[] = [
+    { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-y" },
+    { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-eq"], rightMarker: "mjx-sl-id-frac" },
+    { offset: 9, slotKey: "frac:0", leftMarkers: ["mjx-sl-id-a"], rightMarker: "mjx-sl-id-plus1" },
+    { offset: 11, slotKey: "frac:0", leftMarkers: ["mjx-sl-id-b"] },
+    { offset: 13, slotKey: "frac:1", leftMarkers: [], rightMarker: "mjx-sl-id-c" },
+    { offset: 14, slotKey: "frac:1", leftMarkers: ["mjx-sl-id-c"], rightMarker: "mjx-sl-id-plus2" },
+    { offset: 16, slotKey: "frac:1", leftMarkers: ["mjx-sl-id-d"] },
+    { offset: 17, slotKey: "root", leftMarkers: ["mjx-sl-id-frac"] },
+  ];
+  const geom: MeasuredGeometry = {
+    baseFontPx: 23,
+    contentRect: mkRect(0, 23, 120, 50, 23),
+    rects: new Map([
+      ["mjx-sl-id-y", mkRect(0, 36, 12, 23, 23)],
+      ["mjx-sl-id-eq", mkRect(18, 40, 16, 15, 23)],
+      ["mjx-sl-id-frac", mkRect(42, 23, 60, 49.4, 23)], // outer wrapper spans both rows
+      ["mjx-sl-id-a", mkRect(47, 28.8, 12, 10.4, 23)],
+      ["mjx-sl-id-plus1", mkRect(64, 25.5, 18, 15.3, 23)],
+      ["mjx-sl-id-b", mkRect(87, 23, 10, 16.2, 23)],
+      ["mjx-sl-id-c", mkRect(47, 60.3, 10, 10.4, 23)],
+      ["mjx-sl-id-plus2", mkRect(62, 57.1, 18, 15.3, 23)],
+      ["mjx-sl-id-d", mkRect(85, 54.6, 12, 16.2, 23)],
+    ]),
+  };
+
+  // Down from numerator (`a|+b`) must land in denominator (`c|+d`), NOT outer `\frac` or `=`
+  assert.equal(findVerticalCaretStop(stops, 2, geom, 1), 5);
+  // Down from right edge of numerator (`a+b|`) must land at right edge of denominator (`c+d|`)
+  assert.equal(findVerticalCaretStop(stops, 3, geom, 1), 6);
+  // Up from denominator (`c|+d`) must return to numerator (`a|+b`), NOT outer `\frac` or `=`
+  assert.equal(findVerticalCaretStop(stops, 5, geom, -1), 2);
+});

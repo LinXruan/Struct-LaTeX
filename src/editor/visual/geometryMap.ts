@@ -323,27 +323,46 @@ export function findVerticalCaretStop(
   if (currentIdx < 0 || currentIdx >= stops.length) return null;
 
   const cur = computeCaretRect(stops[currentIdx], geom);
+  const curBottom = cur.top + cur.height;
   const curMidY = cur.top + cur.height / 2;
   const minDyThreshold = Math.max(2, Math.min(5, cur.height * 0.3));
 
-  const candidates: Array<{ idx: number; dy: number; dx: number }> = [];
-  let minDy = Infinity;
+  const separated: Array<{ idx: number; dy: number; dx: number }> = [];
+  const overlapping: Array<{ idx: number; dy: number; dx: number }> = [];
 
   for (let i = 0; i < stops.length; i++) {
     if (i === currentIdx) continue;
     const cand = computeCaretRect(stops[i], geom);
+    const candBottom = cand.top + cand.height;
     const candMidY = cand.top + cand.height / 2;
     const signedDy = candMidY - curMidY;
     if (dir === -1 && signedDy >= -minDyThreshold) continue;
     if (dir === 1 && signedDy <= minDyThreshold) continue;
 
-    const dy = Math.abs(signedDy);
-    const dx = Math.abs(cand.left - cur.left);
-    candidates.push({ idx: i, dy, dx });
-    if (dy < minDy) minDy = dy;
+    // Skip tall wrapper/delimiter stops whose vertical span straddles the current caret midpoint
+    if (cand.top < curMidY - minDyThreshold && candBottom > curMidY + minDyThreshold) {
+      continue;
+    }
+
+    const entry = {
+      idx: i,
+      dy: Math.abs(signedDy),
+      dx: Math.abs(cand.left - cur.left),
+    };
+    const isSeparated =
+      dir === 1 ? cand.top >= curBottom - 2 : candBottom <= cur.top + 2;
+    if (isSeparated) separated.push(entry);
+    else overlapping.push(entry);
   }
 
+  // Prefer vertically separated rows (e.g. fraction denominator / matrix row) over same-band neighbors
+  const candidates = separated.length > 0 ? separated : overlapping;
   if (candidates.length === 0) return null;
+
+  let minDy = Infinity;
+  for (const c of candidates) {
+    if (c.dy < minDy) minDy = c.dy;
+  }
 
   const bandTolerance = Math.max(10, geom.baseFontPx * 0.75);
   let bestIdx = -1;
