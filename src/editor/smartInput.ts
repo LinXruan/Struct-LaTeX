@@ -236,7 +236,7 @@ export function tryExecuteSmartInputText(
   text: string,
   provider: SmartInputProvider
 ): boolean {
-  if (view.composing) return false;
+  if (view.composing || !view.state.selection.main.empty) return false;
   const resolved = resolveSmartInputText(view.state, pos, text, provider);
   if (!resolved) return false;
 
@@ -280,12 +280,12 @@ export function tryExecuteSmartInputKeydown(
 
   if (pending) {
     sharedPendingChords.delete(view);
-    if (combo === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      return true;
-    }
     if (now <= pending.expiresAt) {
+      if (combo === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      }
       const prefixVariants = expandPlatformComboVariants(pending.prefix, provider.isMac);
       const ctxPair = buildContextPair(state, sel.head, "", parseBars);
       for (const prefix of prefixVariants) {

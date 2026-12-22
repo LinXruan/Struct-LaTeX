@@ -92,7 +92,7 @@ function isPosInsideMathTree(state: EditorState, pos: number): boolean {
   const left = tree.resolveInner(pos, -1);
   const right = tree.resolveInner(pos, 1);
 
-  if (isInCodeContext(state, pos)) return false;
+  if (isInCodeOrFrontmatter(state, pos)) return false;
   if (isStrictlyInsideMathDelim(left, pos) || isStrictlyInsideMathDelim(right, pos)) {
     return false;
   }
@@ -153,6 +153,17 @@ export function finalizeMathRegion(
   return { blockFrom: beginFrom, blockTo, contentFrom, contentTo, isBlock, isClosed };
 }
 
+function isShallowerQuoteLine(doc: Text, pos: number, beginQuoteDepth: number): boolean {
+  return beginQuoteDepth > 0 && getBlockquoteDepth(doc.lineAt(pos).text) < beginQuoteDepth;
+}
+
+function computeAbortEnd(doc: Text, nodeFrom: number, minPos: number): number {
+  if (nodeFrom > minPos && doc.sliceString(nodeFrom - 1, nodeFrom) === "\n") {
+    return nodeFrom - 1;
+  }
+  return nodeFrom;
+}
+
 function isNonMathBreakNode(
   doc: Text,
   from: number,
@@ -160,6 +171,7 @@ function isNonMathBreakNode(
   name: string,
   beginQuoteDepth: number
 ): boolean {
+  if (isShallowerQuoteLine(doc, from, beginQuoteDepth)) return true;
   if (isMathTokenName(name)) return false;
   return !isQuotePrefixNode(doc, from, to, name, beginQuoteDepth);
 }
@@ -178,6 +190,7 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
   let endTo = -1;
   let sawEndAfterPos = false;
   let abortedAfterPos = false;
+  let abortPos = windowTo;
 
   tree.iterate({
     from: windowFrom,
@@ -206,6 +219,14 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
 
       if (node.from >= pos) {
         if (sawEndAfterPos || abortedAfterPos) return false;
+        if (
+          beginFrom !== -1 &&
+          isShallowerQuoteLine(doc, node.from, beginQuoteDepth)
+        ) {
+          abortedAfterPos = true;
+          abortPos = computeAbortEnd(doc, node.from, pos);
+          return false;
+        }
         if (isMathEndName(name)) {
           endFrom = node.from;
           endTo = node.to;
@@ -217,13 +238,17 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
           (beginFrom !== -1 && isNonMathBreakNode(doc, node.from, node.to, name, beginQuoteDepth))
         ) {
           abortedAfterPos = true;
+          abortPos = computeAbortEnd(doc, node.from, pos);
           return false;
         }
       }
     },
   });
 
-  const region = finalizeMathRegion(doc, beginFrom, beginTo, endFrom, endTo, windowTo);
+  if (beginFrom !== -1 && isShallowerQuoteLine(doc, pos, beginQuoteDepth)) {
+    return null;
+  }
+  const region = finalizeMathRegion(doc, beginFrom, beginTo, endFrom, endTo, abortPos);
   return region && pos >= region.contentFrom && pos <= region.contentTo ? region : null;
 }
 
@@ -269,7 +294,30 @@ export function collectVisibleMathRegions(
       enter(node) {
         if (node.node.firstChild !== null) return;
         const name = node.name;
+        if (beginFrom !== -1 && isShallowerQuoteLine(doc, node.from, beginQuoteDepth)) {
+          pushRegion(
+            finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, computeAbortEnd(doc, node.from, beginTo))
+          );
+          beginFrom = -1;
+          beginTo = -1;
+          beginQuoteDepth = 0;
+          if (node.from > range.to) return false;
+          if (isMathBeginName(name)) {
+            beginFrom = node.from;
+            beginTo = node.to;
+            beginQuoteDepth = getBlockquoteDepth(doc.lineAt(node.from).text);
+          }
+          return;
+        }
         if (isMathBeginName(name)) {
+          if (beginFrom !== -1) {
+            pushRegion(
+              finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, computeAbortEnd(doc, node.from, beginTo))
+            );
+            beginFrom = -1;
+            beginTo = -1;
+            beginQuoteDepth = 0;
+          }
           if (node.from > range.to) return false;
           beginFrom = node.from;
           beginTo = node.to;
@@ -285,7 +333,9 @@ export function collectVisibleMathRegions(
           return;
         }
         if (beginFrom !== -1 && isNonMathBreakNode(doc, node.from, node.to, name, beginQuoteDepth)) {
-          pushRegion(finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, node.from));
+          pushRegion(
+            finalizeMathRegion(doc, beginFrom, beginTo, -1, -1, computeAbortEnd(doc, node.from, beginTo))
+          );
           beginFrom = -1;
           beginTo = -1;
           beginQuoteDepth = 0;

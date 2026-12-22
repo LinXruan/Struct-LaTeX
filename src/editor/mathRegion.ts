@@ -77,7 +77,7 @@ export function findEmptyMathBlockDeleteSpan(
   state: EditorState,
   pos: number
 ): { from: number; to: number } | null {
-  if (isInCodeContext(state, pos)) return null;
+  if (isInCodeOrFrontmatter(state, pos)) return null;
 
   const doc = state.doc;
 

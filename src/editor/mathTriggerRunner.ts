@@ -43,7 +43,7 @@ export function runMathInputTriggers(
 
   const { state } = view;
   if (state.readOnly || view.composing) return false;
-  if (state.selection.ranges.length > 1) return false;
+  if (state.selection.ranges.length > 1 || !state.selection.main.empty) return false;
   if (text.length === 0 || text.length > 2) return false;
   if (isInCodeOrFrontmatter(state, pos)) return false;
 
