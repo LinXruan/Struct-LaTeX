@@ -1,4 +1,4 @@
-# Gemini Desktop 工作模式与间接控制台说明 (v2.7)
+# Gemini Desktop 工作模式与间接控制台说明 (v2.8)
 
 当 Gemini 运行在仅具备本地文件读写权限的桌面模式时，通过本地桥接器 `tools/gemini-console/` 间接执行预设验证指令与 PowerShell 命令。
 
@@ -10,7 +10,7 @@
 
 1. **首选一键调用（1 条命令完成发包 + 轮询 + 回读）**：
    - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify deploy=true`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）；`skip` / `only` / `args` 键会自动按逗号拆分为数组，`timeout_sec` 默认 `90`（范围 `5~300`）。
-   - 复杂 JSON / `batch` / 多行 `ps`：`@' ... '@ | node tools/gemini-console/call.mjs --stdin`（亦支持 `--json '<request_json>'`）。
+   - 含中文/非 ASCII 的复杂 JSON（**防 PowerShell 5.1 管道默认 ASCII 破坏中文为 `????`**）：优先使用 `--file <utf8.json> --delete` 或 `--b64 <base64_utf8_json>`（亦可使用 `git_commit` 的 `message_b64`）；纯 ASCII 复杂 JSON / `batch` / `ps` 可直接 `@' ... '@ | node tools/gemini-console/call.mjs --stdin`（`call.mjs` 内置连续 `????` 乱码主动熔断）。
    - 自动通过 `call.lock` 排他排队（防并发覆盖，过期或死进程自动解锁）、生成唯一 `id`、原子写入 `request.json`、每 `120ms` 轮询 `status.json`，一到终态即刻输出 `status.json`（仅在 `need_read_response: true` 时附带输出 `response.md`）。
 2. **拆步调用（备选）**：
    - 手动写入 `tools/gemini-console/request.json`（含唯一 `id`），再用 `node tools/gemini-console/wait.mjs <request_id> [timeout_sec]` 等待终态，或直接读取 `status.json` / `response.md`（完整长日志在 `last_full.log`）。
@@ -43,6 +43,7 @@
 | `verify` | `typecheck` → `test` → `lint` → `build`（可选 `deploy_pc`） | 支持 `params: { "deploy": true, "skip": [...], "only": [...], "continue_on_error": true }`，基线零新增时全链路静默通过 |
 | `git_info` | `git status --short` + `git log -n 15 --oneline` | 查看改动与最新 `BUILD_TAG` / `PLAN_<n>` 流水号 |
 | `git_diff` | `git diff --stat` 或单文件 diff | 可传 `"params": { "file": "src/main.ts", "staged": true }` |
+| `git_commit` | 无 BOM UTF-8 安全提交（`shell: false` + `-F`） | 支持 `"params": { "message" / "message_b64", "all": true, "files": [...], "amend": false }`，彻底免疫 Windows 终端编码乱码并内置 `????` 熔断 |
 | `deploy_pc` | `tools\deploy_pc.bat --no-pause` | 部署到本机 Obsidian 测试库；可传 `"params": { "skip_build": true }` |
 
 ### Obsidian 真机自动化调试指令（`tools/obs-debug/cli.mjs`，100% 本地 CDP，不抢鼠标）

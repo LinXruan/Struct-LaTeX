@@ -9,6 +9,7 @@ import {
   matchesKeyEventCombo,
   normalizeComboForPlatform,
   normalizeKeyCombo,
+  textCharToConfirmKey,
 } from "../../src/input/keybindUtils";
 import { compileRules } from "../../src/input/ruleCompiler";
 import { InputRule } from "../../src/input/types";
@@ -175,5 +176,29 @@ describe("Keybind Utils — Plus Key & Cross-Platform Ctrl/Mod Matching", () => 
       }),
       false
     );
+  });
+
+  it("falls back to physical event.code when event.key is Unidentified (Android external keyboard)", () => {
+    assert.equal(matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "Tab" }), "Tab", "Tab"), true);
+    assert.equal(matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "Space" }), "Space", "Tab"), true);
+    assert.equal(matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "Enter" }), "Enter", "Tab"), true);
+    assert.equal(matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "NumpadEnter" }), "Enter", "Tab"), true);
+    assert.equal(
+      matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "Tab", shiftKey: true }), "Shift+Tab", "Tab"),
+      true
+    );
+    // Non-control keys under Unidentified remain ignored
+    assert.equal(matchesKeyEventCombo(makeKeyEvent("Unidentified", { code: "KeyA" }), "A", "Tab"), false);
+  });
+
+  it("maps committed text characters to canonical confirm-key names", () => {
+    assert.equal(textCharToConfirmKey(" "), "Space");
+    assert.equal(textCharToConfirmKey("\n"), "Enter");
+    assert.equal(textCharToConfirmKey("\r"), "Enter");
+    assert.equal(textCharToConfirmKey("\t"), "Tab");
+    assert.equal(textCharToConfirmKey(";"), ";");
+    assert.equal(textCharToConfirmKey("a"), "A");
+    assert.equal(textCharToConfirmKey(""), null);
+    assert.equal(textCharToConfirmKey("ab"), null);
   });
 });

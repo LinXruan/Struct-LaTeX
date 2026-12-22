@@ -127,14 +127,50 @@ export interface KeyEventLike {
   shiftKey: boolean;
 }
 
+const CODE_FALLBACK_KEYS: ReadonlyMap<string, string> = new Map([
+  ["Tab", "Tab"],
+  ["Space", "Space"],
+  ["Enter", "Enter"],
+  ["NumpadEnter", "Enter"],
+  ["Escape", "Escape"],
+  ["Backspace", "Backspace"],
+  ["Delete", "Delete"],
+  ["ArrowUp", "ArrowUp"],
+  ["ArrowDown", "ArrowDown"],
+  ["ArrowLeft", "ArrowLeft"],
+  ["ArrowRight", "ArrowRight"],
+]);
+
+/**
+ * Maps a single committed text character (e.g. `" "`, `"\n"`, `"\t"`, `";"`)
+ * to its canonical confirm-key name (`"Space"`, `"Enter"`, `"Tab"`, `";"`).
+ */
+export function textCharToConfirmKey(ch: string): string | null {
+  if (ch.length !== 1) return null;
+  if (ch === " ") return "Space";
+  if (ch === "\n" || ch === "\r") return "Enter";
+  if (ch === "\t") return "Tab";
+  return normalizeKeyCombo(ch);
+}
+
 /**
  * Converts a browser KeyboardEvent-like object into a normalized key combo string.
+ * Falls back to physical `event.code` for control keys when `event.key` is `"Unidentified"`
+ * (common on Android WebView with external keyboards or active IME).
  * Returns `null` for bare modifier presses or dead keys.
  */
 export function keyboardEventToCombo(ev: KeyEventLike, isMac = false): string | null {
-  if (ev.key === "Dead" || ev.key === "Process" || ev.key === "Unidentified") return null;
+  if (ev.key === "Dead" || ev.key === "Process") return null;
 
-  const keyToken = ev.code === "Space" || ev.key === " " ? "Space" : ev.key;
+  let keyToken: string;
+  if (ev.key === "Unidentified") {
+    const fallback = ev.code ? CODE_FALLBACK_KEYS.get(ev.code) : undefined;
+    if (!fallback) return null;
+    keyToken = fallback;
+  } else {
+    keyToken = ev.code === "Space" || ev.key === " " ? "Space" : ev.key;
+  }
+
   const mainKey = normalizeMainKey(keyToken);
   if (!mainKey) return null;
 

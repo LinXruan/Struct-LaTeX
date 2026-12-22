@@ -1,5 +1,14 @@
+import { createCommandLookup, extractLatexCommands } from "./commandCatalog";
+import { expandTemplate } from "./contextBuilder";
 import { isValidConfirmKey, normalizeHotkey, normalizeKeyCombo } from "./keybindUtils";
-import { InputRule, JsInputRule, JsRuleFn, RegexInputRule, TextInputRule } from "./types";
+import {
+  InputRule,
+  InputRuleHelpers,
+  JsInputRule,
+  JsRuleFn,
+  RegexInputRule,
+  TextInputRule,
+} from "./types";
 import { compileJsCallback, validateRule } from "./validation";
 
 export interface CompiledTextRule {
@@ -28,6 +37,8 @@ export interface CompiledRuleSet {
   hotkeyRules: Map<string, CompiledRule[]>;
   chordPrefixes: Set<string>;
   chordRules: Map<string, CompiledRule[]>;
+  /** Rule-aware helper set (includes commands harvested from compiled rule replacements). */
+  helpers: InputRuleHelpers | null;
   compileErrors: string[];
 }
 
@@ -69,6 +80,7 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
   const hotkeyRules = new Map<string, CompiledRule[]>();
   const chordPrefixes = new Set<string>();
   const chordRules = new Map<string, CompiledRule[]>();
+  const harvestedCommands: string[] = [];
   const compileErrors: string[] = [];
 
   for (const rule of rules) {
@@ -81,6 +93,12 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
 
     const compiled = compileSingleRule(rule);
     if (!compiled) continue;
+
+    if (rule.type === "text" || rule.type === "regex") {
+      for (const cmd of extractLatexCommands(rule.replacement)) {
+        harvestedCommands.push(cmd);
+      }
+    }
 
     if (rule.triggerMode === "auto") {
       autoRules.push(compiled);
@@ -108,12 +126,22 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
     }
   }
 
+  const lookup = createCommandLookup(harvestedCommands);
+  const helpers: InputRuleHelpers | null = lookup.hasExtras
+    ? {
+        isKnownCommand: lookup.isKnownCommand,
+        isCommandPrefix: lookup.isCommandPrefix,
+        expandTemplate,
+      }
+    : null;
+
   return {
     autoRules,
     confirmRulesByKey,
     hotkeyRules,
     chordPrefixes,
     chordRules,
+    helpers,
     compileErrors,
   };
 }

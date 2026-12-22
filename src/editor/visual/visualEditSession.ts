@@ -19,7 +19,7 @@ import {
   SmartBackspaceOptions,
   tryExecuteSmartBackspaceTrigger,
 } from "../smartBackspace";
-import { SmartInputProvider, tryExecuteSmartInputAuto } from "../smartInput";
+import { SmartInputProvider, tryExecuteSmartInputText } from "../smartInput";
 import { SmartJumpOptions, tryExecuteSmartJumpTrigger } from "../smartJump";
 
 export interface VisualActiveContext {
@@ -350,7 +350,7 @@ export class VisualEditSession {
       return;
     }
 
-    if (isPaste || text.length > 2) {
+    if (isPaste) {
       const region = this.active.region;
       const relPos = sel.head - region.contentFrom;
       const inTextOrRaw =
@@ -360,23 +360,39 @@ export class VisualEditSession {
           relPos
         );
       const insertText = inTextOrRaw ? text : normalizeBracelessScriptsInText(text, parseBars);
-      this.dispatchPlainInsert(sel.head, insertText, isPaste ? "input.paste" : "input.type");
+      this.dispatchPlainInsert(sel.head, insertText, "input.paste");
       return;
     }
 
-    if (!this.config.isSmartJumpTriggerDisabled?.()) {
-      for (const jumpOpt of this.config.smartJumps) {
-        if (tryExecuteSmartJumpTrigger(this.view, sel.head, text, jumpOpt, true)) return;
+    if (text.length <= 2) {
+      if (!this.config.isSmartJumpTriggerDisabled?.()) {
+        for (const jumpOpt of this.config.smartJumps) {
+          if (tryExecuteSmartJumpTrigger(this.view, sel.head, text, jumpOpt, true)) return;
+        }
+      }
+
+      if (tryExecuteSmartBackspaceTrigger(this.view, sel.head, text, this.config.smartBackspace, true)) {
+        return;
       }
     }
 
-    if (tryExecuteSmartBackspaceTrigger(this.view, sel.head, text, this.config.smartBackspace, true)) {
+    if (tryExecuteSmartInputText(this.view, sel.head, text, this.config.smartInput)) return;
+
+    if (text === "$" && this.tryExitInlineMathOnDollar(sel.head, parseBars)) return;
+
+    if (text.length > 2) {
+      const region = this.active.region;
+      const relPos = sel.head - region.contentFrom;
+      const inTextOrRaw =
+        region.contentFrom < region.contentTo &&
+        isPosInTextOrRawSlot(
+          analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree,
+          relPos
+        );
+      const insertText = inTextOrRaw ? text : normalizeBracelessScriptsInText(text, parseBars);
+      this.dispatchPlainInsert(sel.head, insertText, "input.type");
       return;
     }
-
-    if (tryExecuteSmartInputAuto(this.view, sel.head, text, this.config.smartInput)) return;
-
-    if (!isPaste && text === "$" && this.tryExitInlineMathOnDollar(sel.head, parseBars)) return;
 
     this.dispatchPlainInsert(sel.head, text);
   }

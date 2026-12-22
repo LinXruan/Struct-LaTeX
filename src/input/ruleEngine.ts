@@ -4,6 +4,7 @@ import { CompiledRule, CompiledRuleSet } from "./ruleCompiler";
 import {
   InputRule,
   InputRuleContext,
+  InputRuleHelpers,
   MatchResult,
   OutputDialect,
   ResolvedRuleAction,
@@ -153,11 +154,13 @@ function matchFirstFromList(
   input: EvaluationContext,
   dialect: OutputDialect,
   allowEmptyTrigger: boolean,
+  helpersOverride: InputRuleHelpers | null,
   onJsError?: JsErrorReporter
 ): MatchResult | null {
   if (!list || list.length === 0) return null;
   for (const compiled of list) {
-    const ctx = pickContext(compiled.rule, input);
+    const baseCtx = pickContext(compiled.rule, input);
+    const ctx = helpersOverride ? { ...baseCtx, helpers: helpersOverride } : baseCtx;
     const rawAction = evaluateCompiledRule(compiled, ctx, allowEmptyTrigger, onJsError);
     if (!rawAction) continue;
     return {
@@ -174,7 +177,7 @@ export function evaluateAutoInput(
   dialect: OutputDialect,
   onJsError?: JsErrorReporter
 ): MatchResult | null {
-  return matchFirstFromList(compiledSet.autoRules, input, dialect, false, onJsError);
+  return matchFirstFromList(compiledSet.autoRules, input, dialect, false, compiledSet.helpers, onJsError);
 }
 
 export function evaluateConfirmKey(
@@ -184,7 +187,14 @@ export function evaluateConfirmKey(
   dialect: OutputDialect,
   onJsError?: JsErrorReporter
 ): MatchResult | null {
-  return matchFirstFromList(compiledSet.confirmRulesByKey.get(confirmKey), input, dialect, false, onJsError);
+  return matchFirstFromList(
+    compiledSet.confirmRulesByKey.get(confirmKey),
+    input,
+    dialect,
+    false,
+    compiledSet.helpers,
+    onJsError
+  );
 }
 
 export function evaluateHotkey(
@@ -197,5 +207,5 @@ export function evaluateHotkey(
   const list = hotkeyComboOrChord.includes(" ")
     ? compiledSet.chordRules.get(hotkeyComboOrChord)
     : compiledSet.hotkeyRules.get(hotkeyComboOrChord);
-  return matchFirstFromList(list, input, dialect, true, onJsError);
+  return matchFirstFromList(list, input, dialect, true, compiledSet.helpers, onJsError);
 }

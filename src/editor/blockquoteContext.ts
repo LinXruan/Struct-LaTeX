@@ -183,17 +183,50 @@ export function maskContinuationQuotePrefixes(source: string, quoteDepth: number
   return out;
 }
 
+const GFM_TABLE_SEP_RE = /^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?$/;
+const MAX_TABLE_SCAN_LINES = 50;
+
 /**
- * Flattens a multiline smart-input insertion into a single-line form for use inside
- * Markdown blockquotes/callouts (`> ...`), avoiding Obsidian Live Preview's native
- * bug where continuation `>` markers inside multiline `> $$\n> ...\n> $$` blocks leak
- * into MathJax as literal `>` operators.
+ * Returns true when `pos` lies on a GFM Markdown table row (a line containing `|` whose
+ * contiguous non-blank block contains a valid `| --- |` table delimiter row).
+ * Ignores ordinary prose lines that happen to contain `|` (e.g. inline math `$|x|$`).
+ */
+export function isPosInMarkdownTable(state: EditorState, pos: number): boolean {
+  const doc = state.doc;
+  const clamped = Math.max(0, Math.min(pos, doc.length));
+  const line = doc.lineAt(clamped);
+  const content = stripBlockquotePrefix(line.text).trim();
+  if (!content.includes("|")) return false;
+  if (GFM_TABLE_SEP_RE.test(content)) return true;
+
+  const minLine = Math.max(1, line.number - MAX_TABLE_SCAN_LINES);
+  for (let i = line.number - 1; i >= minLine; i--) {
+    const stripped = stripBlockquotePrefix(doc.line(i).text).trim();
+    if (stripped.length === 0 || !stripped.includes("|")) break;
+    if (GFM_TABLE_SEP_RE.test(stripped)) return true;
+  }
+
+  const maxLine = Math.min(doc.lines, line.number + MAX_TABLE_SCAN_LINES);
+  for (let i = line.number + 1; i <= maxLine; i++) {
+    const stripped = stripBlockquotePrefix(doc.line(i).text).trim();
+    if (stripped.length === 0 || !stripped.includes("|")) break;
+    if (GFM_TABLE_SEP_RE.test(stripped)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Flattens a multiline smart-input insertion into a single-line form for single-line
+ * constrained containers (inline `$...$` math, Markdown blockquotes/callouts, and
+ * Markdown table rows), preventing embedded newlines from breaking math delimiters,
+ * leaking quote prefixes, or tearing table rows.
  *
  * Splits at `cursorOffset` so leading indentation after `\n` collapses to a single space
  * without eating spaces after the cursor, then trims whitespace immediately inside outer
  * `$$...$$` delimiters symmetrically while mapping `cursorOffset` accurately.
  */
-export function flattenMultilineInsertForBlockquote(
+export function flattenMultilineInsert(
   insert: string,
   cursorOffset: number
 ): { insert: string; cursorOffset: number } {

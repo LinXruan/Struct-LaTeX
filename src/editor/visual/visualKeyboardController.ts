@@ -167,6 +167,12 @@ export class VisualKeyboardController {
   private handleCollapsedTriggerKey(event: KeyboardEvent, isMac: boolean): boolean {
     const parseBars = this.config.getParseAmbiguousBars();
 
+    // SmartInput (hotkey / chord / confirm key) takes precedence over structural jump
+    // when a rule matches the current context; unmatched keys fall through to jump/backspace.
+    if (tryExecuteSmartInputKeydown(event, this.view, this.config.smartInput)) {
+      return true;
+    }
+
     if (!this.config.isSmartJumpTriggerDisabled?.()) {
       for (const jumpOpt of this.config.smartJumps) {
         if (!(jumpOpt.isEnabled?.() ?? true)) continue;
@@ -191,10 +197,6 @@ export class VisualKeyboardController {
         this.session.backspace();
         return true;
       }
-    }
-
-    if (tryExecuteSmartInputKeydown(event, this.view, this.config.smartInput)) {
-      return true;
     }
 
     // Never let unhandled Tab / Shift+Tab escape the hidden proxy textarea to UI chrome

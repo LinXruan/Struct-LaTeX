@@ -125,29 +125,64 @@ function coerceValue(key, raw) {
   return raw;
 }
 
+const GARBLED_QUESTION_RUN_RE = /\?{4,}/;
+
 function parseArgs(argv) {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     console.error(
       "Usage:\n" +
         "  node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]\n" +
-        "  node tools/gemini-console/call.mjs --stdin   (recommended on Windows PowerShell for JSON/batch)\n" +
+        "  node tools/gemini-console/call.mjs --file <utf8_json_path> [--delete]\n" +
+        "  node tools/gemini-console/call.mjs --b64 <base64_utf8_json>\n" +
+        "  node tools/gemini-console/call.mjs --stdin [--allow-question-marks]\n" +
         "  node tools/gemini-console/call.mjs --json '<request_json>'"
     );
     process.exit(1);
   }
 
+  const allowQuestionMarks = argv.includes("--allow-question-marks");
+  const filteredArgv = argv.filter((a) => a !== "--allow-question-marks");
+
   let req;
-  if (argv[0] === "--stdin") {
-    const raw = readFileSync(0, "utf8").trim();
+  if (filteredArgv[0] === "--file") {
+    const filePath = filteredArgv[1];
+    if (!filePath) throw new Error("--file 需要提供 UTF-8 JSON 文件路径");
+    const shouldDelete = filteredArgv.includes("--delete");
+    const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "").trim();
+    if (shouldDelete) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
     req = JSON.parse(raw);
-  } else if (argv[0] === "--json") {
-    if (!argv[1]) throw new Error("--json 需要提供 JSON 字符串参数");
-    req = JSON.parse(argv[1]);
+  } else if (filteredArgv[0] === "--b64") {
+    if (!filteredArgv[1]) throw new Error("--b64 需要提供 UTF-8 Base64 字符串参数");
+    const raw = Buffer.from(filteredArgv[1], "base64").toString("utf8").trim();
+    req = JSON.parse(raw);
+  } else if (filteredArgv[0] === "--stdin") {
+    const raw = readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim();
+    if (!allowQuestionMarks && GARBLED_QUESTION_RUN_RE.test(raw)) {
+      throw new Error(
+        "检测到 --stdin 内容包含连续 ????（Windows PowerShell 5.1 管道默认 ASCII 会破坏中文）。" +
+          "请改用 --file <utf8.json> --delete、--b64 <base64>、git_commit 预设动作，或先设置 $OutputEncoding=[System.Text.Encoding]::UTF8。"
+      );
+    }
+    req = JSON.parse(raw);
+  } else if (filteredArgv[0] === "--json") {
+    if (!filteredArgv[1]) throw new Error("--json 需要提供 JSON 字符串参数");
+    if (!allowQuestionMarks && GARBLED_QUESTION_RUN_RE.test(filteredArgv[1])) {
+      throw new Error(
+        "检测到 --json 内容包含连续 ????（可能被终端代码页破坏中文）。请改用 --file 或 --b64。"
+      );
+    }
+    req = JSON.parse(filteredArgv[1]);
   } else {
-    const action = argv[0];
+    const action = filteredArgv[0];
     let params = {};
     let timeoutSec = 90;
-    const rest = argv.slice(1);
+    const rest = filteredArgv.slice(1);
     if (rest.length > 0 && rest[0].trim().startsWith("{")) {
       params = JSON.parse(rest[0]);
       if (rest[1] !== undefined && /^\d+$/.test(rest[1])) {

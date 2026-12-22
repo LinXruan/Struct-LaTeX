@@ -17,7 +17,11 @@ import {
   executeSmartBackspace,
   SmartBackspaceOptions,
 } from "./editor/smartBackspace";
-import { createSmartInputExtension, SmartInputProvider } from "./editor/smartInput";
+import {
+  createSmartInputKeydownExtension,
+  createSmartInputTextExtension,
+  SmartInputProvider,
+} from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
 import { VisualEditorFocusBridge } from "./editor/visual/visualEditorFocusBridge";
 import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
@@ -124,9 +128,10 @@ export default class StructLatexPlugin extends Plugin {
     };
 
     this.editorExtensions.push(
+      createSmartInputKeydownExtension(smartInputProvider),
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
       createSmartBackspaceExtension(backspaceOptions),
-      createSmartInputExtension(smartInputProvider),
+      createSmartInputTextExtension(smartInputProvider),
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,
         isArrowEntryEnabled: () => this.settings.visualMathArrowEntry,

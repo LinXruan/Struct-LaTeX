@@ -6,6 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import { findMathRegion } from "../../src/editor/mathRegion";
 import { VisualBridgeConfig, VisualEditSession } from "../../src/editor/visual/visualEditSession";
+import { VisualKeyboardController } from "../../src/editor/visual/visualKeyboardController";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { compileRules } from "../../src/input/ruleCompiler";
 
@@ -138,5 +139,143 @@ describe("VisualEditSession — Inline Math Closing Dollar Exit", () => {
     const block = createSessionHarness("$$\nx\n$$", 4, true);
     block.session.commitTextInput("$", false);
     assert.equal(block.getState().doc.toString(), "$$\nx$\n$$");
+  });
+
+  it("expands Space-confirmed rules on IME whole-word commits in visual math mode", () => {
+    const rules = [
+      {
+        id: "confirm-space-alpha",
+        name: "Space confirm alpha",
+        group: "test",
+        type: "text" as const,
+        enabled: true,
+        scope: "math" as const,
+        triggerMode: "confirm" as const,
+        confirmKey: "Space",
+        trigger: "alp",
+        replacement: "\\alpha",
+      },
+      ...createDefaultRules("zh"),
+    ];
+    let state = EditorState.create({
+      doc: "$x + $",
+      selection: { anchor: 5 },
+      extensions: [language.of(createSingleMathLanguage(false))],
+    });
+    const view = {
+      get state() {
+        return state;
+      },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    } as unknown as EditorView;
+
+    const region = findMathRegion(state, 5);
+    assert.ok(region);
+    const compiled = compileRules(rules);
+    const session = new VisualEditSession(
+      view,
+      { region, source: state.doc.sliceString(region.contentFrom, region.contentTo), stops: [] },
+      {
+        getParseAmbiguousBars: () => true,
+        smartInput: {
+          isEnabled: () => true,
+          getCompiledRules: () => compiled,
+          getDialect: () => "latex",
+        },
+        smartJumps: [],
+        smartBackspace: { isEnabled: () => true, getTriggerRules: () => [] },
+      }
+    );
+
+    session.commitTextInput("alp ", false);
+    assert.equal(state.doc.toString(), "$x + \\alpha$");
+  });
+
+  it("prioritizes Tab confirm rules ahead of smartJump in VisualKeyboardController, then falls through", () => {
+    const rules = [
+      {
+        id: "confirm-tab-alpha",
+        name: "Tab confirm alpha",
+        group: "test",
+        type: "text" as const,
+        enabled: true,
+        scope: "math" as const,
+        triggerMode: "confirm" as const,
+        confirmKey: "Tab",
+        trigger: "alp",
+        replacement: "\\alpha",
+      },
+    ];
+    let state = EditorState.create({
+      doc: "$alp$",
+      selection: { anchor: 4 },
+      extensions: [language.of(createSingleMathLanguage(false))],
+    });
+    const view = {
+      get state() {
+        return state;
+      },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    } as unknown as EditorView;
+
+    const region = findMathRegion(state, 4);
+    assert.ok(region);
+    const compiled = compileRules(rules);
+    let returnedFocus = false;
+    const controller = new VisualKeyboardController(
+      view,
+      { region, source: state.doc.sliceString(region.contentFrom, region.contentTo), stops: [] },
+      null,
+      {
+        getParseAmbiguousBars: () => true,
+        smartInput: {
+          isEnabled: () => true,
+          getCompiledRules: () => compiled,
+          getDialect: () => "latex",
+        },
+        smartJumps: [
+          {
+            mode: "rightSingle",
+            defaultKeybind: "Tab",
+            isEnabled: () => true,
+            getKeybind: () => "Tab",
+            getParseAmbiguousBars: () => true,
+          },
+        ],
+        smartBackspace: { isEnabled: () => true, getTriggerRules: () => [] },
+      },
+      () => {
+        returnedFocus = true;
+      }
+    );
+
+    const makeTab = (key = "Tab") =>
+      ({
+        key,
+        code: "Tab",
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        isComposing: false,
+        preventDefault() {},
+        stopPropagation() {},
+      }) as unknown as KeyboardEvent;
+
+    // 1st Tab expands `alp` -> `\alpha` without jumping out
+    controller.handleKeydown(makeTab("Tab"));
+    assert.equal(state.doc.toString(), "$\\alpha$");
+    assert.equal(returnedFocus, false);
+
+    // 2nd Tab (Android `Unidentified` + code="Tab") has no confirm match -> jumps out & returns focus
+    controller.handleKeydown(makeTab("Unidentified"));
+    assert.equal(returnedFocus, true);
+    assert.equal(state.selection.main.head, 9);
   });
 });

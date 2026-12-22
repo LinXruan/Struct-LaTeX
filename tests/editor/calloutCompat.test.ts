@@ -6,7 +6,7 @@ import { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import {
   extractBlockquotePrefix,
-  flattenMultilineInsertForBlockquote,
+  flattenMultilineInsert,
   getBlockquoteDepth,
   getLineBlockquoteInfo,
   isLineInBlockquote,
@@ -25,7 +25,7 @@ import {
   findMathRegion,
 } from "../../src/editor/mathRegion";
 import { executeSmartBackspace } from "../../src/editor/smartBackspace";
-import { SmartInputProvider, tryExecuteSmartInputAuto } from "../../src/editor/smartInput";
+import { SmartInputProvider, tryExecuteSmartInputText } from "../../src/editor/smartInput";
 import {
   executeSmartJump,
   resolveMathBlockExit,
@@ -296,34 +296,34 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     assert.equal(maskContinuationQuotePrefixes("\n> x\n> y", 0), "\n> x\n> y");
 
     // Symmetric trimming inside outer `$$...$$` regardless of cursorOffset
-    assert.deepEqual(flattenMultilineInsertForBlockquote("$$\n\n$$", 3), {
+    assert.deepEqual(flattenMultilineInsert("$$\n\n$$", 3), {
       insert: "$$$$",
       cursorOffset: 2,
     });
-    assert.deepEqual(flattenMultilineInsertForBlockquote("$$\nx\n$$", 0), {
+    assert.deepEqual(flattenMultilineInsert("$$\nx\n$$", 0), {
       insert: "$$x$$",
       cursorOffset: 0,
     });
-    assert.deepEqual(flattenMultilineInsertForBlockquote("$$\nx\n$$", 7), {
+    assert.deepEqual(flattenMultilineInsert("$$\nx\n$$", 7), {
       insert: "$$x$$",
       cursorOffset: 5,
     });
-    assert.deepEqual(flattenMultilineInsertForBlockquote("$$\nx\n$$", 4), {
+    assert.deepEqual(flattenMultilineInsert("$$\nx\n$$", 4), {
       insert: "$$x$$",
       cursorOffset: 3,
     });
-    assert.deepEqual(flattenMultilineInsertForBlockquote("$$\n  x  \n$$", 5), {
+    assert.deepEqual(flattenMultilineInsert("$$\n  x  \n$$", 5), {
       insert: "$$x$$",
       cursorOffset: 2,
     });
 
-    const flattenedMatb = flattenMultilineInsertForBlockquote("\\begin{bmatrix}\n\n\\end{bmatrix}", 16);
+    const flattenedMatb = flattenMultilineInsert("\\begin{bmatrix}\n\n\\end{bmatrix}", 16);
     assert.deepEqual(flattenedMatb, {
       insert: "\\begin{bmatrix}  \\end{bmatrix}",
       cursorOffset: 16,
     });
 
-    const flattenedMb22 = flattenMultilineInsertForBlockquote(
+    const flattenedMb22 = flattenMultilineInsert(
       "\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}",
       18
     );
@@ -461,22 +461,22 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
 
     // 1st `$` -> `> $|$`, 2nd `$` -> `> $$|$$`, 3rd `$` ignored
     const step1 = makeMockView("> [!note]\n> ", "> [!note]\n> ".length);
-    assert.equal(tryExecuteSmartInputAuto(step1.view, step1.getState().selection.main.head, "$", provider), true);
+    assert.equal(tryExecuteSmartInputText(step1.view, step1.getState().selection.main.head, "$", provider), true);
     assert.equal(step1.getState().doc.toString(), "> [!note]\n> $$");
-    assert.equal(tryExecuteSmartInputAuto(step1.view, step1.getState().selection.main.head, "$", provider), true);
+    assert.equal(tryExecuteSmartInputText(step1.view, step1.getState().selection.main.head, "$", provider), true);
     assert.equal(step1.getState().doc.toString(), "> [!note]\n> $$$$");
-    assert.equal(tryExecuteSmartInputAuto(step1.view, step1.getState().selection.main.head, "$", provider), false);
+    assert.equal(tryExecuteSmartInputText(step1.view, step1.getState().selection.main.head, "$", provider), false);
 
     // List-nested quote `- > $|$` upgrades to `- > $$|$$`
     const listStep = makeMockView("- > $$", "- > $".length);
-    assert.equal(tryExecuteSmartInputAuto(listStep.view, listStep.getState().selection.main.head, "$", provider), true);
+    assert.equal(tryExecuteSmartInputText(listStep.view, listStep.getState().selection.main.head, "$", provider), true);
     assert.equal(listStep.getState().doc.toString(), "- > $$$$");
 
     // Multiline matrix `mb22` inside quote flattens cleanly
     const mbDoc = "> [!note]\n> $$mb2$$";
     const mbPos = mbDoc.indexOf("mb2") + 3;
     const mbView = makeMockView(mbDoc, mbPos);
-    assert.equal(tryExecuteSmartInputAuto(mbView.view, mbPos, "2", provider), true);
+    assert.equal(tryExecuteSmartInputText(mbView.view, mbPos, "2", provider), true);
     assert.equal(mbView.getState().doc.toString(), "> [!note]\n> $$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$");
 
     // Structural delete and jump inside Callout
@@ -806,16 +806,16 @@ describe("Real Obsidian Nested HyperMD Container & Lazy Continuation Regression 
     // Lazy continuation line: 1st `$` -> `$|$`, 2nd `$` -> `$$|$$` (single-line, no `\n\n` split)
     const lazyDoc = "> [!note] Title\n> first line\n";
     const lazyView = makeMockView(lazyDoc, lazyDoc.length);
-    assert.equal(tryExecuteSmartInputAuto(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
+    assert.equal(tryExecuteSmartInputText(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
     assert.equal(lazyView.getState().doc.toString(), "> [!note] Title\n> first line\n$$");
-    assert.equal(tryExecuteSmartInputAuto(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
+    assert.equal(tryExecuteSmartInputText(lazyView.view, lazyView.getState().selection.main.head, "$", provider), true);
     assert.equal(lazyView.getState().doc.toString(), "> [!note] Title\n> first line\n$$$$");
 
     // Multiline matrix `mb22` on lazy continuation line flattens cleanly
     const mbLazyDoc = "> [!note] Title\n> first line\n$$mb2$$";
     const mbLazyPos = mbLazyDoc.indexOf("mb2") + 3;
     const mbLazyView = makeMockView(mbLazyDoc, mbLazyPos);
-    assert.equal(tryExecuteSmartInputAuto(mbLazyView.view, mbLazyPos, "2", provider), true);
+    assert.equal(tryExecuteSmartInputText(mbLazyView.view, mbLazyPos, "2", provider), true);
     assert.equal(
       mbLazyView.getState().doc.toString(),
       "> [!note] Title\n> first line\n$$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$"

@@ -1,17 +1,22 @@
 import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Extension, Prec } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, ViewUpdate } from "@codemirror/view";
 import { buildRuleContext } from "../input/contextBuilder";
-import { expandPlatformComboVariants, keyboardEventToCombo } from "../input/keybindUtils";
+import {
+  expandPlatformComboVariants,
+  keyboardEventToCombo,
+  textCharToConfirmKey,
+} from "../input/keybindUtils";
 import { CompiledRuleSet } from "../input/ruleCompiler";
 import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
 import {
-  flattenMultilineInsertForBlockquote,
+  flattenMultilineInsert,
   getLineBlockquoteInfo,
   isPosInBlockquote,
+  isPosInMarkdownTable,
 } from "./blockquoteContext";
-import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
+import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
 
 const CHORD_TIMEOUT_MS = 1200;
 
@@ -29,17 +34,43 @@ interface PendingChord {
   expiresAt: number;
 }
 
-function buildContextPair(state: EditorState, pos: number, key: string, parseAmbiguousBars: boolean) {
+export interface SmartInputEdit {
+  from: number;
+  to: number;
+  insert: string;
+  anchor: number;
+}
+
+interface ResolvedTextMatch {
+  pendingText: string;
+  action: ResolvedRuleAction;
+  analyzed: AnalyzedMathBlock | null;
+}
+
+function isSurrogatePair(text: string): boolean {
+  if (text.length !== 2) return false;
+  const hi = text.charCodeAt(0);
+  const lo = text.charCodeAt(1);
+  return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
+}
+
+function buildContextPair(
+  state: EditorState,
+  pos: number,
+  key: string,
+  parseAmbiguousBars: boolean,
+  extraBefore = ""
+) {
   const inCode = isInCodeOrFrontmatter(state, pos);
   const analyzed = inCode ? null : getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
   const line = state.doc.lineAt(pos);
-  const lineBefore = state.doc.sliceString(line.from, pos);
+  const lineBefore = state.doc.sliceString(line.from, pos) + extraBefore;
   const lineAfter = state.doc.sliceString(pos, line.to);
 
   const mathCtx = analyzed
     ? buildRuleContext({
         key,
-        before: analyzed.tree.source.slice(0, pos - analyzed.region.contentFrom),
+        before: analyzed.tree.source.slice(0, pos - analyzed.region.contentFrom) + extraBefore,
         after: analyzed.tree.source.slice(pos - analyzed.region.contentFrom),
         inMath: true,
         inBlockMath: analyzed.region.isBlock,
@@ -60,31 +91,78 @@ function buildContextPair(state: EditorState, pos: number, key: string, parseAmb
     relPos: analyzed ? pos - analyzed.region.contentFrom : 0,
   });
 
-  return { math: mathCtx, line: lineCtx };
+  return { math: mathCtx, line: lineCtx, analyzed };
 }
 
-function dispatchInputAction(
-  view: EditorView,
-  pos: number,
-  pendingKeyLength: number,
-  action: ResolvedRuleAction
-): void {
-  const docDeleteBefore = Math.max(0, action.replaceLength - pendingKeyLength);
-  const from = Math.max(0, pos - docDeleteBefore);
-  const to = Math.min(view.state.doc.length, pos + action.deleteAfter);
-  const fromLine = view.state.doc.lineAt(from);
-  const quotePrefixLen = getLineBlockquoteInfo(fromLine.text).prefixLen;
-  const inBlockquoteContent =
-    (quotePrefixLen > 0 && from >= fromLine.from + quotePrefixLen) ||
-    (quotePrefixLen === 0 && isPosInBlockquote(view.state, from));
-  const effective = inBlockquoteContent
-    ? flattenMultilineInsertForBlockquote(action.insert, action.cursorOffset)
-    : { insert: action.insert, cursorOffset: action.cursorOffset };
-  const anchor = from + effective.cursorOffset;
+/**
+ * Returns true when `[from, to]` stays strictly inside a single-line constrained container:
+ * inline `$...$` math content, a Markdown blockquote/callout, or a Markdown table row.
+ * Delimiter-spanning upgrades (e.g. `$|$` -> `$$\n\n$$`) cross `contentFrom`/`contentTo`
+ * and are naturally unaffected.
+ */
+export function mustStaySingleLine(
+  state: EditorState,
+  from: number,
+  to: number,
+  analyzed: AnalyzedMathBlock | null
+): boolean {
+  if (
+    analyzed &&
+    !analyzed.region.isBlock &&
+    from >= analyzed.region.contentFrom &&
+    to <= analyzed.region.contentTo
+  ) {
+    return true;
+  }
 
+  const fromLine = state.doc.lineAt(from);
+  const quotePrefixLen = getLineBlockquoteInfo(fromLine.text).prefixLen;
+  if (
+    (quotePrefixLen > 0 && from >= fromLine.from + quotePrefixLen) ||
+    (quotePrefixLen === 0 && isPosInBlockquote(state, from))
+  ) {
+    return true;
+  }
+
+  return isPosInMarkdownTable(state, from);
+}
+
+function computeSmartInputEdit(
+  baseState: EditorState,
+  pos: number,
+  pendingText: string,
+  action: ResolvedRuleAction,
+  analyzed: AnalyzedMathBlock | null,
+  alreadyInDocLen = 0,
+  targetDocLength = baseState.doc.length
+): SmartInputEdit {
+  const pendingLen = pendingText.length;
+  const docDeleteBefore = Math.max(0, action.replaceLength - pendingLen);
+  const unmatchedPrefix =
+    action.replaceLength < pendingLen ? pendingText.slice(0, pendingLen - action.replaceLength) : "";
+
+  const from = Math.max(0, pos - docDeleteBefore);
+  const baseTo = Math.min(baseState.doc.length, pos + action.deleteAfter);
+  const to = Math.min(targetDocLength, pos + alreadyInDocLen + action.deleteAfter);
+
+  const rawInsert = unmatchedPrefix + action.insert;
+  const rawCursor = unmatchedPrefix.length + action.cursorOffset;
+  const effective = mustStaySingleLine(baseState, from, baseTo, analyzed)
+    ? flattenMultilineInsert(rawInsert, rawCursor)
+    : { insert: rawInsert, cursorOffset: rawCursor };
+
+  return {
+    from,
+    to,
+    insert: effective.insert,
+    anchor: from + effective.cursorOffset,
+  };
+}
+
+function dispatchSmartInputEdit(view: EditorView, edit: SmartInputEdit): void {
   view.dispatch({
-    changes: { from, to, insert: effective.insert },
-    selection: { anchor },
+    changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    selection: { anchor: edit.anchor },
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
     userEvent: "struct-latex.input",
@@ -94,37 +172,88 @@ function dispatchInputAction(
 const sharedPendingChords = new WeakMap<EditorView, PendingChord>();
 
 /**
- * Evaluates auto-trigger smart input rules at `pos` for incoming `text` and dispatches
- * the matched atomic rewrite. Shared by CM6 `inputHandler` and visual math input proxy.
+ * Purely evaluates incoming text (single char, confirm char, or IME whole-word commit)
+ * against character confirm-key rules first, then auto-trigger rules.
  */
-export function tryExecuteSmartInputAuto(
+export function resolveSmartInputText(
+  state: EditorState,
+  pos: number,
+  text: string,
+  provider: SmartInputProvider
+): ResolvedTextMatch | null {
+  if (!provider.isEnabled() || text.length === 0) return null;
+  if (state.readOnly || state.selection.ranges.length > 1) return null;
+
+  const compiled = provider.getCompiledRules();
+  const dialect = provider.getDialect();
+  const parseBars = provider.getParseAmbiguousBars?.() ?? true;
+
+  const lastChar = text[text.length - 1];
+  const confirmKey = textCharToConfirmKey(lastChar);
+  if (confirmKey && compiled.confirmRulesByKey.has(confirmKey)) {
+    const prefix = text.slice(0, -1);
+    const ctxPair = buildContextPair(state, pos, "", parseBars, prefix);
+    const confirmMatch = evaluateConfirmKey(
+      compiled,
+      ctxPair,
+      confirmKey,
+      dialect,
+      provider.onJsError
+    );
+    if (confirmMatch) {
+      return {
+        pendingText: text,
+        analyzed: ctxPair.analyzed,
+        action: {
+          ...confirmMatch.action,
+          replaceLength: confirmMatch.action.replaceLength + 1,
+        },
+      };
+    }
+  }
+
+  const isPair = isSurrogatePair(text);
+  const extraBefore = isPair ? "" : text.slice(0, -1);
+  const key = isPair ? text : lastChar;
+  const ctxPair = buildContextPair(state, pos, key, parseBars, extraBefore);
+  const autoMatch = evaluateAutoInput(compiled, ctxPair, dialect, provider.onJsError);
+  if (!autoMatch) return null;
+
+  return {
+    pendingText: text,
+    analyzed: ctxPair.analyzed,
+    action: autoMatch.action,
+  };
+}
+
+/**
+ * Evaluates incoming text against confirm-key and auto-trigger smart input rules at `pos`
+ * and dispatches the matched atomic rewrite. Shared by CM6 `inputHandler` and visual math proxy.
+ */
+export function tryExecuteSmartInputText(
   view: EditorView,
   pos: number,
   text: string,
   provider: SmartInputProvider
 ): boolean {
-  if (!provider.isEnabled()) return false;
-  const { state } = view;
-  if (state.readOnly || view.composing) return false;
-  if (state.selection.ranges.length > 1) return false;
-  if (text.length === 0 || text.length > 2) return false;
+  if (view.composing) return false;
+  const resolved = resolveSmartInputText(view.state, pos, text, provider);
+  if (!resolved) return false;
 
-  const ctxPair = buildContextPair(state, pos, text, provider.getParseAmbiguousBars?.() ?? true);
-  const match = evaluateAutoInput(
-    provider.getCompiledRules(),
-    ctxPair,
-    provider.getDialect(),
-    provider.onJsError
+  const edit = computeSmartInputEdit(
+    view.state,
+    pos,
+    resolved.pendingText,
+    resolved.action,
+    resolved.analyzed
   );
-  if (!match) return false;
-
-  dispatchInputAction(view, pos, text.length, match.action);
+  dispatchSmartInputEdit(view, edit);
   return true;
 }
 
 /**
  * Evaluates hotkey, confirm-key, and chord smart input rules for `event`.
- * Shared by CM6 `domEventHandlers` and visual math input proxy.
+ * Shared by CM6 `domEventHandlers` and visual math keyboard controller.
  */
 export function tryExecuteSmartInputKeydown(
   event: KeyboardEvent,
@@ -145,6 +274,7 @@ export function tryExecuteSmartInputKeydown(
 
   const compiled = provider.getCompiledRules();
   const dialect = provider.getDialect();
+  const parseBars = provider.getParseAmbiguousBars?.() ?? true;
   const now = Date.now();
   const pending = sharedPendingChords.get(view);
 
@@ -157,12 +287,7 @@ export function tryExecuteSmartInputKeydown(
     }
     if (now <= pending.expiresAt) {
       const prefixVariants = expandPlatformComboVariants(pending.prefix, provider.isMac);
-      const ctxPair = buildContextPair(
-        state,
-        sel.head,
-        "",
-        provider.getParseAmbiguousBars?.() ?? true
-      );
+      const ctxPair = buildContextPair(state, sel.head, "", parseBars);
       for (const prefix of prefixVariants) {
         for (const step of comboVariants) {
           const chordMatch = evaluateHotkey(
@@ -175,7 +300,10 @@ export function tryExecuteSmartInputKeydown(
           if (chordMatch) {
             event.preventDefault();
             event.stopPropagation();
-            dispatchInputAction(view, sel.head, 0, chordMatch.action);
+            dispatchSmartInputEdit(
+              view,
+              computeSmartInputEdit(state, sel.head, "", chordMatch.action, ctxPair.analyzed)
+            );
             return true;
           }
         }
@@ -191,19 +319,17 @@ export function tryExecuteSmartInputKeydown(
     return false;
   }
 
-  const ctxPair = buildContextPair(
-    state,
-    sel.head,
-    "",
-    provider.getParseAmbiguousBars?.() ?? true
-  );
+  const ctxPair = buildContextPair(state, sel.head, "", parseBars);
 
   for (const key of singleHotkeyKeys) {
     const hotkeyMatch = evaluateHotkey(compiled, ctxPair, key, dialect, provider.onJsError);
     if (hotkeyMatch) {
       event.preventDefault();
       event.stopPropagation();
-      dispatchInputAction(view, sel.head, 0, hotkeyMatch.action);
+      dispatchSmartInputEdit(
+        view,
+        computeSmartInputEdit(state, sel.head, "", hotkeyMatch.action, ctxPair.analyzed)
+      );
       return true;
     }
   }
@@ -213,7 +339,10 @@ export function tryExecuteSmartInputKeydown(
     if (confirmMatch) {
       event.preventDefault();
       event.stopPropagation();
-      dispatchInputAction(view, sel.head, 0, confirmMatch.action);
+      dispatchSmartInputEdit(
+        view,
+        computeSmartInputEdit(state, sel.head, "", confirmMatch.action, ctxPair.analyzed)
+      );
       return true;
     }
   }
@@ -228,21 +357,74 @@ export function tryExecuteSmartInputKeydown(
   return false;
 }
 
-export function createSmartInputExtension(provider: SmartInputProvider): Extension {
-  const autoInputHandler = Prec.highest(
-    EditorView.inputHandler.of((view, from, to, text) => {
-      if (from !== to) return false;
-      return tryExecuteSmartInputAuto(view, from, text, provider);
-    })
+function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvider): void {
+  if (!update.docChanged || update.view.composing || update.state.readOnly) return;
+  if (!provider.isEnabled()) return;
+  if (update.state.selection.ranges.length > 1 || !update.state.selection.main.empty) return;
+
+  const isComposeCommit = update.transactions.some(
+    (tr) => tr.isUserEvent("input.type.compose") && !tr.isUserEvent("struct-latex.input")
+  );
+  if (!isComposeCommit) return;
+
+  let insertFrom = -1;
+  let inserted = "";
+  let changeCount = 0;
+  update.changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
+    changeCount++;
+    if (fromA === toA) {
+      insertFrom = fromA;
+      inserted = ins.toString();
+    }
+  });
+  if (changeCount !== 1 || insertFrom < 0 || inserted.length === 0) return;
+  if (update.state.selection.main.head !== insertFrom + inserted.length) return;
+
+  const resolved = resolveSmartInputText(update.startState, insertFrom, inserted, provider);
+  if (!resolved) return;
+
+  const expectedDoc = update.state.doc;
+  const edit = computeSmartInputEdit(
+    update.startState,
+    insertFrom,
+    resolved.pendingText,
+    resolved.action,
+    resolved.analyzed,
+    inserted.length,
+    expectedDoc.length
   );
 
-  const keydownHandler = Prec.highest(
+  queueMicrotask(() => {
+    if (update.view.state.doc !== expectedDoc) return;
+    dispatchSmartInputEdit(update.view, edit);
+  });
+}
+
+export function createSmartInputKeydownExtension(provider: SmartInputProvider): Extension {
+  return Prec.highest(
     EditorView.domEventHandlers({
       keydown(event, view) {
         return tryExecuteSmartInputKeydown(event, view, provider);
       },
     })
   );
+}
 
-  return [autoInputHandler, keydownHandler];
+export function createSmartInputTextExtension(provider: SmartInputProvider): Extension {
+  const inputExt = Prec.highest(
+    EditorView.inputHandler.of((view, from, to, text) => {
+      if (from !== to) return false;
+      return tryExecuteSmartInputText(view, from, text, provider);
+    })
+  );
+
+  const composeFallbackExt = EditorView.updateListener.of((update) => {
+    handleComposeCommitUpdate(update, provider);
+  });
+
+  return [inputExt, composeFallbackExt];
+}
+
+export function createSmartInputExtension(provider: SmartInputProvider): Extension {
+  return [createSmartInputKeydownExtension(provider), createSmartInputTextExtension(provider)];
 }

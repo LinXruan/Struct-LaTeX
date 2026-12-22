@@ -14,7 +14,7 @@ import { spawn, spawnSync } from "child_process";
 import readline from "readline";
 import { fileURLToPath } from "url";
 
-const BRIDGE_VERSION = "2.7";
+const BRIDGE_VERSION = "2.8";
 const LINT_BASELINE_RULES = new Set([
   "src/input/validation.ts|error|@typescript-eslint/no-implied-eval",
   "src/input/validation.ts|error|obsidianmd/rule-custom-message",
@@ -518,6 +518,7 @@ function runPowerShell(script, timeoutSec, cwd = ROOT_DIR) {
   const header = [
     PS_INFO.isPwsh7 ? "$ErrorActionPreference = 'Stop'" : "$ErrorActionPreference = 'Continue'",
     "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8",
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
     "$OutputEncoding = [System.Text.Encoding]::UTF8",
   ];
@@ -1386,6 +1387,148 @@ async function executeAction(req) {
     return;
   }
 
+  if (action === "git_commit") {
+    const rawMsg =
+      typeof params.message_b64 === "string" && params.message_b64.trim()
+        ? Buffer.from(params.message_b64.trim(), "base64").toString("utf8").trim()
+        : typeof params.message === "string"
+          ? params.message.trim()
+          : "";
+    if (!rawMsg) {
+      writeStatusAndResponse({
+        id,
+        action,
+        commandLabel: "git commit (empty message)",
+        status: "rejected",
+        exitCode: 1,
+        durationMs: 0,
+        summary: "git_commit 缺少提交信息 (message / message_b64)",
+        rawOutput: "拒绝执行：请提供 params.message 或 params.message_b64。",
+      });
+      return;
+    }
+    if (/\?{4,}/.test(rawMsg)) {
+      writeStatusAndResponse({
+        id,
+        action,
+        commandLabel: "git commit (garbled message)",
+        status: "rejected",
+        exitCode: 1,
+        durationMs: 0,
+        summary: "拒绝提交：检测到疑似乱码 (????)，请改用 --file / --b64 / message_b64",
+        rawOutput: `拒绝执行：提交信息疑似被终端代码页破坏为问号：\n${rawMsg}`,
+      });
+      return;
+    }
+
+    const stageAll = Boolean(params.all);
+    const files = Array.isArray(params.files)
+      ? params.files.map((f) => sanitizeRelativeFile(f)).filter(Boolean)
+      : [];
+    if (Array.isArray(params.files) && files.length !== params.files.length) {
+      writeStatusAndResponse({
+        id,
+        action,
+        commandLabel: "git commit (invalid files)",
+        status: "rejected",
+        exitCode: 1,
+        durationMs: 0,
+        summary: "git_commit 包含非法相对路径",
+        rawOutput: `拒绝执行：params.files 包含非法相对路径：${JSON.stringify(params.files)}`,
+      });
+      return;
+    }
+
+    const amend = Boolean(params.amend);
+    const label = `git commit${amend ? " --amend" : ""} (${stageAll ? "-A" : files.length > 0 ? `${files.length} files` : "staged"})`;
+    writeStatusAndResponse({
+      id,
+      action,
+      commandLabel: label,
+      status: "running",
+      exitCode: null,
+      durationMs: 0,
+      summary: `正在执行 ${label}...`,
+      rawOutput: "(running)",
+    });
+
+    const startedAt = Date.now();
+    const outputs = [];
+    if (stageAll) {
+      const addRes = await runProcess("git", ["add", "-A"], { shell: false, timeoutSec });
+      if (addRes.output) outputs.push(addRes.output);
+      if (addRes.exitCode !== 0) {
+        writeStatusAndResponse({
+          id,
+          action,
+          commandLabel: label,
+          status: addRes.timedOut ? "timeout" : "failed",
+          exitCode: addRes.exitCode,
+          durationMs: Date.now() - startedAt,
+          summary: `git add -A FAIL(${addRes.exitCode})`,
+          rawOutput: outputs.join("\n"),
+        });
+        return;
+      }
+    } else if (files.length > 0) {
+      const addRes = await runProcess("git", ["add", "--", ...files], { shell: false, timeoutSec });
+      if (addRes.output) outputs.push(addRes.output);
+      if (addRes.exitCode !== 0) {
+        writeStatusAndResponse({
+          id,
+          action,
+          commandLabel: label,
+          status: addRes.timedOut ? "timeout" : "failed",
+          exitCode: addRes.exitCode,
+          durationMs: Date.now() - startedAt,
+          summary: `git add FAIL(${addRes.exitCode})`,
+          rawOutput: outputs.join("\n"),
+        });
+        return;
+      }
+    }
+
+    const tmpMsgPath = join(CONSOLE_DIR, `.git_commit_msg_${process.pid}.tmp`);
+    let commitRes;
+    try {
+      writeFileSync(tmpMsgPath, rawMsg + "\n", "utf8");
+      const commitArgs = ["commit"];
+      if (amend) commitArgs.push("--amend");
+      commitArgs.push("-F", tmpMsgPath);
+      commitRes = await runProcess("git", commitArgs, { shell: false, timeoutSec });
+    } finally {
+      try {
+        if (existsSync(tmpMsgPath)) unlinkSync(tmpMsgPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    if (commitRes.output) outputs.push(commitRes.output);
+
+    if (commitRes.exitCode === 0) {
+      const logRes = await runProcess("git", ["log", "-n", "2", "--oneline"], { shell: false, timeoutSec: 15 });
+      const stRes = await runProcess("git", ["status", "--short"], { shell: false, timeoutSec: 15 });
+      if (logRes.output) outputs.push("---GIT-LOG---\n" + logRes.output.trim());
+      if (stRes.output.trim()) outputs.push("---GIT-STATUS---\n" + stRes.output.trim());
+    }
+
+    const durationMs = Date.now() - startedAt;
+    const status = commitRes.timedOut ? "timeout" : commitRes.exitCode === 0 ? "success" : "failed";
+    const firstLogLine = commitRes.exitCode === 0 ? (outputs.find((s) => s.startsWith("---GIT-LOG---"))?.split("\n")[1] || "OK") : `FAIL(${commitRes.exitCode})`;
+    writeStatusAndResponse({
+      id,
+      action,
+      commandLabel: label,
+      status,
+      exitCode: commitRes.exitCode,
+      durationMs,
+      summary: `git_commit ${firstLogLine} (${durationMs}ms)`,
+      rawOutput: outputs.join("\n"),
+    });
+    console.log(`\n[完成] git_commit exit=${commitRes.exitCode} (${durationMs}ms)`);
+    return;
+  }
+
   const commandMap = {
     typecheck: "npm run typecheck",
     test: "npm test",
@@ -1472,7 +1615,7 @@ async function executeAction(req) {
       exitCode: 1,
       durationMs: 0,
       summary: `未知 action: ${action || "(空，请使用 action 而非 cmd)"}`,
-      rawOutput: `未知的 action: "${action}"。可用: ping, restart, batch, history, typecheck, test, lint, build, verify, git_info, git_diff, deploy_pc, obs_status, obs_launch, obs_reload, obs_inspect, obs_shot, obs_eval, obs_run, obs_cmd, obs_clean, ps, custom`,
+      rawOutput: `未知的 action: "${action}"。可用: ping, restart, batch, history, typecheck, test, lint, build, verify, git_info, git_diff, git_commit, deploy_pc, obs_status, obs_launch, obs_reload, obs_inspect, obs_shot, obs_eval, obs_run, obs_cmd, obs_clean, ps, custom`,
     });
     console.log(`[拒绝] 未知 action: ${action}`);
     return;
@@ -1657,7 +1800,7 @@ function bootstrap() {
   console.log(`状态摘要: ${STATUS_PATH}`);
   console.log(`详细输出: ${RESPONSE_PATH}`);
   console.log(`审计记录: ${HISTORY_PATH}`);
-  console.log("预设动作: ping, restart, batch, history, typecheck, test, lint, build, verify, git_info, git_diff, deploy_pc");
+  console.log("预设动作: ping, restart, batch, history, typecheck, test, lint, build, verify, git_info, git_diff, git_commit, deploy_pc");
   console.log("真机调试: obs_status, obs_launch, obs_reload, obs_inspect, obs_shot, obs_run, obs_cmd, obs_clean");
   console.log("通用通道: ps (优先 pwsh 7.x 免确认 + 高危黑名单拦截), custom (强制人工确认)");
   console.log("按 Ctrl+C 可随时停止。等待 Gemini 写入指令...\n");
