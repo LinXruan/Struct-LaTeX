@@ -7,6 +7,10 @@ main.js
 # Local reference materials, promo workflow, personal scripts, and internal docs
 sources/
 promo/
-tools/
+tools/*
+!tools/gemini-console/
+tools/gemini-console/*
+!tools/gemini-console/*.mjs
+!tools/gemini-console/*.bat
 HANDOVER.md
 REQUIRMENT.md

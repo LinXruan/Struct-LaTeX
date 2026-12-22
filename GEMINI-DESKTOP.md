@@ -1,4 +1,4 @@
-# Gemini Desktop 工作模式与间接控制台说明 (v2.6)
+# Gemini Desktop 工作模式与间接控制台说明 (v2.7)
 
 当 Gemini 运行在仅具备本地文件读写权限的桌面模式时，通过本地桥接器 `tools/gemini-console/` 间接执行预设验证指令与 PowerShell 命令。
 
@@ -9,9 +9,9 @@
 ## 2. Gemini 省 Token 调用协议
 
 1. **首选一键调用（1 条命令完成发包 + 轮询 + 回读）**：
-   - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify skip=lint`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）；`skip` / `only` / `args` 键会自动按逗号拆分为数组，`timeout_sec` 默认 `90`（范围 `5~300`）。
+   - 简单参数（免 PowerShell 引号转义）：`node tools/gemini-console/call.mjs <action> [key=value ...] [timeout_sec]`（如 `call.mjs verify deploy=true`、`call.mjs history limit=5`、`call.mjs obs_reload skip_build=true`）；`skip` / `only` / `args` 键会自动按逗号拆分为数组，`timeout_sec` 默认 `90`（范围 `5~300`）。
    - 复杂 JSON / `batch` / 多行 `ps`：`@' ... '@ | node tools/gemini-console/call.mjs --stdin`（亦支持 `--json '<request_json>'`）。
-   - 自动生成唯一 `id`、原子写入 `request.json`、每 `120ms` 轮询 `status.json`，一到终态即刻输出 `status.json`（仅在 `need_read_response: true` 时附带输出 `response.md`）。
+   - 自动通过 `call.lock` 排他排队（防并发覆盖，过期或死进程自动解锁）、生成唯一 `id`、原子写入 `request.json`、每 `120ms` 轮询 `status.json`，一到终态即刻输出 `status.json`（仅在 `need_read_response: true` 时附带输出 `response.md`）。
 2. **拆步调用（备选）**：
    - 手动写入 `tools/gemini-console/request.json`（含唯一 `id`），再用 `node tools/gemini-console/wait.mjs <request_id> [timeout_sec]` 等待终态，或直接读取 `status.json` / `response.md`（完整长日志在 `last_full.log`）。
    - 凡 `need_read_response: false`（成功态的 `ping` / `restart` / `typecheck` / `test` / `lint` / `build` / `verify` / `deploy_pc` / `obs_reload` / `obs_clean`、健康的 `obs_status` / `obs_launch` / `obs_shot`、传 `brief: true` 的 `obs_inspect`、结果 JSON ≤140 字符的 `obs_eval`、全绿 `obs_run`），直接采信 `status.json` 的 `summary`，**无需读 `response.md`**。
@@ -38,9 +38,9 @@
 | `history` | 查询最近审计记录 | `params: { "limit": 10 }`（1~50），从 `history.jsonl` 返回最近执行记录 |
 | `typecheck` | `npm run typecheck` | TypeScript 类型检查（成功时极简回传） |
 | `test` | `npm test` | 全量自动化单测（自动汇总通过/失败数） |
-| `lint` | `npm run lint` | ESLint 检查 |
+| `lint` | `npm run lint` | ESLint 检查（自动比对已知 2E/1W 基线，零新增即静默通过） |
 | `build` | `npm run build` | 生产构建并汇报 `main.js` 大小与时间 |
-| `verify` | `typecheck` → `test` → `lint` → `build` | 支持 `params: { "skip": ["lint"], "only": [...], "continue_on_error": true }`，分步刷新状态，默认遇错即停 |
+| `verify` | `typecheck` → `test` → `lint` → `build`（可选 `deploy_pc`） | 支持 `params: { "deploy": true, "skip": [...], "only": [...], "continue_on_error": true }`，基线零新增时全链路静默通过 |
 | `git_info` | `git status --short` + `git log -n 15 --oneline` | 查看改动与最新 `BUILD_TAG` / `PLAN_<n>` 流水号 |
 | `git_diff` | `git diff --stat` 或单文件 diff | 可传 `"params": { "file": "src/main.ts", "staged": true }` |
 | `deploy_pc` | `tools\deploy_pc.bat --no-pause` | 部署到本机 Obsidian 测试库；可传 `"params": { "skip_build": true }` |
@@ -48,7 +48,7 @@
 ### Obsidian 真机自动化调试指令（`tools/obs-debug/cli.mjs`，100% 本地 CDP，不抢鼠标）
 | `action` | 参数示例 | 说明 |
 | :--- | :--- | :--- |
-| `obs_status` | `{}` | 检查测试库、插件、冲突与产物同步；健康时将关键指标压入 `summary` 并免读 `response.md` |
+| `obs_status` | `{}` | 检查测试库、插件、冲突与产物同步；健康或 9222 未连上（自动区分 `running_without_9222` / `obsidian_not_running`）时均压缩进 `summary` 并免读 `response.md` |
 | `obs_launch` | `{ "restart": false }` | 启动带本机 CDP 端口 `9222` 的 Obsidian（成功时在 `summary` 返回端口/PID 并免读 `response.md`） |
 | `obs_reload` | `{ "skip_build": true }` | 部署并热重载 `struct-latex`（成功时免读 `response.md`） |
 | `obs_inspect` | `{ "no_syntax": false, "brief": false }` | 获取光标/选区、焦点、双渲染与拉长光标诊断 JSON；传 `brief: true` 时仅看 `summary` 免读 `response.md` |
