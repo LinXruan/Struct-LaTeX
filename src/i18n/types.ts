@@ -70,6 +70,10 @@ export interface I18nMessages {
   "settings.special.parseAmbiguousBars.desc": string;
   "settings.special.autoSizeParens.name": string;
   "settings.special.autoSizeParens.desc": string;
+  "settings.special.autoSizeParens.both": string;
+  "settings.special.autoSizeParens.shrink": string;
+  "settings.special.autoSizeParens.expand": string;
+  "settings.special.autoSizeParens.off": string;
   "settings.special.inlineMathPreview.name": string;
   "settings.special.inlineMathPreview.desc": string;
   "settings.special.inlineMathPreview.above": string;

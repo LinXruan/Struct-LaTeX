@@ -3,24 +3,37 @@ import { describe, it } from "node:test";
 import {
   applyAutoDelimEditsToCursor,
   applyAutoDelimEditsToString,
-  resolveAutoParenUpgrades,
+  AutoDelimDirection,
+  resolveAutoDelimSizing,
 } from "../../src/parser/autoDelimResolver";
 import { buildMathTree } from "../../src/parser/builder";
 import { MathParseOptions } from "../../src/parser/types";
 
 const CARET = "▮";
 
-function runAutoParen(exprWithCaret: string, options?: MathParseOptions): string {
+function runAutoDelim(
+  exprWithCaret: string,
+  direction: AutoDelimDirection,
+  options?: MathParseOptions
+): string {
   const relPos = exprWithCaret.indexOf(CARET);
   assert.notEqual(relPos, -1, `Missing caret marker in: ${exprWithCaret}`);
   const source = exprWithCaret.slice(0, relPos) + exprWithCaret.slice(relPos + CARET.length);
   const tree = buildMathTree(source, options);
-  const edits = resolveAutoParenUpgrades(tree, relPos);
+  const edits = resolveAutoDelimSizing(tree, relPos, direction);
   if (edits.length === 0) return exprWithCaret;
 
-  const upgraded = applyAutoDelimEditsToString(source, edits);
+  const resized = applyAutoDelimEditsToString(source, edits);
   const nextPos = applyAutoDelimEditsToCursor(edits, relPos);
-  return upgraded.slice(0, nextPos) + CARET + upgraded.slice(nextPos);
+  return resized.slice(0, nextPos) + CARET + resized.slice(nextPos);
+}
+
+function runAutoParen(exprWithCaret: string, options?: MathParseOptions): string {
+  return runAutoDelim(exprWithCaret, "expand", options);
+}
+
+function runAutoShrink(exprWithCaret: string, options?: MathParseOptions): string {
+  return runAutoDelim(exprWithCaret, "shrink", options);
 }
 
 describe("Auto Paren Sizing Resolver — Tall Symbols, Nesting & Transparent Bridging", () => {
@@ -155,5 +168,47 @@ describe("Auto Paren Sizing Resolver — Tall Symbols, Nesting & Transparent Bri
     assert.equal(runAutoParen("[0, \\sum▮)"), "[0, \\sum▮)");
     assert.equal(runAutoParen("(0, \\sum▮]"), "(0, \\sum▮]");
     assert.equal(runAutoParen("(\\sum▮"), "(\\sum▮");
+  });
+});
+
+describe("Auto Delim Sizing Resolver — Auto-Shrink, Nesting & Safety Guards", () => {
+  it("shrinks flat \\left(...\\right), \\left|...\\right|, \\left\\|...\\right\\| and spaced forms", () => {
+    assert.equal(runAutoShrink("\\left(x + y▮\\right)"), "(x + y▮)");
+    assert.equal(runAutoShrink("\\left(▮\\right)"), "(▮)");
+    assert.equal(runAutoShrink("\\left(x\\right)▮"), "(x)▮");
+    assert.equal(runAutoShrink("\\left|x▮\\right|"), "|x▮|");
+    assert.equal(runAutoShrink("\\left\\|x▮\\right\\|"), "\\|x▮\\|");
+    assert.equal(runAutoShrink("\\left ( x▮ \\right )"), "( x▮ )");
+    assert.equal(runAutoShrink("\\left|x▮\\right|", { parseAmbiguousBars: false }), "|x▮|");
+  });
+
+  it("preserves outer \\left when nested inner shrinks and shrinks outer once inner is removed", () => {
+    assert.equal(runAutoShrink("\\left(\\left(x▮\\right)\\right)"), "\\left((x▮)\\right)");
+    assert.equal(runAutoShrink("\\left(\\left|x▮\\right|\\right)"), "\\left(|x▮|\\right)");
+    assert.equal(runAutoShrink("\\left(\\left\\|x▮\\right\\|\\right)"), "\\left(\\|x▮\\|\\right)");
+    assert.equal(runAutoShrink("\\left(▮\\right)"), "(▮)");
+  });
+
+  it("keeps tall content, non-ancestor siblings/children, asymmetric/manual delims, and caret-inside-delim untouched", () => {
+    assert.equal(runAutoShrink("\\left(\\frac{a}{b}▮\\right)"), "\\left(\\frac{a}{b}▮\\right)");
+    assert.equal(runAutoShrink("\\left(\\sum x_i▮\\right)"), "\\left(\\sum x_i▮\\right)");
+    assert.equal(runAutoShrink("\\left(\\sqrt{\\frac{1}{2}}▮\\right)"), "\\left(\\sqrt{\\frac{1}{2}}▮\\right)");
+    assert.equal(
+      runAutoShrink("\\left(\\begin{bmatrix}1\\end{bmatrix}▮\\right)"),
+      "\\left(\\begin{bmatrix}1\\end{bmatrix}▮\\right)"
+    );
+    assert.equal(runAutoShrink("\\left(x\\right) + \\left(y▮\\right)"), "\\left(x\\right) + (y▮)");
+    assert.equal(runAutoShrink("\\left(\\left(x\\right) + y▮\\right)"), "\\left(\\left(x\\right) + y▮\\right)");
+    assert.equal(runAutoShrink("\\left(a, b▮\\right]"), "\\left(a, b▮\\right]");
+    assert.equal(runAutoShrink("\\left. x▮ \\right|"), "\\left. x▮ \\right|");
+    assert.equal(runAutoShrink("\\bigl(x▮\\bigr)"), "\\bigl(x▮\\bigr)");
+    assert.equal(runAutoShrink("\\text{\\left(x▮\\right)}"), "\\text{\\left(x▮\\right)}");
+    assert.equal(runAutoShrink("\\lef▮t(x\\right)"), "\\lef▮t(x\\right)");
+    assert.equal(runAutoShrink("\\left(x\\rig▮ht)"), "\\left(x\\rig▮ht)");
+  });
+
+  it("isolates expand vs shrink directions strictly", () => {
+    assert.equal(runAutoDelim("\\left(x▮\\right)", "expand"), "\\left(x▮\\right)");
+    assert.equal(runAutoDelim("(\\sum▮)", "shrink"), "(\\sum▮)");
   });
 });

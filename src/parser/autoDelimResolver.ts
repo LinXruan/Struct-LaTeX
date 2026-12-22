@@ -1,5 +1,7 @@
 import { AtomObject, BracketObject, LatexObject, MathTree, WordObject } from "./types";
 
+export type AutoDelimDirection = "expand" | "shrink" | "both";
+
 export interface AutoDelimEdit {
   from: number;
   to: number;
@@ -48,45 +50,78 @@ const TALL_CMD_BRACKETS = new Set([
   "\\substack",
 ]);
 
-interface AutoDelimSpec {
-  close: string;
-  leftInsert: string;
-  rightInsert: string;
+interface AutoDelimPair {
+  readonly plainOpen: string;
+  readonly plainClose: string;
+  readonly leftDelim: string;
+  readonly rightDelim: string;
 }
+
+const NORM_PAIR: AutoDelimPair = {
+  plainOpen: "\\|",
+  plainClose: "\\|",
+  leftDelim: "\\|",
+  rightDelim: "\\|",
+};
+
+const AUTO_DELIM_PAIRS: readonly AutoDelimPair[] = [
+  { plainOpen: "(", plainClose: ")", leftDelim: "(", rightDelim: ")" },
+  { plainOpen: "|", plainClose: "|", leftDelim: "|", rightDelim: "|" },
+  NORM_PAIR,
+];
 
 interface MatchedAutoDelim {
-  obj: BracketObject;
-  spec: AutoDelimSpec;
+  state: "plain" | "sized";
+  pair: AutoDelimPair;
 }
-
-const AUTO_DELIM_SPECS: ReadonlyMap<string, AutoDelimSpec> = new Map([
-  ["(", { close: ")", leftInsert: "\\left(", rightInsert: "\\right)" }],
-  ["|", { close: "|", leftInsert: "\\left|", rightInsert: "\\right|" }],
-  ["\\|", { close: "\\|", leftInsert: "\\left\\|", rightInsert: "\\right\\|" }],
-  ["∥", { close: "∥", leftInsert: "\\left\\|", rightInsert: "\\right\\|" }],
-]);
 
 function isTallLeaf(obj: WordObject | AtomObject): boolean {
   if (TALL_WORD_COMMANDS.has(obj.text)) return true;
   return obj.dependents.some((dep) => dep.kind === "word" && dep.text === "\\limits");
 }
 
-function matchAutoDelimSpec(
+function stripDelimPrefix(raw: string, prefix: "\\left" | "\\right"): string | null {
+  if (!raw.startsWith(prefix)) return null;
+  return raw.slice(prefix.length).replace(/^[ \t]+/, "");
+}
+
+function matchAutoDelim(
   obj: BracketObject,
   source: string,
   inTextMode: boolean
-): AutoDelimSpec | null {
+): MatchedAutoDelim | null {
   if (inTextMode || obj.subtype !== "delim" || obj.slots.length !== 1) return null;
   const slot = obj.slots[0];
   if (slot.textMode) return null;
 
-  const spec = AUTO_DELIM_SPECS.get(source.slice(slot.openFrom, slot.openCoreTo));
-  if (!spec || source.slice(slot.bodyTo, slot.closeTo) !== spec.close) return null;
-  return spec;
+  const openText = source.slice(slot.openFrom, slot.openCoreTo);
+  const closeText = source.slice(slot.bodyTo, slot.closeTo);
+
+  if (openText === "∥" && closeText === "∥") {
+    return { state: "plain", pair: NORM_PAIR };
+  }
+
+  for (const pair of AUTO_DELIM_PAIRS) {
+    if (openText === pair.plainOpen && closeText === pair.plainClose) {
+      return { state: "plain", pair };
+    }
+  }
+
+  const leftDelim = stripDelimPrefix(openText, "\\left");
+  const rightDelim = stripDelimPrefix(closeText, "\\right");
+  if (leftDelim !== null && rightDelim !== null) {
+    for (const pair of AUTO_DELIM_PAIRS) {
+      if (leftDelim === pair.leftDelim && rightDelim === pair.rightDelim) {
+        return { state: "sized", pair };
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
- * Checks whether a list of sibling objects inside `(...)` contains any tall operator/structure
+ * Checks whether a list of sibling objects inside a delimiter contains any tall operator/structure
  * or nested visible delimiter, bridging transparently through non-tall commands (`\mathbb`, `\sqrt`),
  * bare groups (`{...}`), and scripts (`_{...}`, `^{...}`) while skipping `textMode` slots.
  */
@@ -113,14 +148,18 @@ export function hasTallOrNestedContent(children: readonly LatexObject[]): boolea
   return false;
 }
 
-function collectUpgradesInList(
+function collectSizingEditsInList(
   list: readonly LatexObject[],
   relPos: number,
   source: string,
   inTextMode: boolean,
   forceSubtree: boolean,
-  out: MatchedAutoDelim[]
+  direction: AutoDelimDirection,
+  out: AutoDelimEdit[]
 ): void {
+  const allowExpand = direction === "expand" || direction === "both";
+  const allowShrink = direction === "shrink" || direction === "both";
+
   for (let i = 0; i < list.length; i++) {
     const obj = list[i];
     if (obj.kind !== "bracket") continue;
@@ -128,38 +167,48 @@ function collectUpgradesInList(
     const coversCursor = obj.coreFrom < relPos && relPos <= obj.coreTo;
     if (!forceSubtree && !coversCursor) continue;
 
-    const spec = matchAutoDelimSpec(obj, source, inTextMode);
-    if (spec && hasTallOrNestedContent(obj.slots[0].children)) {
-      out.push({ obj, spec });
+    const matched = matchAutoDelim(obj, source, inTextMode);
+    if (matched) {
+      const slot = obj.slots[0];
+      if (matched.state === "plain" && allowExpand) {
+        if (hasTallOrNestedContent(slot.children)) {
+          out.push({ from: slot.openFrom, to: slot.openCoreTo, insert: `\\left${matched.pair.leftDelim}` });
+          out.push({ from: slot.bodyTo, to: slot.closeTo, insert: `\\right${matched.pair.rightDelim}` });
+        }
+      } else if (matched.state === "sized" && allowShrink && coversCursor) {
+        const cursorInsideDelim =
+          (relPos > slot.openFrom && relPos < slot.openCoreTo) ||
+          (relPos > slot.bodyTo && relPos < slot.closeTo);
+        if (!cursorInsideDelim && !hasTallOrNestedContent(slot.children)) {
+          out.push({ from: slot.openFrom, to: slot.openCoreTo, insert: matched.pair.plainOpen });
+          out.push({ from: slot.bodyTo, to: slot.closeTo, insert: matched.pair.plainClose });
+        }
+      }
     }
 
-    const nextForce = forceSubtree || (spec !== null && coversCursor);
+    const nextForce = forceSubtree || (allowExpand && matched !== null && coversCursor);
     for (const slot of obj.slots) {
       const slotTextMode = inTextMode || Boolean(slot.textMode);
       if (slotTextMode) continue;
-      collectUpgradesInList(slot.children, relPos, source, slotTextMode, nextForce, out);
+      collectSizingEditsInList(slot.children, relPos, source, slotTextMode, nextForce, direction, out);
     }
   }
 }
 
 /**
- * Resolves all plain `(...)`, `|...|`, `\|...\|`, and `∥...∥` delimiters around `relPos`
- * (and any nested candidates inside them) that should auto-upgrade to `\left...\right`,
- * returning edits sorted in ascending offset order.
+ * Resolves auto-sizing edits for symmetric `(...)`, `|...|`, `\|...\|` (and legacy `∥...∥`
+ * on expand) delimiters around `relPos`, returning edits sorted in ascending offset order.
  */
-export function resolveAutoParenUpgrades(tree: MathTree, relPos: number): AutoDelimEdit[] {
+export function resolveAutoDelimSizing(
+  tree: MathTree,
+  relPos: number,
+  direction: AutoDelimDirection = "both"
+): AutoDelimEdit[] {
   if (relPos <= 0 || relPos > tree.source.length) return [];
 
-  const matchedDelims: MatchedAutoDelim[] = [];
-  collectUpgradesInList(tree.roots, relPos, tree.source, false, false, matchedDelims);
-  if (matchedDelims.length === 0) return [];
-
   const edits: AutoDelimEdit[] = [];
-  for (const { obj, spec } of matchedDelims) {
-    const slot = obj.slots[0];
-    edits.push({ from: slot.openFrom, to: slot.openCoreTo, insert: spec.leftInsert });
-    edits.push({ from: slot.bodyTo, to: slot.closeTo, insert: spec.rightInsert });
-  }
+  collectSizingEditsInList(tree.roots, relPos, tree.source, false, false, direction, edits);
+  if (edits.length === 0) return [];
 
   edits.sort((a, b) => a.from - b.from);
   return edits;
@@ -176,6 +225,8 @@ export function applyAutoDelimEditsToCursor(
   for (const edit of edits) {
     if (edit.to <= relPos) {
       shift += edit.insert.length - (edit.to - edit.from);
+    } else if (edit.from < relPos) {
+      return edit.from + shift + edit.insert.length;
     }
   }
   return relPos + shift;

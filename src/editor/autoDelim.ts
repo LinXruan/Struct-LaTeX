@@ -1,52 +1,60 @@
 import { isolateHistory } from "@codemirror/commands";
-import { Extension, Transaction } from "@codemirror/state";
+import { Extension } from "@codemirror/state";
 import { EditorView, ViewUpdate } from "@codemirror/view";
+import { AutoSizeParensMode } from "../input/types";
 import {
   applyAutoDelimEditsToCursor,
-  resolveAutoParenUpgrades,
+  AutoDelimDirection,
+  resolveAutoDelimSizing,
 } from "../parser/autoDelimResolver";
 import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
 
 export const AUTO_DELIM_USER_EVENT = "struct-latex.auto-delim";
 
 export interface AutoParenSizeOptions {
-  isEnabled: () => boolean;
+  getMode: () => AutoSizeParensMode;
   getParseAmbiguousBars?: () => boolean;
 }
 
-function isEligibleInputTransaction(tr: Transaction): boolean {
-  if (!tr.docChanged) return false;
-  if (tr.isUserEvent(AUTO_DELIM_USER_EVENT)) return false;
-  if (tr.isUserEvent("input.type.compose")) return false;
-  return tr.isUserEvent("struct-latex.input") || tr.isUserEvent("input");
-}
-
-function shouldInspectUpdate(update: ViewUpdate, options: AutoParenSizeOptions): boolean {
-  if (!options.isEnabled()) return false;
-  if (!update.docChanged || update.view.composing || update.state.readOnly) return false;
+function resolveUpdateDirection(
+  update: ViewUpdate,
+  mode: AutoSizeParensMode
+): AutoDelimDirection | null {
+  if (mode === "off") return null;
+  if (!update.docChanged || update.view.composing || update.state.readOnly) return null;
 
   const { selection } = update.state;
-  if (selection.ranges.length !== 1 || !selection.main.empty) return false;
+  if (selection.ranges.length !== 1 || !selection.main.empty) return null;
 
-  let hasInputTr = false;
+  let hasInput = false;
+  let hasDelete = false;
   for (const tr of update.transactions) {
     if (tr.isUserEvent(AUTO_DELIM_USER_EVENT) || tr.isUserEvent("input.type.compose")) {
-      return false;
+      return null;
     }
-    if (isEligibleInputTransaction(tr)) {
-      hasInputTr = true;
+    if (!tr.docChanged) continue;
+    if (tr.isUserEvent("struct-latex.input") || tr.isUserEvent("input")) {
+      hasInput = true;
+    } else if (tr.isUserEvent("delete")) {
+      hasDelete = true;
     }
   }
-  return hasInputTr;
+
+  const canExpand = hasInput && (mode === "both" || mode === "expand");
+  const canShrink = hasDelete && (mode === "both" || mode === "shrink");
+  if (!canExpand && !canShrink) return null;
+  if (canExpand && canShrink) return "both";
+  return canExpand ? "expand" : "shrink";
 }
 
 /**
- * Automatically upgrades enclosing plain `(...)` to `\left(...\right)` in a dedicated
- * isolated history step when an input transaction introduces tall symbols or nested delimiters.
+ * Automatically expands plain `(...)`, `|...|`, `\|...\|` to `\left...\right` on input
+ * transactions and shrinks them back on delete transactions in a dedicated isolated history step.
  */
 export function createAutoParenSizeExtension(options: AutoParenSizeOptions): Extension {
   return EditorView.updateListener.of((update) => {
-    if (!shouldInspectUpdate(update, options)) return;
+    const direction = resolveUpdateDirection(update, options.getMode());
+    if (!direction) return;
 
     const { state, view } = update;
     const pos = state.selection.main.head;
@@ -58,7 +66,7 @@ export function createAutoParenSizeExtension(options: AutoParenSizeOptions): Ext
 
     const contentFrom = analyzed.region.contentFrom;
     const relPos = pos - contentFrom;
-    const edits = resolveAutoParenUpgrades(analyzed.tree, relPos);
+    const edits = resolveAutoDelimSizing(analyzed.tree, relPos, direction);
     if (edits.length === 0) return;
 
     const changes = edits.map((edit) => ({

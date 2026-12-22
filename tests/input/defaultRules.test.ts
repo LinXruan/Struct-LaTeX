@@ -278,7 +278,7 @@ describe("Official Default Rules — JS Rules & Non-Matrix Input Flows", () => {
     assert.equal(simulateTyping("l[)", "latex"), "\\left[▮\\right)");
     assert.equal(simulateTyping(";(", "latex"), "(▮)");
     assert.equal(simulateTyping("lv2", "latex"), "\\left\\Vert ▮ \\right\\Vert_{2}");
-    assert.equal(simulateTyping("nvp", "unicode"), "∥ ▮ ∥_{p}");
+    assert.equal(simulateTyping("nvp", "unicode"), "\\| ▮ \\|_{p}");
 
     assert.equal(simulateTyping("/", "latex"), "\\frac{▮}{}");
     assert.equal(simulateTyping("nsq", "latex"), "\\sqrt[▮]{}");

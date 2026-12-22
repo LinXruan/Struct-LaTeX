@@ -145,7 +145,7 @@ export default class StructLatexPlugin extends Plugin {
         },
       }),
       createAutoParenSizeExtension({
-        isEnabled: () => this.settings.autoSizeParens,
+        getMode: () => this.settings.autoSizeParens,
         getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
       }),
       createOddBarHighlightExtension({

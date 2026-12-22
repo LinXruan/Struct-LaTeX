@@ -41,7 +41,7 @@ const LATEX_CMD_TO_UNICODE: ReadonlyMap<string, string> = new Map([
   // Operators, relations, sets, logic, dots, arrows
   ["\\cap", "∩"], ["\\cup", "∪"], ["\\cdot", "·"], ["\\pm", "±"], ["\\mp", "∓"],
   ["\\times", "×"], ["\\div", "÷"], ["\\circ", "∘"], ["\\oplus", "⊕"], ["\\otimes", "⊗"],
-  ["\\angle", "∠"], ["\\parallel", "∥"], ["\\land", "∧"], ["\\lor", "∨"],
+  ["\\angle", "∠"], ["\\land", "∧"], ["\\lor", "∨"],
   ["\\therefore", "∴"], ["\\because", "∵"], ["\\sim", "∼"], ["\\nsim", "≁"],
   ["\\cong", "≅"], ["\\simeq", "≃"], ["\\approx", "≈"], ["\\ne", "≠"], ["\\neq", "≠"],
   ["\\equiv", "≡"], ["\\triangleq", "≜"], ["\\le", "≤"], ["\\leq", "≤"],
@@ -53,9 +53,9 @@ const LATEX_CMD_TO_UNICODE: ReadonlyMap<string, string> = new Map([
   ["\\uparrow", "↑"], ["\\downarrow", "↓"], ["\\leftrightarrow", "↔"],
   ["\\Rightarrow", "⇒"], ["\\implies", "⇒"], ["\\Leftarrow", "⇐"],
   ["\\Leftrightarrow", "⇔"], ["\\iff", "⇔"], ["\\mapsto", "↦"],
-  // Standalone delimiters (never applied inside \left / \right tokens)
+  // Standalone delimiters (never applied inside \left / \right tokens; intentionally excludes \| / \Vert / \parallel because MathJax renders Unicode ∥ abnormally short)
   ["\\langle", "⟨"], ["\\rangle", "⟩"], ["\\lfloor", "⌊"], ["\\rfloor", "⌋"],
-  ["\\lceil", "⌈"], ["\\rceil", "⌉"], ["\\|", "∥"], ["\\Vert", "∥"],
+  ["\\lceil", "⌈"], ["\\rceil", "⌉"],
 ]);
 
 const UNICODE_TO_LATEX_CMD: ReadonlyMap<string, string> = new Map([

@@ -192,17 +192,26 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(DEFAULT_PLUGIN_SETTINGS.smartJumpLeftMultiEnabled, true);
     assert.equal(DEFAULT_PLUGIN_SETTINGS.smartJumpLeftMultiKey, "");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.parseAmbiguousBars, true);
-    assert.equal(DEFAULT_PLUGIN_SETTINGS.autoSizeParens, true);
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.autoSizeParens, "both");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreview, "below");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.rainbowBracketsEnabled, true);
     assert.equal(
       DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors,
       "D98A16,AC65ED,2B8CEE,1FA662,E05896,12A4AE"
     );
+    assert.equal(normalizePluginSettings({ autoSizeParens: true as unknown as "both" }).autoSizeParens, "both");
+    assert.equal(normalizePluginSettings({ autoSizeParens: false as unknown as "off" }).autoSizeParens, "off");
+    assert.equal(normalizePluginSettings({ autoSizeParens: "shrink" }).autoSizeParens, "shrink");
+    assert.equal(normalizePluginSettings({ autoSizeParens: "expand" }).autoSizeParens, "expand");
+    assert.equal(normalizePluginSettings({ autoSizeParens: "invalid" as unknown as "both" }).autoSizeParens, "both");
     assert.ok(t("settings.special.parseAmbiguousBars.name", undefined, "zh").includes("双竖线"));
     assert.ok(t("settings.special.parseAmbiguousBars.name", undefined, "en").includes("Bar"));
-    assert.ok(t("settings.special.autoSizeParens.name", undefined, "zh").includes("小括号"));
-    assert.ok(t("settings.special.autoSizeParens.name", undefined, "en").includes("Parentheses"));
+    assert.ok(t("settings.special.autoSizeParens.name", undefined, "zh").includes("括号"));
+    assert.ok(t("settings.special.autoSizeParens.name", undefined, "en").includes("Brackets"));
+    assert.equal(t("settings.special.autoSizeParens.both", undefined, "zh"), "自动伸缩");
+    assert.equal(t("settings.special.autoSizeParens.shrink", undefined, "zh"), "仅自动缩小");
+    assert.equal(t("settings.special.autoSizeParens.expand", undefined, "zh"), "仅自动放大");
+    assert.equal(t("settings.special.autoSizeParens.off", undefined, "zh"), "关闭功能");
     assert.ok(t("settings.special.inlineMathPreview.name", undefined, "zh").includes("行内公式"));
     assert.ok(t("settings.special.inlineMathPreview.name", undefined, "en").includes("Inline Math"));
     assert.ok(t("settings.special.rainbow.enable.name", undefined, "zh").includes("彩虹括号"));

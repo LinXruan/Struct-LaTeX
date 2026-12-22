@@ -1,6 +1,6 @@
 import { resolveFeatureKeybind } from "../input/keybindUtils";
 import { TriggerCategory } from "../input/triggerTypes";
-import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "../input/types";
+import { AutoSizeParensMode, DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "../input/types";
 import { normalizeRainbowColors } from "../parser/rainbowResolver";
 import { StructuralJumpMode } from "../parser/types";
 export const SMART_JUMP_COMMAND_ID = "smart-jump";
@@ -74,6 +74,13 @@ function boolOrDefault(val: unknown, fallback: boolean): boolean {
   return typeof val === "boolean" ? val : fallback;
 }
 
+function normalizeAutoSizeParens(val: unknown, fallback: AutoSizeParensMode): AutoSizeParensMode {
+  if (val === "both" || val === "shrink" || val === "expand" || val === "off") return val;
+  if (val === true) return "both";
+  if (val === false) return "off";
+  return fallback;
+}
+
 /**
  * Normalizes a persisted `data.json` object into a complete, strictly typed `PluginSettings`
  * snapshot with safe defaults for missing, legacy, or malformed fields.
@@ -119,7 +126,7 @@ export function normalizePluginSettings(
       d.smartJumpLeftMultiKey
     ),
     parseAmbiguousBars: boolOrDefault(src.parseAmbiguousBars, d.parseAmbiguousBars),
-    autoSizeParens: boolOrDefault(src.autoSizeParens, d.autoSizeParens),
+    autoSizeParens: normalizeAutoSizeParens(src.autoSizeParens, d.autoSizeParens),
     inlineMathPreview:
       src.inlineMathPreview === "above" ||
       src.inlineMathPreview === "below" ||

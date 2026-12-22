@@ -1,12 +1,12 @@
 import { PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
-import { InlineMathPreviewPosition } from "../input/types";
+import { AutoSizeParensMode, InlineMathPreviewPosition } from "../input/types";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "157";
+export const BUILD_TAG = "158";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
 interface LogoPathDef {
@@ -68,11 +68,17 @@ export function renderSpecialSettingsPage(
   new Setting(card)
     .setName(t("settings.special.autoSizeParens.name"))
     .setDesc(t("settings.special.autoSizeParens.desc"))
-    .addToggle((toggle) =>
-      toggle.setValue(host.settings.autoSizeParens).onChange(async (v) => {
-        host.settings.autoSizeParens = v;
-        await host.saveSettings();
-      })
+    .addDropdown((dd) =>
+      dd
+        .addOption("both", t("settings.special.autoSizeParens.both"))
+        .addOption("shrink", t("settings.special.autoSizeParens.shrink"))
+        .addOption("expand", t("settings.special.autoSizeParens.expand"))
+        .addOption("off", t("settings.special.autoSizeParens.off"))
+        .setValue(host.settings.autoSizeParens)
+        .onChange(async (v) => {
+          host.settings.autoSizeParens = v as AutoSizeParensMode;
+          await host.saveSettings();
+        })
     );
 
   new Setting(card)
