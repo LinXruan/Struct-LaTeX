@@ -12,14 +12,16 @@ import { editorLivePreviewField } from "obsidian";
 import { convertSourceForMathJaxRender } from "../../input/dialectConverter";
 import { buildMathTree } from "../../parser/builder";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
-import { buildAnnotatedRenderTex, canRenderVisualTree } from "../../visual/renderTexBuilder";
+import { canRenderVisualTree } from "../../visual/renderTexBuilder";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
+import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { PassiveMathWidget } from "./passiveMathWidget";
 import { VisualBridgeConfig } from "./visualEditSession";
 import {
   createBoundaryArrowExtension,
   createVisualInteractionPlugin,
+  resolveVisualRenderTex,
 } from "./visualMathInteractions";
 import {
   PendingClickCoords,
@@ -38,7 +40,6 @@ import {
 } from "./visualRegionLocator";
 
 export const refreshVisualMathEffect = StateEffect.define<null>();
-const visualMathFallbackEffect = StateEffect.define<string>();
 export const enterVisualSourceModeEffect = StateEffect.define<VisualSourceRange>();
 
 export interface VisualMathExtensionOptions {
@@ -53,7 +54,6 @@ export interface VisualFieldValue {
   active: boolean;
   hasBlockWidget: boolean;
   region: MathRegion | null;
-  failedBlockKey: string | null;
   sourceRange: VisualSourceRange | null;
 }
 
@@ -62,7 +62,6 @@ const EMPTY_FIELD_VALUE: VisualFieldValue = {
   active: false,
   hasBlockWidget: false,
   region: null,
-  failedBlockKey: null,
   sourceRange: null,
 };
 
@@ -102,12 +101,6 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 
   getWantsFocus(view: EditorView): boolean {
     return this.wantsFocusMap.get(view) ?? false;
-  }
-
-  triggerFallback(view: EditorView, blockKey: string): void {
-    this.wantsFocusMap.set(view, false);
-    view.dispatch({ effects: visualMathFallbackEffect.of(blockKey) });
-    view.focus();
   }
 
   enterSourceMode(view: EditorView, region: MathRegion, anchorPos?: number): void {
@@ -150,8 +143,7 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 function buildPassiveBoundaryFieldValue(
   state: EditorState,
   pos: number,
-  options: VisualMathExtensionOptions,
-  failedBlockKey: string | null
+  options: VisualMathExtensionOptions
 ): VisualFieldValue {
   const candidates: MathRegion[] = [];
   const seen = new Set<number>();
@@ -163,9 +155,7 @@ function buildPassiveBoundaryFieldValue(
     seen.add(r.blockFrom);
     candidates.push(r);
   }
-  if (candidates.length === 0) {
-    return failedBlockKey ? { ...EMPTY_FIELD_VALUE, failedBlockKey } : EMPTY_FIELD_VALUE;
-  }
+  if (candidates.length === 0) return EMPTY_FIELD_VALUE;
 
   candidates.sort((a, b) => a.blockFrom - b.blockFrom);
   const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
@@ -174,14 +164,14 @@ function buildPassiveBoundaryFieldValue(
 
   for (const region of candidates) {
     const raw = state.doc.sliceString(region.contentFrom, region.contentTo);
-    const blockKey = `${region.blockFrom}:${region.blockTo}:${raw}`;
-    if (failedBlockKey === blockKey || raw.trim().length === 0) continue;
+    if (raw.trim().length === 0) continue;
 
     const tree = analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
     if (!canRenderVisualTree(tree)) continue;
 
-    const trimmed = raw.trim();
-    const tex = convertSourceForMathJaxRender(trimmed);
+    const tex = convertSourceForMathJaxRender(raw.trim());
+    if (isMathJaxLoaded() && !canRenderMathJaxTex(tex, region.isBlock)) continue;
+
     const isBlockWidget = isStandaloneBlockMath(state.doc, region);
     if (isBlockWidget) hasBlockWidget = true;
     const widget = new PassiveMathWidget(tex, region.isBlock, isBlockWidget);
@@ -190,16 +180,13 @@ function buildPassiveBoundaryFieldValue(
     );
   }
 
-  if (decos.length === 0) {
-    return failedBlockKey ? { ...EMPTY_FIELD_VALUE, failedBlockKey } : EMPTY_FIELD_VALUE;
-  }
+  if (decos.length === 0) return EMPTY_FIELD_VALUE;
 
   return {
     decorations: Decoration.set(decos),
     active: false,
     hasBlockWidget,
     region: null,
-    failedBlockKey,
     sourceRange: null,
   };
 }
@@ -208,7 +195,6 @@ function computeVisualFieldValue(
   state: EditorState,
   options: VisualMathExtensionOptions,
   runtime: VisualMathRuntime,
-  failedBlockKey: string | null,
   sourceRange: VisualSourceRange | null
 ): VisualFieldValue {
   if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
@@ -222,7 +208,7 @@ function computeVisualFieldValue(
   const region = findActiveVisualRegion(state, sel.from);
   if (!region) {
     return sel.empty
-      ? buildPassiveBoundaryFieldValue(state, sel.head, options, failedBlockKey)
+      ? buildPassiveBoundaryFieldValue(state, sel.head, options)
       : EMPTY_FIELD_VALUE;
   }
   if (!sel.empty && (sel.from < region.contentFrom || sel.to > region.contentTo)) {
@@ -230,19 +216,19 @@ function computeVisualFieldValue(
   }
 
   const source = state.doc.sliceString(region.contentFrom, region.contentTo);
-  const blockKey = `${region.blockFrom}:${region.blockTo}:${source}`;
-  if (failedBlockKey === blockKey) {
-    return { ...EMPTY_FIELD_VALUE, failedBlockKey };
-  }
-
   const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
   const tree =
     region.contentFrom === region.contentTo
       ? buildMathTree("", { parseAmbiguousBars })
       : analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
 
-  const annotated = buildAnnotatedRenderTex(tree);
-  if (!annotated.ok) return EMPTY_FIELD_VALUE;
+  const annotatedTex = resolveVisualRenderTex(tree, region.isBlock);
+  if (annotatedTex === null) {
+    return {
+      ...EMPTY_FIELD_VALUE,
+      sourceRange: { from: region.blockFrom, to: region.blockTo },
+    };
+  }
 
   const stops = collectCaretStops(tree);
   const caretStopIdx = findCaretStopIndex(stops, sel.head - region.contentFrom);
@@ -261,11 +247,10 @@ function computeVisualFieldValue(
   const widget = new VisualMathWidget({
     region,
     source,
-    annotatedTex: annotated.tex,
+    annotatedTex,
     stops,
     caretStopIdx: Math.max(0, caretStopIdx),
     selection,
-    blockKey,
     isBlockWidget,
     runtime,
   });
@@ -277,7 +262,6 @@ function computeVisualFieldValue(
     active: true,
     hasBlockWidget: isBlockWidget,
     region,
-    failedBlockKey: null,
     sourceRange: null,
   };
 }
@@ -291,10 +275,9 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const visualField = StateField.define<VisualFieldValue>({
     create(state) {
-      return computeVisualFieldValue(state, options, runtime, null, null);
+      return computeVisualFieldValue(state, options, runtime, null);
     },
     update(prev, tr) {
-      let failedBlockKey = prev.failedBlockKey;
       let sourceRange = prev.sourceRange;
       if (sourceRange && tr.docChanged) {
         sourceRange = mapVisualSourceRange(sourceRange, tr.changes);
@@ -304,14 +287,9 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
       for (const effect of tr.effects) {
         if (effect.is(refreshVisualMathEffect)) {
           forceRefresh = true;
-          failedBlockKey = null;
           sourceRange = null;
-        } else if (effect.is(visualMathFallbackEffect)) {
-          failedBlockKey = effect.value;
-          forceRefresh = true;
         } else if (effect.is(enterVisualSourceModeEffect)) {
           sourceRange = effect.value;
-          failedBlockKey = null;
           forceRefresh = true;
         }
       }
@@ -322,7 +300,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         return prev;
       }
 
-      return computeVisualFieldValue(tr.state, options, runtime, failedBlockKey, sourceRange);
+      return computeVisualFieldValue(tr.state, options, runtime, sourceRange);
     },
     provide: (f) => [
       Prec.highest(EditorView.decorations.from(f, (v) => v.decorations)),

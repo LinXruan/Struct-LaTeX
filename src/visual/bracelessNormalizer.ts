@@ -2,7 +2,6 @@ import { isKnownCommand } from "../input/commandCatalog";
 import { buildMathTree } from "../parser/builder";
 import { COMMAND_SIGNATURES, SIZED_DELIM_PREFIXES } from "../parser/commandTable";
 import { LatexObject, MathTree } from "../parser/types";
-import { isColorSwitchBracket, isRawFirstSlotCommand } from "./visualTreeModel";
 
 export interface BracelessScriptSpan {
   wordFrom: number;
@@ -114,12 +113,9 @@ function collectBracelessEdits(
         out.push({ from: slot.bodyTo, to: obj.coreTo, insert: "}" });
         continue;
       }
-      if (isColorSwitchBracket(obj)) continue;
-      const skipFirst = isRawFirstSlotCommand(obj);
       for (let s = 0; s < obj.slots.length; s++) {
-        if (skipFirst && s === 0) continue;
         const slot = obj.slots[s];
-        if (slot.textMode) continue;
+        if (slot.textMode || slot.raw) continue;
         collectBracelessEdits(slot.children, source, relPos, deferUnknown, out);
       }
       continue;
@@ -213,16 +209,10 @@ function checkPosInTextOrRaw(objects: readonly LatexObject[], relPos: number): b
   for (const obj of objects) {
     if (obj.kind !== "bracket") continue;
     if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
-    if (isColorSwitchBracket(obj)) {
-      const slot = obj.slots[0];
-      if (slot && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) return true;
-      continue;
-    }
-    const skipFirst = isRawFirstSlotCommand(obj);
     for (let s = 0; s < obj.slots.length; s++) {
       const slot = obj.slots[s];
       if (relPos < slot.bodyFrom || relPos > slot.bodyTo) continue;
-      if (slot.textMode || (skipFirst && s === 0)) return true;
+      if (slot.textMode || slot.raw) return true;
       return checkPosInTextOrRaw(slot.children, relPos);
     }
   }

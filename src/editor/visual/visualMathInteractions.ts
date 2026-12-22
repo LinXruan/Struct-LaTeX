@@ -1,10 +1,11 @@
 import { Extension, Prec, StateField, Transaction } from "@codemirror/state";
 import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
+import { MathTree } from "../../parser/types";
 import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
 import { collectCaretStops } from "../../visual/caretModel";
-import { canRenderVisualTree } from "../../visual/renderTexBuilder";
-import { ensureMathJax } from "../mathJaxCache";
+import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
+import { canRenderMathJaxTex, ensureMathJax, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
 import type {
@@ -22,6 +23,18 @@ import {
   resolveSourceEntryPos,
 } from "./visualRegionLocator";
 
+/**
+ * Builds annotated TeX for `tree` and synchronously verifies MathJax renderability when
+ * MathJax is loaded (populating the shared LRU cache). Single gatekeeper shared by
+ * click/arrow entry and `VisualMathField` widget mounting.
+ */
+export function resolveVisualRenderTex(tree: MathTree, display: boolean): string | null {
+  const annotated = buildAnnotatedRenderTex(tree);
+  if (!annotated.ok) return null;
+  if (isMathJaxLoaded() && !canRenderMathJaxTex(annotated.tex, display)) return null;
+  return annotated.tex;
+}
+
 export function enterVisualRegionAtBoundary(
   view: EditorView,
   region: MathRegion,
@@ -32,7 +45,7 @@ export function enterVisualRegionAtBoundary(
 ): boolean {
   const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
   const tree = analyzeMathRegion(view.state, region, { parseAmbiguousBars }).tree;
-  if (!canRenderVisualTree(tree)) return false;
+  if (resolveVisualRenderTex(tree, region.isBlock) === null) return false;
 
   const stops = collectCaretStops(tree);
   if (stops.length === 0) return false;
@@ -239,7 +252,7 @@ class VisualMathInteractionPlugin {
 
     const parseAmbiguousBars = this.options.bridgeConfig.getParseAmbiguousBars();
     const tree = analyzeMathRegion(this.view.state, region, { parseAmbiguousBars }).tree;
-    if (!canRenderVisualTree(tree)) {
+    if (resolveVisualRenderTex(tree, region.isBlock) === null) {
       this.resetPointerIntent(isClick);
       return;
     }

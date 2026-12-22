@@ -7,6 +7,8 @@ export type BracketSubtype =
   | "group"
   | "script";
 
+export type SlotMode = "math" | "text" | "raw";
+
 export interface Slot {
   openFrom: number;
   openCoreTo: number;
@@ -15,6 +17,7 @@ export interface Slot {
   closeTo: number;
   children: LatexObject[];
   textMode?: boolean;
+  raw?: boolean;
 }
 
 export interface TextSpan {

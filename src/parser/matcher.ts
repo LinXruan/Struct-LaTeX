@@ -68,16 +68,43 @@ function resolvePass2AmbiguousBars(
         continue;
       }
 
-      if (tok.kind === "command" && COMMAND_SIGNATURES.get(tok.text)?.textMode) {
-        const braceIdx = skipWhitespaceTokens(tokens, i + 1, endIdx);
-        const braceClose = matches.get(braceIdx);
-        if (
-          braceIdx < endIdx &&
-          tokens[braceIdx].kind === "brace_open" &&
-          braceClose !== undefined &&
-          braceClose < endIdx
-        ) {
-          i = braceClose + 1;
+      if (tok.kind === "command") {
+        const sig = COMMAND_SIGNATURES.get(tok.text);
+        if (sig && (sig.optionalMode || sig.slotModes)) {
+          let cursor = i + 1;
+          if (sig.optionalBracket) {
+            const peek = skipWhitespaceTokens(tokens, cursor, endIdx);
+            const optClose = matches.get(peek);
+            if (
+              peek < endIdx &&
+              tokens[peek].kind === "bracket_open" &&
+              optClose !== undefined &&
+              optClose < endIdx &&
+              tokens[optClose].kind === "bracket_close"
+            ) {
+              if ((sig.optionalMode ?? "math") === "math") {
+                scanLevel(peek + 1, optClose);
+              }
+              cursor = optClose + 1;
+            }
+          }
+          for (let m = 0; m < sig.mandatory; m++) {
+            const peek = skipWhitespaceTokens(tokens, cursor, endIdx);
+            const closeIdx = matches.get(peek);
+            if (
+              peek >= endIdx ||
+              tokens[peek].kind !== "brace_open" ||
+              closeIdx === undefined ||
+              closeIdx >= endIdx
+            ) {
+              break;
+            }
+            if ((sig.slotModes?.[m] ?? "math") === "math") {
+              scanLevel(peek + 1, closeIdx);
+            }
+            cursor = closeIdx + 1;
+          }
+          i = cursor;
           continue;
         }
       }

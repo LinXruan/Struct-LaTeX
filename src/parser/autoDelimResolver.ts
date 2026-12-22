@@ -141,7 +141,7 @@ export function hasTallOrNestedContent(children: readonly LatexObject[]): boolea
     }
 
     for (const slot of child.slots) {
-      if (slot.textMode) continue;
+      if (slot.textMode || slot.raw) continue;
       if (hasTallOrNestedContent(slot.children)) return true;
     }
   }
@@ -189,7 +189,7 @@ function collectSizingEditsInList(
     const nextForce = forceSubtree || (allowExpand && matched !== null && coversCursor);
     for (const slot of obj.slots) {
       const slotTextMode = inTextMode || Boolean(slot.textMode);
-      if (slotTextMode) continue;
+      if (slotTextMode || slot.raw) continue;
       collectSizingEditsInList(slot.children, relPos, source, slotTextMode, nextForce, direction, out);
     }
   }

@@ -1,11 +1,21 @@
+import { SlotMode } from "./types";
+
 export interface CommandSignature {
   /** Number of mandatory `{...}` slots */
   mandatory: number;
   /** Whether an optional `[...]` slot may precede the mandatory slot(s) */
   optionalBracket?: boolean;
-  /** Whether the last mandatory slot is plain text (disables trailing-space merging) */
-  textMode?: boolean;
+  /** Mode for the optional `[...]` slot when present (defaults to `"math"`) */
+  optionalMode?: SlotMode;
+  /** Per-slot mode for mandatory slots (defaults to `"math"`) */
+  slotModes?: readonly SlotMode[];
 }
+
+const RAW1: readonly SlotMode[] = ["raw"];
+const RAW2: readonly SlotMode[] = ["raw", "raw"];
+const RAW_MATH: readonly SlotMode[] = ["raw", "math"];
+const RAW2_MATH: readonly SlotMode[] = ["raw", "raw", "math"];
+const TEXT1: readonly SlotMode[] = ["text"];
 
 export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map([
   // Two mandatory linked slots
@@ -19,8 +29,6 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\overset", { mandatory: 2 }],
   ["\\underset", { mandatory: 2 }],
   ["\\stackrel", { mandatory: 2 }],
-  ["\\textcolor", { mandatory: 2 }],
-  ["\\color", { mandatory: 1 }],
   ["\\xrightarrow", { mandatory: 1, optionalBracket: true }],
   ["\\xleftarrow", { mandatory: 1, optionalBracket: true }],
   ["\\xRightarrow", { mandatory: 1, optionalBracket: true }],
@@ -57,12 +65,34 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\phantom", { mandatory: 1 }],
   ["\\substack", { mandatory: 1 }],
 
+  // Commands containing raw non-math arguments (color names, dimensions, CSS, labels, URLs)
+  ["\\textcolor", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
+  ["\\colorbox", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
+  ["\\fcolorbox", { mandatory: 3, optionalBracket: true, optionalMode: "raw", slotModes: RAW2_MATH }],
+  ["\\color", { mandatory: 1, optionalBracket: true, optionalMode: "raw", slotModes: RAW1 }],
+  ["\\hspace", { mandatory: 1, slotModes: RAW1 }],
+  ["\\vspace", { mandatory: 1, slotModes: RAW1 }],
+  ["\\rule", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW2 }],
+  ["\\raisebox", { mandatory: 2, slotModes: RAW_MATH }],
+  ["\\smash", { mandatory: 1, optionalBracket: true, optionalMode: "raw" }],
+  ["\\class", { mandatory: 2, slotModes: RAW_MATH }],
+  ["\\style", { mandatory: 2, slotModes: RAW_MATH }],
+  ["\\cssId", { mandatory: 2, slotModes: RAW_MATH }],
+  ["\\bbox", { mandatory: 1, optionalBracket: true, optionalMode: "raw" }],
+  ["\\href", { mandatory: 2, slotModes: RAW_MATH }],
+  ["\\enclose", { mandatory: 2, optionalBracket: true, optionalMode: "raw", slotModes: RAW_MATH }],
+  ["\\unicode", { mandatory: 1, optionalBracket: true, optionalMode: "raw", slotModes: RAW1 }],
+  ["\\require", { mandatory: 1, slotModes: RAW1 }],
+  ["\\label", { mandatory: 1, slotModes: RAW1 }],
+  ["\\ref", { mandatory: 1, slotModes: RAW1 }],
+  ["\\eqref", { mandatory: 1, slotModes: RAW1 }],
+
   // Text-mode commands (spaces inside remain ordinary visible text spaces)
-  ["\\text", { mandatory: 1, textMode: true }],
-  ["\\textrm", { mandatory: 1, textMode: true }],
-  ["\\textbf", { mandatory: 1, textMode: true }],
-  ["\\textit", { mandatory: 1, textMode: true }],
-  ["\\mbox", { mandatory: 1, textMode: true }],
+  ["\\text", { mandatory: 1, slotModes: TEXT1 }],
+  ["\\textrm", { mandatory: 1, slotModes: TEXT1 }],
+  ["\\textbf", { mandatory: 1, slotModes: TEXT1 }],
+  ["\\textit", { mandatory: 1, slotModes: TEXT1 }],
+  ["\\mbox", { mandatory: 1, slotModes: TEXT1 }],
 ]);
 
 /** Single-char delimiters valid immediately after `\left` or `\right` */

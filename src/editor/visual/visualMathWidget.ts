@@ -27,7 +27,6 @@ export interface VisualWidgetRuntime {
   clearPendingClick: (view: EditorView) => void;
   setWantsFocus: (view: EditorView, wants: boolean) => void;
   getWantsFocus: (view: EditorView) => boolean;
-  triggerFallback: (view: EditorView, blockKey: string) => void;
   enterSourceMode: (view: EditorView, region: MathRegion, anchorPos?: number) => void;
   isVisualActive: (view: EditorView) => boolean;
   isViewDestroyed: (view: EditorView) => boolean;
@@ -40,7 +39,6 @@ export interface VisualMathWidgetData {
   stops: readonly CaretStop[];
   caretStopIdx: number;
   selection: VisualWidgetSelection | null;
-  blockKey: string;
   isBlockWidget: boolean;
   runtime: VisualWidgetRuntime;
 }

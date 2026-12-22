@@ -1,11 +1,6 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "../parser/commandTable";
 import { BracketObject, LatexObject, Slot, WordObject } from "../parser/types";
 
-/** Commands whose first mandatory slot is a raw argument (e.g. color name), not visual math. */
-export const RAW_FIRST_SLOT_COMMANDS: ReadonlySet<string> = new Set([
-  "\\textcolor",
-]);
-
 /** Style/layout commands that carry no independent glyph box and are emitted unwrapped. */
 export const INVISIBLE_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
   ...POSTFIX_MODIFIER_COMMANDS,
@@ -60,10 +55,6 @@ export function isPlainSplitDelim(node: BracketObject, source: string): boolean 
   const openRaw = source.slice(slot.openFrom, slot.openCoreTo);
   const closeRaw = source.slice(slot.bodyTo, slot.closeTo);
   return !openRaw.startsWith("\\left") && !closeRaw.startsWith("\\right");
-}
-
-export function isRawFirstSlotCommand(node: BracketObject): boolean {
-  return node.subtype === "cmd" && node.name !== undefined && RAW_FIRST_SLOT_COMMANDS.has(node.name);
 }
 
 export function isAlignBreakWord(obj: LatexObject): obj is WordObject {

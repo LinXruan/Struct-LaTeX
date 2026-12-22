@@ -4,7 +4,6 @@ import {
   isAlignBreakWord,
   isEnvSeparator,
   isInvisibleModifier,
-  isRawFirstSlotCommand,
 } from "./visualTreeModel";
 
 export interface VisualSelectionRange {
@@ -163,10 +162,9 @@ export class VisualSelectionModel {
         const bracket = cur.units[i].bracket;
         if (!bracket || relPos < bracket.coreFrom || relPos > bracket.coreTo) continue;
 
-        const skipFirst = isRawFirstSlotCommand(bracket);
         for (let s = 0; s < bracket.slots.length; s++) {
-          if (skipFirst && s === 0) continue;
           const slot = bracket.slots[s];
+          if (slot.raw) continue;
           if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
             const next = this.makeSlotContainer(bracket, s);
             path.push({ container: next, viaUnitIdx: i });

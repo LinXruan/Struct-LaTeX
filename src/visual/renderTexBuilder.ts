@@ -15,7 +15,6 @@ import {
   isInvisibleModifier,
   isMiddleDelimWord,
   isPlainSplitDelim,
-  isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
   scriptMarker,
@@ -233,7 +232,6 @@ export class AnnotatedTexRenderer {
     }
 
     const cmdName = node.name ?? "";
-    const skipFirst = isRawFirstSlotCommand(node);
     let renderedSlots = "";
 
     for (let s = 0; s < node.slots.length; s++) {
@@ -241,7 +239,7 @@ export class AnnotatedTexRenderer {
       const isBracketSlot = this.source[slot.openFrom] === "[";
       const openCh = isBracketSlot ? "[" : "{";
       const closeCh = isBracketSlot ? "]" : "}";
-      if (skipFirst && s === 0) {
+      if (slot.raw) {
         renderedSlots += `${openCh}${this.source.slice(slot.bodyFrom, slot.bodyTo)}${closeCh}`;
         continue;
       }

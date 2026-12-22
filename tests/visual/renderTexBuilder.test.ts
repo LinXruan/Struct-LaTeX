@@ -241,3 +241,44 @@ test("renders \\text nested brackets/scripts, \\not compounds, sized delims, \\m
   assert.ok(cmdScript.tex.includes("_{\\class{mjx-sl-sc "));
   assert.ok(cmdScript.tex.includes("^{\\class{mjx-sl-sc "));
 });
+
+test("keeps raw non-math command slots verbatim across spacing, color, box, link, and label commands", () => {
+  const issue3 = buildAnnotatedRenderTex(
+    buildMathTree("\\begin{align}\n&可知：h=\\frac{13-1}{2}=6,\\frac{h}{2}=3\\xRightarrow{ \\hspace{2em} }\n\\end{align}")
+  );
+  assert.equal(issue3.ok, true);
+  assert.match(issue3.tex, /\\class\{mjx-sl-o mjx-sl-id-\d+\}\{\\hspace\{2em\}\}/);
+
+  const rawCases: Array<[string, string]> = [
+    ["\\hspace{ 2em }", "\\hspace{ 2em }"],
+    ["\\rule[1pt]{1em}{2pt}", "\\rule[1pt]{1em}{2pt}"],
+    ["\\textcolor[rgb]{1,0,0}{x}", "\\textcolor[rgb]{1,0,0}{\\class{"],
+    ["\\fcolorbox{red}{yellow}{x}", "\\fcolorbox{red}{yellow}{\\class{"],
+    ["\\colorbox{yellow}{x}", "\\colorbox{yellow}{\\class{"],
+    ["\\class{mycls}{x}", "\\class{mycls}{\\class{"],
+    ["\\style{color:red}{x}", "\\style{color:red}{\\class{"],
+    ["\\cssId{id_1}{x}", "\\cssId{id_1}{\\class{"],
+    ["\\bbox[5px,border:1px solid]{x}", "\\bbox[5px,border:1px solid]{\\class{"],
+    ["\\href{https://a.com/x_1}{x}", "\\href{https://a.com/x_1}{\\class{"],
+    ["\\smash[t]{\\frac{1}{2}}", "\\smash[t]{\\class{"],
+    ["\\unicode[Times]{x2014}", "\\unicode[Times]{x2014}"],
+    ["\\eqref{eq_1}", "\\eqref{eq_1}"],
+    ["\\ref{eq_1}", "\\ref{eq_1}"],
+    ["\\label{eq_1}", "\\label{eq_1}"],
+  ];
+  for (const [src, expected] of rawCases) {
+    const res = buildAnnotatedRenderTex(buildMathTree(src));
+    assert.equal(res.ok, true, `Expected ok for ${src}`);
+    assert.ok(res.tex.includes(expected), `Expected ${res.tex} to include ${expected}`);
+  }
+
+  // Bare incomplete \hspace is treated as safe literal text rather than crashing MathJax,
+  // while braceless TeX primitive `\kern 2pt` is NOT marked incomplete.
+  const bareHspace = buildAnnotatedRenderTex(buildMathTree("\\hspace"));
+  assert.equal(bareHspace.ok, true);
+  assert.ok(bareHspace.tex.includes("mjx-sl-raw"));
+
+  const bracelessKern = buildAnnotatedRenderTex(buildMathTree("a \\kern 2pt b"));
+  assert.equal(bracelessKern.ok, true);
+  assert.equal(bracelessKern.tex.includes("mjx-sl-raw"), false);
+});

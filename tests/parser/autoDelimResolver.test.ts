@@ -157,6 +157,11 @@ describe("Auto Paren Sizing Resolver — Tall Symbols, Nesting & Transparent Bri
     assert.equal(runAutoParen("(\\text{\\sum (a)}▮)"), "(\\text{\\sum (a)}▮)");
     assert.equal(runAutoParen("\\|\\text{\\sum}▮\\|"), "\\|\\text{\\sum}▮\\|");
     assert.equal(runAutoParen("\\text{(\\sum▮)}"), "\\text{(\\sum▮)}");
+    assert.equal(runAutoParen("(\\href{https://a.com/(\\sum)}{x}▮)"), "(\\href{https://a.com/(\\sum)}{x}▮)");
+    assert.equal(runAutoParen("\\href{https://a.com/(\\sum▮)}{x}"), "\\href{https://a.com/(\\sum▮)}{x}");
+    assert.equal(runAutoParen("\\textcolor{red}{|x|}▮", { parseAmbiguousBars: true }), "\\textcolor{red}{|x|}▮");
+    assert.equal(buildMathTree("\\href{https://a.com/x|y}{z}").oddBarSpans.length, 0);
+    assert.equal(buildMathTree("\\textcolor{red}{|x|}").oddBarSpans.length, 0);
     assert.equal(runAutoParen("\\left(\\sum▮\\right)"), "\\left(\\sum▮\\right)");
     assert.equal(runAutoParen("\\left|\\sum▮\\right|"), "\\left|\\sum▮\\right|");
     assert.equal(runAutoParen("\\left\\|\\sum▮\\right\\|"), "\\left\\|\\sum▮\\right\\|");

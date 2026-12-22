@@ -9,7 +9,6 @@ import {
   isInvisibleModifier,
   isMiddleDelimWord,
   isPlainSplitDelim,
-  isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
   scriptMarker,
@@ -110,11 +109,11 @@ function collectObjectTreeMarkers(
       return;
     }
     out.push(obj.subtype === "script" ? scriptMarker(obj.id) : objectMarker(obj.id));
-    const skipFirst = isRawFirstSlotCommand(obj);
     const childInEnv = obj.subtype === "env";
     for (let s = 0; s < obj.slots.length; s++) {
-      if (skipFirst && s === 0) continue;
-      collectSlotTreeMarkers(obj.slots[s], `${obj.id}:${s}`, childInEnv, source, out);
+      const slot = obj.slots[s];
+      if (slot.raw) continue;
+      collectSlotTreeMarkers(slot, `${obj.id}:${s}`, childInEnv, source, out);
     }
     return;
   }

@@ -274,15 +274,17 @@ export class VisualWidgetSession {
   }
 
   private renderMath(): void {
-    const { annotatedTex, region, blockKey, runtime } = this.data;
+    const { annotatedTex, region, runtime } = this.data;
     const seq = ++this.renderSeq;
 
     const apply = (): void => {
       if (seq !== this.renderSeq) return;
       this.contentEl.replaceChildren();
       const res = renderTexToElement(this.contentEl, annotatedTex, region.isBlock);
-      if (!res.ok || this.contentEl.querySelector("mjx-merror") !== null) {
-        queueMicrotask(() => runtime.triggerFallback(this.view, blockKey));
+      if (!res.ok || res.hasError || this.contentEl.querySelector("mjx-merror") !== null) {
+        queueMicrotask(() => {
+          if (!this.destroyed) runtime.enterSourceMode(this.view, this.data.region);
+        });
         return;
       }
 

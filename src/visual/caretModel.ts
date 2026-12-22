@@ -16,7 +16,6 @@ import {
   isInvisibleModifier,
   isMiddleDelimWord,
   isPlainSplitDelim,
-  isRawFirstSlotCommand,
   objectMarker,
   placeholderMarker,
   scriptMarker,
@@ -160,12 +159,11 @@ export class CaretStopCollector {
   }
 
   private collectBracketInner(node: BracketObject): void {
-    const skipFirst = isRawFirstSlotCommand(node);
     const inEnv = node.subtype === "env";
 
     for (let s = 0; s < node.slots.length; s++) {
-      if (skipFirst && s === 0) continue;
       const slot = node.slots[s];
+      if (slot.raw) continue;
       const slotKey = `${node.id}:${s}`;
       if (slot.textMode) {
         this.collectTextSlot(slot, slotKey);

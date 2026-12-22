@@ -202,6 +202,33 @@ test("\\textcolor skips raw color name slot 0 and enters visible body slot 1", (
   );
 });
 
+test("raw-only and multi-raw commands stay atomic for caret stops and protected from braceless normalization", () => {
+  const hspaceSrc = "a\\hspace{2em}b";
+  assert.deepEqual(
+    collectCaretStops(buildMathTree(hspaceSrc)).map((s) => s.offset),
+    [0, 1, 13, 14]
+  );
+
+  const fboxSrc = "\\fcolorbox{red}{yellow}{x}";
+  assert.deepEqual(
+    collectCaretStops(buildMathTree(fboxSrc)).map((s) => s.offset),
+    [0, 24, 25, 26]
+  );
+
+  const rawScripts = "\\label{eq_1} + \\href{https://a.com/x_y}{z_2} + \\color{red_1} w_3";
+  const rawTree = buildMathTree(rawScripts);
+  assert.equal(isPosInTextOrRawSlot(rawTree, rawScripts.indexOf("eq_1")), true);
+  assert.equal(isPosInTextOrRawSlot(rawTree, rawScripts.indexOf("x_y")), true);
+  assert.equal(isPosInTextOrRawSlot(rawTree, rawScripts.indexOf("red_1")), true);
+  assert.equal(isPosInTextOrRawSlot(rawTree, rawScripts.indexOf("z_2")), false);
+  const plan = planBracelessScriptNormalization(rawTree, rawScripts.length);
+  assert.ok(plan);
+  assert.equal(
+    applyEdits(rawScripts, plan.edits),
+    "\\label{eq_1} + \\href{https://a.com/x_y}{z_{2}} + \\color{red_1} w_{3}"
+  );
+});
+
 test("empty matrix and cases cells emit placeholder stops aligned with structural jumps", () => {
   const src = "\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}";
   const tree = buildMathTree(src);
