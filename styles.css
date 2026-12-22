@@ -1553,8 +1553,8 @@ body.struct-latex-is-dragging * {
   cursor: grab;
 }
 
-.sl-visual-handle-layer.has-selection.is-touch-handles > .sl-visual-handle-start,
-.sl-visual-handle-layer.has-selection.is-touch-handles > .sl-visual-handle-end {
+.sl-visual-handle-layer.is-focused.has-selection.is-touch-handles > .sl-visual-handle-start,
+.sl-visual-handle-layer.is-focused.has-selection.is-touch-handles > .sl-visual-handle-end {
   display: flex;
 }
 

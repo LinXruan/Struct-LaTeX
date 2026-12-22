@@ -24,6 +24,15 @@ export interface MeasuredGeometry {
   atomicBoxes?: RelativeRect[];
 }
 
+export interface MeasureVisualGeometryOptions {
+  includeAtomicBoxes?: boolean;
+}
+
+export interface ResolvedCaretRects {
+  primary: CaretRect;
+  secondary?: CaretRect;
+}
+
 function toRelativeRect(raw: DOMRect, origin: DOMRect, fontPx: number): RelativeRect {
   const left = raw.left - origin.left;
   const top = raw.top - origin.top;
@@ -117,7 +126,8 @@ function collectInlineAtomicBoxes(
 export function measureVisualGeometry(
   widgetRoot: HTMLElement,
   mathHost: HTMLElement,
-  originEl: HTMLElement = widgetRoot
+  originEl: HTMLElement = widgetRoot,
+  options?: MeasureVisualGeometryOptions
 ): MeasuredGeometry {
   const origin = originEl.getBoundingClientRect();
   const mjxEl = mathHost.querySelector("mjx-container") ?? mathHost;
@@ -126,8 +136,11 @@ export function measureVisualGeometry(
   const baseFontPx = readElementFontPx(win, mjxEl, rootFontPx);
   const contentRect = toRelativeRect(mjxEl.getBoundingClientRect(), origin, baseFontPx);
   const rects = new Map<string, RelativeRect>();
-  const atomicBoxes: RelativeRect[] = [];
-  collectInlineAtomicBoxes(mjxEl, origin, baseFontPx, win, atomicBoxes);
+  const includeAtomicBoxes = options?.includeAtomicBoxes ?? true;
+  const atomicBoxes = includeAtomicBoxes ? [] : undefined;
+  if (atomicBoxes) {
+    collectInlineAtomicBoxes(mjxEl, origin, baseFontPx, win, atomicBoxes);
+  }
 
   const nodes = mathHost.querySelectorAll(".mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph");
   for (let i = 0; i < nodes.length; i++) {
@@ -145,6 +158,41 @@ export function measureVisualGeometry(
   }
 
   return { rects, contentRect, baseFontPx, atomicBoxes };
+}
+
+function translateRelativeRect(r: RelativeRect, dx: number, dy: number): RelativeRect {
+  return {
+    left: r.left + dx,
+    right: r.right + dx,
+    top: r.top + dy,
+    bottom: r.bottom + dy,
+    width: r.width,
+    height: r.height,
+    fontPx: r.fontPx,
+  };
+}
+
+/**
+ * Shifts all relative coordinates in `geom` by `(dx, dy)` in pure O(N) arithmetic
+ * without touching the DOM or triggering layout reflow.
+ */
+export function translateMeasuredGeometry(
+  geom: MeasuredGeometry,
+  dx: number,
+  dy: number
+): MeasuredGeometry {
+  if (dx === 0 && dy === 0) return geom;
+  const rects = new Map<string, RelativeRect>();
+  for (const [key, rect] of geom.rects) {
+    rects.set(key, translateRelativeRect(rect, dx, dy));
+  }
+  const atomicBoxes = geom.atomicBoxes?.map((box) => translateRelativeRect(box, dx, dy));
+  return {
+    rects,
+    contentRect: translateRelativeRect(geom.contentRect, dx, dy),
+    baseFontPx: geom.baseFontPx,
+    atomicBoxes,
+  };
 }
 
 function resolveCaretWidth(localFontPx: number, baseFontPx: number): number {
@@ -189,18 +237,24 @@ function verticallyOverlap(a: RelativeRect, b: RelativeRect): boolean {
 }
 
 /**
- * Resolves the visual `(left, top, height, width)` caret rectangle for `stop` within `geom`.
+ * Resolves the primary caret rectangle (and optional previous-line trailing edge when `stop`
+ * straddles an inline soft-wrap break) so rendering and pointer hit-testing share one model.
  */
-export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): CaretRect {
+export function resolveCaretRects(
+  stop: CaretStop,
+  geom: MeasuredGeometry
+): ResolvedCaretRects {
   if (stop.placeholderMarker) {
     const ph = geom.rects.get(stop.placeholderMarker);
     if (ph) {
       const sized = ensureReadableHeight(ph, undefined, geom);
       return {
-        left: (ph.left + ph.right) / 2,
-        top: sized.top,
-        height: sized.height,
-        width: sized.width,
+        primary: {
+          left: (ph.left + ph.right) / 2,
+          top: sized.top,
+          height: sized.height,
+          width: sized.width,
+        },
       };
     }
   }
@@ -230,23 +284,66 @@ export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): Caret
 
     const vRef = hostRect ?? leftRects[leftRects.length - 1];
     const sized = ensureReadableHeight(vRef, rightRect, geom);
-    return { left, top: sized.top, height: sized.height, width: sized.width };
+    const leftCaret: CaretRect = {
+      left,
+      top: sized.top,
+      height: sized.height,
+      width: sized.width,
+    };
+
+    // Detect inline soft-wrap break while excluding script dependents (e.g. display `\sum_{i=1}` under-limits)
+    if (
+      !stop.placeholderMarker &&
+      rightRect &&
+      !stop.rightMarker?.startsWith("mjx-sl-sc-") &&
+      rightRect.top > leftCaret.top + leftCaret.height - 2 &&
+      rightRect.left < maxRight - 1
+    ) {
+      const rightSized = ensureReadableHeight(rightRect, undefined, geom);
+      return {
+        primary: {
+          left: rightRect.left,
+          top: rightSized.top,
+          height: rightSized.height,
+          width: rightSized.width,
+        },
+        secondary: leftCaret,
+      };
+    }
+
+    return { primary: leftCaret };
   }
 
   if (rightRect) {
     const sized = ensureReadableHeight(rightRect, undefined, geom);
-    return { left: rightRect.left, top: sized.top, height: sized.height, width: sized.width };
+    return {
+      primary: {
+        left: rightRect.left,
+        top: sized.top,
+        height: sized.height,
+        width: sized.width,
+      },
+    };
   }
 
   const fallback = geom.contentRect;
   const h = Math.max(10, Math.min(geom.baseFontPx * 1.25, fallback.height || geom.baseFontPx));
   const midY = fallback.top + fallback.height / 2;
   return {
-    left: fallback.left + fallback.width / 2,
-    top: midY - h / 2,
-    height: h,
-    width: 1.5,
+    primary: {
+      left: fallback.left + fallback.width / 2,
+      top: midY - h / 2,
+      height: h,
+      width: 1.5,
+    },
   };
+}
+
+/**
+ * Resolves the visual `(left, top, height, width)` caret rectangle for `stop` within `geom`.
+ */
+export function computeCaretRect(stop: CaretStop, geom: MeasuredGeometry): CaretRect {
+  return resolveCaretRects(stop, geom).primary;
 }
 
 function scoreCaretHit(
@@ -283,22 +380,11 @@ export function hitTestCaretStop(
   let bestScore = Infinity;
 
   for (let i = 0; i < stops.length; i++) {
-    const stop = stops[i];
-    const r = computeCaretRect(stop, geom);
-    let score = scoreCaretHit(rx, ry, r);
-
-    // When a stop straddles a soft-wrapped inline break, also score the next-line leading edge
-    if (stop.rightMarker && stop.leftMarkers.length > 0 && !stop.placeholderMarker) {
-      const rightRect = geom.rects.get(stop.rightMarker);
-      if (rightRect && rightRect.top > r.top + r.height - 2) {
-        const rightSized = ensureReadableHeight(rightRect, undefined, geom);
-        const altScore = scoreCaretHit(rx, ry, {
-          left: rightRect.left,
-          top: rightSized.top,
-          height: rightSized.height,
-        });
-        if (altScore < score) score = altScore;
-      }
+    const { primary, secondary } = resolveCaretRects(stops[i], geom);
+    let score = scoreCaretHit(rx, ry, primary);
+    if (secondary) {
+      const altScore = scoreCaretHit(rx, ry, secondary);
+      if (altScore < score) score = altScore;
     }
 
     if (score < bestScore) {

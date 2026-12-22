@@ -26,6 +26,7 @@ function renderTypeBody(
     new Setting(container).setName(t("modal.text.trigger")).addText((tInput) =>
       tInput.setValue(draft.trigger).onChange((v) => {
         draft.trigger = v;
+        onRefreshPreview();
       })
     );
     new Setting(container)
@@ -105,10 +106,11 @@ function renderTypeBody(
   });
   const editor = container.createEl("textarea", { cls: "struct-latex-js-editor" });
   editor.value = draft.code;
-  editor.addEventListener("input", () => {
+  const syncCode = () => {
     draft.code = editor.value;
     onRefreshPreview();
-  });
+  };
+  editor.addEventListener("input", syncCode);
   editor.addEventListener("keydown", (ev) => {
     if (ev.key === "Tab") {
       ev.preventDefault();
@@ -116,7 +118,7 @@ function renderTypeBody(
       const end = editor.selectionEnd;
       editor.value = editor.value.slice(0, start) + "  " + editor.value.slice(end);
       editor.selectionStart = editor.selectionEnd = start + 2;
-      draft.code = editor.value;
+      syncCode();
     }
   });
 

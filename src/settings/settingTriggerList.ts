@@ -5,6 +5,7 @@ import { openConfirmResetModal, openExportJsonModal, openImportJsonModal } from 
 import { reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, FilterState } from "./ruleFilter";
 import { renderRuleSectionToolbar, ToolbarHandle } from "./settingToolbar";
+import { ListDraftCoordinator } from "./storeUtils";
 import {
   createDraftTriggerRule,
   filterTriggerRules,
@@ -31,11 +32,23 @@ export interface TriggerSectionCallbacks {
 export class TriggerListController {
   private readonly filter: FilterState = createDefaultFilterState();
   private readonly rowCache = new Map<string, { sig: string; el: HTMLElement }>();
-  private pendingNewTextDraft: TriggerRule | null = null;
+  private readonly drafts: ListDraftCoordinator<TriggerRule>;
   private toolbarHandle: ToolbarHandle | null = null;
   private listEl: HTMLElement | null = null;
 
-  constructor(private readonly options: TriggerSectionCallbacks) {}
+  constructor(private readonly options: TriggerSectionCallbacks) {
+    this.drafts = new ListDraftCoordinator({
+      getItems: () => this.options.triggerStore.getRules(this.options.category),
+      mutate: (updater) => this.options.triggerStore.mutateCategory(this.options.category, updater),
+      onBeforeDelete: (id) => {
+        this.rowCache.delete(id);
+      },
+    });
+  }
+
+  clearPendingDraft(): void {
+    this.drafts.clearPendingDraft();
+  }
 
   mount(parent: HTMLElement): () => void {
     const { app, category, triggerStore } = this.options;
@@ -51,7 +64,7 @@ export class TriggerListController {
       filter: this.filter,
       onFilterChanged: () => this.render(),
       onAddText: () => {
-        this.pendingNewTextDraft = createDraftTriggerRule("text", category);
+        this.drafts.startDraft(createDraftTriggerRule("text", category));
         this.render();
       },
       onAddRegex: () => this.openEditorForType("regex"),
@@ -59,7 +72,7 @@ export class TriggerListController {
       onExport: () => openExportJsonModal(app, t("trigger.toolbar.export"), triggerStore.exportJson()),
       onImport: () =>
         openImportJsonModal(app, t("trigger.toolbar.import"), t("trigger.panel.importPlaceholder"), async (raw) => {
-          await triggerStore.importJson(raw);
+          await this.drafts.runBulkReplace(() => triggerStore.importJson(raw));
           this.refreshAll();
         }),
       onReset: () =>
@@ -70,7 +83,7 @@ export class TriggerListController {
           t("trigger.reset.confirm"),
           t("trigger.reset.doneNotice"),
           async () => {
-            await triggerStore.resetCategory(category);
+            await this.drafts.runBulkReplace(() => triggerStore.resetCategory(category));
             this.refreshAll();
           }
         ),
@@ -89,6 +102,7 @@ export class TriggerListController {
   }
 
   destroy(): void {
+    this.drafts.destroy();
     this.rowCache.clear();
     this.toolbarHandle = null;
     this.listEl = null;
@@ -99,16 +113,7 @@ export class TriggerListController {
   }
 
   private async upsertAndSave(rule: TriggerRule, isNew: boolean): Promise<void> {
-    const { category, triggerStore } = this.options;
-    const next = [...triggerStore.getRules(category)];
-    if (isNew) {
-      this.pendingNewTextDraft = null;
-      next.unshift(rule);
-    } else {
-      const idx = next.findIndex((r) => r.id === rule.id);
-      if (idx >= 0) next[idx] = rule;
-    }
-    await triggerStore.saveCategory(category, next);
+    await this.drafts.upsertAndSave(rule, isNew);
   }
 
   private openEditorForType(type: "regex" | "js"): void {
@@ -130,7 +135,7 @@ export class TriggerListController {
   }
 
   private buildCallbacks(): TriggerRowCallbacks {
-    const { category, triggerStore } = this.options;
+    const { category } = this.options;
     return {
       category,
       onCommitRule: async (updated, isDraft) => {
@@ -143,45 +148,30 @@ export class TriggerListController {
         }
       },
       onToggleEnabled: async (target, enabled) => {
-        const rules = triggerStore.getRules(category);
-        const idx = rules.findIndex((r) => r.id === target.id);
-        if (idx < 0) return;
-        const next = [...rules];
-        next[idx] = { ...rules[idx], enabled };
-        await triggerStore.saveCategory(category, next);
+        const updated = await this.drafts.toggleEnabled(target.id, enabled);
+        if (!updated) return;
         const cached = this.rowCache.get(target.id);
-        if (cached) cached.sig = this.getRowSig(next[idx], false);
+        if (cached) cached.sig = this.getRowSig(updated, false);
       },
       onOpenEditor: (target) => {
-        const isNew = this.pendingNewTextDraft?.id === target.id;
+        const isNew = this.drafts.isPendingDraft(target.id);
         this.options.onOpenEditor(target, isNew, async (saved, wasNew) => {
           await this.upsertAndSave(saved, wasNew);
           this.refreshAll();
         });
       },
-      onDeleteRule: async (target, isDraft) => {
-        if (isDraft) {
-          this.pendingNewTextDraft = null;
+      onDeleteRule: async (target) => {
+        const { wasPending, removedFromStore } = await this.drafts.deleteItem(target.id);
+        if (removedFromStore) {
+          this.refreshAll();
+        } else if (wasPending) {
           this.render();
-          return;
         }
-        this.rowCache.delete(target.id);
-        await triggerStore.saveCategory(
-          category,
-          triggerStore.getRules(category).filter((r) => r.id !== target.id)
-        );
-        this.refreshAll();
       },
       onReorderRule: async (draggedId, beforeId, afterId) => {
-        const next = reorderItemsById(
-          triggerStore.getRules(category),
-          draggedId,
-          beforeId,
-          afterId
-        );
-        if (!next) return;
-        await triggerStore.saveCategory(category, next);
-        this.render();
+        if (await this.drafts.reorderItem(draggedId, beforeId, afterId, reorderItemsById)) {
+          this.render();
+        }
       },
     };
   }
@@ -195,7 +185,7 @@ export class TriggerListController {
       this.filter
     );
     const items = [
-      ...(this.pendingNewTextDraft ? [{ rule: this.pendingNewTextDraft, isDraft: true }] : []),
+      ...(this.drafts.pendingDraft ? [{ rule: this.drafts.pendingDraft, isDraft: true }] : []),
       ...filtered.map((rule) => ({ rule, isDraft: false })),
     ];
 

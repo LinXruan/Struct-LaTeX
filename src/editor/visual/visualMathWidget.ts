@@ -8,6 +8,7 @@ export interface PendingClickCoords {
   clientX: number;
   clientY: number;
   at: number;
+  regionBlockFrom?: number;
   pointerDown?: boolean;
   dragClientX?: number;
   dragClientY?: number;

@@ -213,7 +213,6 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
   private backToHome(): void {
     this.clearSubPageState();
-    this.inputPage.clearPendingDraft();
     this.activeJumpMode = null;
     this.activePage = "home";
     this.desktopNav.showHome();
@@ -285,7 +284,6 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
   hide(): void {
     this.resetTransientState();
-    this.inputPage.clearPendingDraft();
     this.activeJumpMode = null;
     this.activePage = "home";
   }

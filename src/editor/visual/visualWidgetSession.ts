@@ -10,12 +10,14 @@ import {
   hitTestCaretStop,
   MeasuredGeometry,
   measureVisualGeometry,
+  translateMeasuredGeometry,
 } from "./geometryMap";
 import {
   canCommitAsyncVisualPaste,
   readClipboardText,
   writeClipboardText,
 } from "./proxyInputProtocol";
+import { resolvePendingClickDisposition } from "./selectionGeometry";
 import { showVisualContextMenu } from "./visualActionMenu";
 import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
 import { handoffVisualFocusOnDestroy } from "./visualEditorFocusBridge";
@@ -45,6 +47,9 @@ export class VisualWidgetSession {
   private renderedDisplay: boolean | null = null;
   private geom: MeasuredGeometry | null = null;
   private framedGeom: MeasuredGeometry | null = null;
+  private measuredScroll = { left: 0, top: 0 };
+  private relayoutRafId: number | null = null;
+  private pendingRelayout: "scroll" | "full" | null = null;
   private renderSeq = 0;
   private destroyed = false;
 
@@ -151,6 +156,7 @@ export class VisualWidgetSession {
     if (this.destroyed) return;
     this.destroyed = true;
     this.renderSeq++;
+    this.cancelScheduledRelayout();
     const proxyWasFocused = this.proxy.isActiveElement();
     this.proxy.destroy();
     this.resizeObserver?.disconnect();
@@ -192,9 +198,63 @@ export class VisualWidgetSession {
     );
   }
 
+  private cancelScheduledRelayout(): void {
+    if (this.relayoutRafId !== null) {
+      this.getWindow().cancelAnimationFrame(this.relayoutRafId);
+      this.relayoutRafId = null;
+    }
+    this.pendingRelayout = null;
+  }
+
+  private measureGeometryNow(): MeasuredGeometry {
+    this.cancelScheduledRelayout();
+    this.measuredScroll = {
+      left: this.contentEl.scrollLeft,
+      top: this.contentEl.scrollTop,
+    };
+    this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl, {
+      includeAtomicBoxes: !this.isBlockWidget,
+    });
+    return this.geom;
+  }
+
+  private applyScrollTranslation(): void {
+    this.cancelScheduledRelayout();
+    if (!this.geom) return;
+    const curLeft = this.contentEl.scrollLeft;
+    const curTop = this.contentEl.scrollTop;
+    const dx = this.measuredScroll.left - curLeft;
+    const dy = this.measuredScroll.top - curTop;
+    this.measuredScroll = { left: curLeft, top: curTop };
+    this.geom = translateMeasuredGeometry(this.geom, dx, dy);
+  }
+
+  private scheduleRelayout(kind: "scroll" | "full"): void {
+    if (this.destroyed || !this.root.isConnected) return;
+    if (this.pendingRelayout === "full") return;
+    this.pendingRelayout = kind;
+    if (this.relayoutRafId !== null) return;
+    this.relayoutRafId = this.getWindow().requestAnimationFrame(() => {
+      this.relayoutRafId = null;
+      const pending = this.pendingRelayout;
+      this.pendingRelayout = null;
+      if (this.destroyed || !this.root.isConnected || !pending) return;
+      if (pending === "scroll" && this.geom) {
+        this.applyScrollTranslation();
+      } else {
+        this.measureGeometryNow();
+      }
+      this.positionCaretAndProxy();
+    });
+  }
+
   private ensureGeometry(): MeasuredGeometry | null {
-    if (!this.geom && this.root.isConnected) {
-      this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl);
+    if (!this.root.isConnected) return this.geom;
+    if (!this.geom || this.pendingRelayout === "full") {
+      return this.measureGeometryNow();
+    }
+    if (this.pendingRelayout === "scroll") {
+      this.applyScrollTranslation();
     }
     return this.geom;
   }
@@ -247,8 +307,16 @@ export class VisualWidgetSession {
   private consumePendingClickIfAny(): void {
     const pending = this.data.runtime.getPendingClick(this.view);
     if (!pending) return;
+
+    const disposition = resolvePendingClickDisposition(
+      pending,
+      Date.now(),
+      this.data.region.blockFrom,
+      this.geom !== null
+    );
+    if (disposition === "defer") return;
     this.data.runtime.clearPendingClick(this.view);
-    if (Date.now() - pending.at > 400 || !this.geom) return;
+    if (disposition === "discard" || !this.geom) return;
 
     const idx = hitTestCaretStop(
       this.data.stops,
@@ -302,7 +370,7 @@ export class VisualWidgetSession {
 
       const finalizeMeasure = (allowConsumeClick: boolean): void => {
         if (seq !== this.renderSeq || !this.root.isConnected) return;
-        this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl);
+        this.measureGeometryNow();
         this.positionCaretAndProxy();
         if (allowConsumeClick) this.consumePendingClickIfAny();
       };
@@ -334,9 +402,7 @@ export class VisualWidgetSession {
   private createResizeObserver(): ResizeObserver | null {
     if (typeof ResizeObserver === "undefined") return null;
     const ro = new ResizeObserver(() => {
-      if (!this.root.isConnected) return;
-      this.geom = null;
-      this.positionCaretAndProxy();
+      this.scheduleRelayout("full");
     });
     ro.observe(this.root);
     if (this.view.contentDOM) ro.observe(this.view.contentDOM);
@@ -358,11 +424,12 @@ export class VisualWidgetSession {
     // Reposition caret and selection highlights when wide block formulas scroll horizontally
     this.contentEl.addEventListener(
       "scroll",
-      () => {
+      (event) => {
         if (!this.root.isConnected) return;
         this.overlay.hideTransientUi();
-        this.geom = null;
-        this.positionCaretAndProxy();
+        this.scheduleRelayout(
+          event.target === this.contentEl && this.geom ? "scroll" : "full"
+        );
       },
       { capture: true, passive: true }
     );

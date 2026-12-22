@@ -67,7 +67,7 @@ function splitComboTokens(raw: string): string[] {
  * Returns `null` if the input is empty, contains only modifiers, or has an invalid key.
  */
 export function normalizeKeyCombo(raw: string): string | null {
-  if (!raw || (raw !== " " && raw.trim().length === 0)) return null;
+  if (typeof raw !== "string" || !raw || (raw !== " " && raw.trim().length === 0)) return null;
 
   const parts = splitComboTokens(raw);
   const mods = new Set<string>();
@@ -95,6 +95,7 @@ export function normalizeKeyCombo(raw: string): string | null {
  * Normalizes a hotkey string supporting a single combo (`Alt+F`) or 2-step chord (`Mod+K F`).
  */
 export function normalizeHotkey(raw: string): string | null {
+  if (typeof raw !== "string") return null;
   if (raw === " ") return "Space";
   if (!raw || raw.trim().length === 0) return null;
   const steps = raw.trim().split(/\s+/);
@@ -217,8 +218,8 @@ export function expandPlatformComboVariants(combo: string, isMac = false): strin
   return [combo, `Ctrl+${combo.slice(4)}`];
 }
 
-export function resolveFeatureKeybind(raw: string | undefined, defaultKey: string): string {
-  return normalizeKeyCombo(raw ?? "") ?? defaultKey;
+export function resolveFeatureKeybind(raw: unknown, defaultKey: string): string {
+  return typeof raw === "string" ? (normalizeKeyCombo(raw) ?? defaultKey) : defaultKey;
 }
 
 export function matchesKeyEventCombo(

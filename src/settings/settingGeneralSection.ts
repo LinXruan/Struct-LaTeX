@@ -83,12 +83,51 @@ export function renderSmartInputSettings(
     );
 }
 
+export interface KeybindDraftValidation {
+  valid: boolean;
+  normalized: string | null;
+}
+
+export interface KeybindCommitResolution {
+  value: string;
+  changed: boolean;
+  valid: boolean;
+}
+
+/**
+ * Validates live keybind input without mutating persisted state.
+ */
+export function validateKeybindDraft(raw: string, allowEmpty: boolean): KeybindDraftValidation {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return allowEmpty ? { valid: true, normalized: "" } : { valid: false, normalized: null };
+  }
+  const normalized = normalizeKeyCombo(trimmed);
+  return normalized ? { valid: true, normalized } : { valid: false, normalized: null };
+}
+
+/**
+ * Resolves a keybind commit on blur/explicit action, rolling back invalid input to `lastValid`.
+ */
+export function resolveKeybindCommit(
+  raw: string,
+  lastValid: string,
+  allowEmpty: boolean
+): KeybindCommitResolution {
+  const check = validateKeybindDraft(raw, allowEmpty);
+  if (!check.valid || check.normalized === null) {
+    return { value: lastValid, changed: false, valid: false };
+  }
+  return { value: check.normalized, changed: check.normalized !== lastValid, valid: true };
+}
+
 /**
  * Renders the grouped feature settings card (toggle, keybind)
  * followed by its input trigger rules list.
  */
 export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFeaturePageOptions): () => void {
   const card = createSettingCard(parent);
+  const allowEmpty = Boolean(options.allowEmpty);
 
   new Setting(card)
     .setName(options.toggleName)
@@ -96,7 +135,10 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
     .addToggle((toggle) => toggle.setValue(options.enabled).onChange(async (v) => options.onToggle(v)));
 
   let inputEl: HTMLInputElement | null = null;
-  let lastValid = resolveFeatureKeybind(options.keybindValue, options.defaultKeybind);
+  let lastValid =
+    allowEmpty && options.keybindValue.trim().length === 0
+      ? ""
+      : resolveFeatureKeybind(options.keybindValue, options.defaultKeybind);
 
   const keySetting = new Setting(card)
     .setName(t("settings.keybind.name"))
@@ -106,7 +148,10 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
       text.setPlaceholder(options.keybindPlaceholder ?? options.defaultKeybind).setValue(lastValid);
       inputEl = text.inputEl;
       inputEl.addClass("struct-latex-keybind-input");
-      text.onChange((val) => void commitKeybind(val, false));
+      text.onChange((val) => {
+        const check = validateKeybindDraft(val, allowEmpty);
+        setError(check.valid ? null : t("settings.keybind.invalid"));
+      });
     });
 
   const errEl = parent.createDiv({ cls: "struct-latex-field-error struct-latex-hidden" });
@@ -120,35 +165,31 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
     errEl.removeClass("struct-latex-hidden");
     errEl.setText(msg);
   };
-  const commitKeybind = async (raw: string, syncInput: boolean) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      if (!options.allowEmpty) return setError(t("settings.keybind.invalid"));
-      setError(null);
-      lastValid = "";
-      if (syncInput && inputEl) inputEl.value = "";
-      await options.onKeybindCommit("");
-      return;
-    }
-    const normalized = normalizeKeyCombo(trimmed);
-    if (!normalized) return setError(t("settings.keybind.invalid"));
+  const commitExplicit = async (raw: string) => {
+    const res = resolveKeybindCommit(raw, lastValid, allowEmpty);
+    if (inputEl) inputEl.value = res.value;
     setError(null);
-    lastValid = normalized;
-    if (syncInput && inputEl) inputEl.value = normalized;
-    await options.onKeybindCommit(normalized);
+    if (res.valid && res.changed) {
+      lastValid = res.value;
+      await options.onKeybindCommit(res.value);
+    }
   };
   if (inputEl) {
     const el: HTMLInputElement = inputEl;
     el.addEventListener("blur", () => {
-      const trimmed = el.value.trim();
-      if (!trimmed && !options.allowEmpty) {
-        el.value = lastValid;
-        return setError(null);
-      }
-      void commitKeybind(trimmed, true);
+      void commitExplicit(el.value);
     });
     el.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") el.blur();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        el.blur();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        el.value = lastValid;
+        setError(null);
+        el.blur();
+      }
     });
   }
 
@@ -160,7 +201,7 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
   const disposeRecorder = attachKeyRecorder(
     recBtn,
     Platform.isMacOS,
-    (combo) => void commitKeybind(combo, true),
+    (combo) => void commitExplicit(combo),
     keyboardEventToCombo,
     false,
     t("settings.keybind.recordShort")
@@ -176,7 +217,7 @@ export function renderKeybindFeaturePage(parent: HTMLElement, options: KeybindFe
   resetBtn.setAttr("title", resetTip);
   resetBtn.addEventListener("click", () => {
     disposeRecorder();
-    void commitKeybind(options.defaultKeybind, true);
+    void commitExplicit(options.defaultKeybind);
   });
 
   let disposeTriggerList = () => {};

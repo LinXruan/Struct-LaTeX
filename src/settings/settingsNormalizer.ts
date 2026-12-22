@@ -1,6 +1,13 @@
+import { LanguageSetting } from "../i18n/types";
 import { resolveFeatureKeybind } from "../input/keybindUtils";
 import { TriggerCategory } from "../input/triggerTypes";
-import { AutoSizeParensMode, DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "../input/types";
+import {
+  AutoSizeParensMode,
+  DEFAULT_PLUGIN_SETTINGS,
+  InlineMathPreviewPosition,
+  OutputDialect,
+  PluginSettings,
+} from "../input/types";
 import { normalizeRainbowColors } from "../parser/rainbowResolver";
 import { StructuralJumpMode } from "../parser/types";
 export const SMART_JUMP_COMMAND_ID = "smart-jump";
@@ -70,8 +77,18 @@ export const JUMP_FEATURE_CONFIGS: readonly JumpFeatureConfig[] = [
   },
 ];
 
+const LANGUAGE_VALUES: readonly LanguageSetting[] = ["auto", "zh", "en"];
+const DIALECT_VALUES: readonly OutputDialect[] = ["latex", "unicode", "raw"];
+const INLINE_PREVIEW_VALUES: readonly InlineMathPreviewPosition[] = ["above", "below", "off"];
+
 function boolOrDefault(val: unknown, fallback: boolean): boolean {
   return typeof val === "boolean" ? val : fallback;
+}
+
+function enumOrDefault<T extends string>(val: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof val === "string" && (allowed as readonly string[]).includes(val)
+    ? (val as T)
+    : fallback;
 }
 
 function normalizeAutoSizeParens(val: unknown, fallback: AutoSizeParensMode): AutoSizeParensMode {
@@ -82,20 +99,18 @@ function normalizeAutoSizeParens(val: unknown, fallback: AutoSizeParensMode): Au
 }
 
 /**
- * Normalizes a persisted `data.json` object into a complete, strictly typed `PluginSettings`
+ * Normalizes a persisted `data.json` value into a complete, strictly typed `PluginSettings`
  * snapshot with safe defaults for missing, legacy, or malformed fields.
  */
-export function normalizePluginSettings(
-  loaded: Partial<PluginSettings> | null | undefined
-): PluginSettings {
-  const { mobileToolbarInitialized: _legacyMobileToolbar, ...src } = (loaded ?? {}) as Partial<PluginSettings> & {
-    mobileToolbarInitialized?: unknown;
-  };
+export function normalizePluginSettings(loaded: unknown): PluginSettings {
+  const src: Record<string, unknown> =
+    loaded && typeof loaded === "object" && !Array.isArray(loaded)
+      ? (loaded as Record<string, unknown>)
+      : {};
   const d = DEFAULT_PLUGIN_SETTINGS;
 
   return {
-    ...d,
-    ...src,
+    language: enumOrDefault(src.language, LANGUAGE_VALUES, d.language),
     smartInputEnabled: boolOrDefault(src.smartInputEnabled, d.smartInputEnabled),
     smartBackspaceEnabled: boolOrDefault(src.smartBackspaceEnabled, d.smartBackspaceEnabled),
     smartBackspaceKey: resolveFeatureKeybind(src.smartBackspaceKey, d.smartBackspaceKey),
@@ -125,14 +140,14 @@ export function normalizePluginSettings(
       src.smartJumpLeftMultiKey,
       d.smartJumpLeftMultiKey
     ),
+    outputDialect: enumOrDefault(src.outputDialect, DIALECT_VALUES, d.outputDialect),
     parseAmbiguousBars: boolOrDefault(src.parseAmbiguousBars, d.parseAmbiguousBars),
     autoSizeParens: normalizeAutoSizeParens(src.autoSizeParens, d.autoSizeParens),
-    inlineMathPreview:
-      src.inlineMathPreview === "above" ||
-      src.inlineMathPreview === "below" ||
-      src.inlineMathPreview === "off"
-        ? src.inlineMathPreview
-        : d.inlineMathPreview,
+    inlineMathPreview: enumOrDefault(
+      src.inlineMathPreview,
+      INLINE_PREVIEW_VALUES,
+      d.inlineMathPreview
+    ),
     visualMathEnabled: boolOrDefault(src.visualMathEnabled, d.visualMathEnabled),
     visualMathArrowEntry: boolOrDefault(src.visualMathArrowEntry, d.visualMathArrowEntry),
     visualMathDisableSmartJumpTriggers: boolOrDefault(

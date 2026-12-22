@@ -5,6 +5,7 @@ import { reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, createDraftRule, filterRules, FilterState } from "./ruleFilter";
 import { renderRuleRow, RuleRowCallbacks } from "./ruleRowRenderer";
 import { RuleStore } from "./ruleStore";
+import { ListDraftCoordinator } from "./storeUtils";
 
 const PROGRESSIVE_CHUNK_SIZE = 24;
 
@@ -23,7 +24,7 @@ export interface RuleListControllerHost {
 
 export class RuleListController {
   readonly filter: FilterState = createDefaultFilterState();
-  pendingNewTextDraft: InputRule | null = null;
+  private readonly drafts: ListDraftCoordinator<InputRule>;
   private previewManager: LazyMathPreviewManager | null = null;
   private container: HTMLElement | null = null;
   private readonly rowCache = new Map<string, { sig: string; el: HTMLElement }>();
@@ -34,7 +35,23 @@ export class RuleListController {
   private lastHelpersRef: InputRuleHelpers | null = null;
   private helpersRev = 0;
 
-  constructor(private readonly host: RuleListControllerHost) {}
+  constructor(private readonly host: RuleListControllerHost) {
+    this.drafts = new ListDraftCoordinator({
+      getItems: () => this.host.ruleStore.getRules(),
+      mutate: (updater) => this.host.ruleStore.mutate(updater),
+      onBeforeDelete: (id) => {
+        this.rowCache.delete(id);
+      },
+    });
+  }
+
+  get pendingNewTextDraft(): InputRule | null {
+    return this.drafts.pendingDraft;
+  }
+
+  clearPendingDraft(): void {
+    this.drafts.clearPendingDraft();
+  }
 
   setContainer(el: HTMLElement | null): void {
     this.cancelPendingChunks();
@@ -64,13 +81,14 @@ export class RuleListController {
   }
 
   destroy(): void {
+    this.drafts.destroy();
     this.previewsPaused = false;
     this.clearCache();
     this.container = null;
   }
 
   startNewTextDraft(): void {
-    this.pendingNewTextDraft = createDraftRule("text");
+    this.drafts.startDraft(createDraftRule("text"));
     this.render();
   }
 
@@ -91,15 +109,7 @@ export class RuleListController {
   }
 
   async upsertAndSaveRule(rule: InputRule, isNew: boolean): Promise<void> {
-    const next = [...this.host.ruleStore.getRules()];
-    if (isNew) {
-      this.pendingNewTextDraft = null;
-      next.unshift(rule);
-    } else {
-      const idx = next.findIndex((r) => r.id === rule.id);
-      if (idx >= 0) next[idx] = rule;
-    }
-    await this.host.ruleStore.save(next);
+    await this.drafts.upsertAndSave(rule, isNew);
   }
 
   pruneCache(): void {
@@ -125,36 +135,22 @@ export class RuleListController {
         }
       },
       onToggleEnabled: async (target, enabled) => {
-        const rules = this.host.ruleStore.getRules();
-        const idx = rules.findIndex((r) => r.id === target.id);
-        if (idx < 0) return;
-        const updated = { ...rules[idx], enabled };
-        const next = [...rules];
-        next[idx] = updated;
-        await this.host.ruleStore.save(next);
-        this.updateRowCacheSig(updated);
+        const updated = await this.drafts.toggleEnabled(target.id, enabled);
+        if (updated) this.updateRowCacheSig(updated);
       },
-      onOpenEditor: (target) => this.host.onOpenEditor(target, this.pendingNewTextDraft?.id === target.id),
-      onDeleteRule: async (target, isDraft) => {
-        if (isDraft) {
-          this.pendingNewTextDraft = null;
+      onOpenEditor: (target) => this.host.onOpenEditor(target, this.drafts.isPendingDraft(target.id)),
+      onDeleteRule: async (target) => {
+        const { wasPending, removedFromStore } = await this.drafts.deleteItem(target.id);
+        if (removedFromStore) {
+          this.host.onRulesChanged();
+        } else if (wasPending) {
           this.render();
-          return;
         }
-        this.rowCache.delete(target.id);
-        await this.host.ruleStore.save(this.host.ruleStore.getRules().filter((r) => r.id !== target.id));
-        this.host.onRulesChanged();
       },
       onReorderRule: async (draggedId, beforeId, afterId) => {
-        const next = reorderItemsById(
-          this.host.ruleStore.getRules(),
-          draggedId,
-          beforeId,
-          afterId
-        );
-        if (!next) return;
-        await this.host.ruleStore.save(next);
-        this.render();
+        if (await this.drafts.reorderItem(draggedId, beforeId, afterId, reorderItemsById)) {
+          this.render();
+        }
       },
     };
   }

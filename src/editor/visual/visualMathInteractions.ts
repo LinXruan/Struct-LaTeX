@@ -267,6 +267,7 @@ class VisualMathInteractionPlugin {
       clientX: event.clientX,
       clientY: event.clientY,
       at: Date.now(),
+      regionBlockFrom: region.blockFrom,
       pointerDown: !this.options.bridgeConfig.isMobile,
     };
     this.runtime.setPendingClick(this.view, pending);

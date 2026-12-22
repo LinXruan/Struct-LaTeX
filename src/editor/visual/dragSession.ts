@@ -8,12 +8,31 @@ export interface DragSessionOptions {
   /** Optional immediate point evaluated on start (for seamless passive-to-active mouse drag). */
   initialX?: number;
   initialY?: number;
+  /** Optional primary touch identifier tracked across multi-touch events. */
+  touchId?: number;
   onMove: (clientX: number, clientY: number, isFirstMove: boolean) => void;
   onEnd: (didMove: boolean, cancelled: boolean) => void;
 }
 
 export interface ActiveDragSession {
   stop: () => void;
+}
+
+/**
+ * Looks up the touch matching `touchId` in a `TouchList` (falling back to index 0 when
+ * `touchId` is undefined for synthetic/legacy touch events lacking `identifier`).
+ */
+export function findTouchById(
+  list: ArrayLike<Touch> | null | undefined,
+  touchId: number | undefined
+): Touch | null {
+  if (!list || list.length === 0) return null;
+  if (touchId === undefined) return list[0] ?? null;
+  for (let i = 0; i < list.length; i++) {
+    const touch = list[i];
+    if (touch && touch.identifier === touchId) return touch;
+  }
+  return null;
 }
 
 /**
@@ -48,13 +67,26 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
   };
 
   if (mode === "touch") {
-    const onTouchMove = (ev: TouchEvent): void => {
-      if (ev.touches.length === 0) return;
-      if (ev.cancelable) ev.preventDefault();
-      deliverMove(ev.touches[0].clientX, ev.touches[0].clientY);
+    const touchId = opts.touchId;
+    const isPrimaryActive = (ev: TouchEvent): boolean => {
+      const touches = ev?.touches;
+      if (!touches || touches.length === 0) return false;
+      if (touchId === undefined) return true;
+      return findTouchById(touches, touchId) !== null;
     };
-    const onTouchEnd = (): void => finish(false);
-    const onTouchCancel = (): void => finish(true);
+
+    const onTouchMove = (ev: TouchEvent): void => {
+      const touch = findTouchById(ev?.touches, touchId);
+      if (!touch) return;
+      if (ev.cancelable) ev.preventDefault();
+      deliverMove(touch.clientX, touch.clientY);
+    };
+    const onTouchEnd = (ev: TouchEvent): void => {
+      if (!isPrimaryActive(ev)) finish(false);
+    };
+    const onTouchCancel = (ev: TouchEvent): void => {
+      if (!isPrimaryActive(ev)) finish(true);
+    };
 
     win.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
     win.addEventListener("touchend", onTouchEnd, true);
@@ -106,14 +138,22 @@ export function bindHandlePointerStart(
   getLastTouchAt: () => number,
   markTouch: () => void,
   syntheticMouseGuardMs: number,
-  onStart: (event: Event, startX: number, startY: number, mode: "mouse" | "touch") => void
+  onStart: (
+    event: Event,
+    startX: number,
+    startY: number,
+    mode: "mouse" | "touch",
+    touchId?: number
+  ) => void
 ): void {
   el.addEventListener(
     "touchstart",
     (ev) => {
       markTouch();
       if (ev.touches.length > 0) {
-        onStart(ev, ev.touches[0].clientX, ev.touches[0].clientY, "touch");
+        const touch = ev.touches[0];
+        const touchId = typeof touch.identifier === "number" ? touch.identifier : undefined;
+        onStart(ev, touch.clientX, touch.clientY, "touch", touchId);
       }
     },
     { passive: false }

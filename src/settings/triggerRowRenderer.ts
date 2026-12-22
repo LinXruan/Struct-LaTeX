@@ -5,13 +5,14 @@ import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { RuleType } from "../input/types";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
 import { FilterState } from "./ruleFilter";
+import { InlineDraftRowGuard } from "./storeUtils";
 
 export interface TriggerRowCallbacks {
   category: TriggerCategory;
   onCommitRule: (rule: TriggerRule, isNewDraft: boolean) => Promise<void>;
   onToggleEnabled: (rule: TriggerRule, enabled: boolean) => Promise<void>;
   onOpenEditor: (rule: TriggerRule) => void;
-  onDeleteRule: (rule: TriggerRule, isNewDraft: boolean) => Promise<void>;
+  onDeleteRule: (rule: TriggerRule) => Promise<void>;
   onReorderRule: ReorderCallback;
 }
 
@@ -77,6 +78,7 @@ export function renderTriggerRuleRow(
   const left = row.createDiv({ cls: "struct-latex-rule-left" });
   const actions = row.createDiv({ cls: "struct-latex-rule-actions" });
   const localDraft = cloneTriggerRule(rule);
+  const rowGuard = new InlineDraftRowGuard(isNewDraft);
   const actionBadgeText =
     callbacks.category === "delete" ? t("trigger.badge.delete") : t("trigger.badge.jump");
 
@@ -93,7 +95,6 @@ export function renderTriggerRuleRow(
   };
 
   if (localDraft.type === "text") {
-    let committed = !isNewDraft;
     const defaultDraftName = t("draft.textName");
     const trigInput = left.createEl("input", {
       type: "text",
@@ -104,13 +105,12 @@ export function renderTriggerRuleRow(
     left.createSpan({ cls: "struct-latex-badge is-type-text", text: t("badge.type.match") });
     left.createSpan({ cls: "struct-latex-badge is-auto", text: actionBadgeText });
 
-    const commitIfValid = async () => {
-      if (!syncInlineValidity()) return;
-      const wasDraft = !committed;
-      committed = true;
-      await callbacks.onCommitRule(localDraft, wasDraft);
-      row.removeClass("struct-latex-rule-draft");
-    };
+    const commitIfValid = () =>
+      rowGuard.commitIfValid({
+        isValid: syncInlineValidity,
+        onCommit: (wasDraft) => callbacks.onCommitRule(localDraft, wasDraft),
+        onCommitted: () => row.removeClass("struct-latex-rule-draft"),
+      });
 
     trigInput.addEventListener("input", () => {
       localDraft.trigger = trigInput.value;
@@ -150,9 +150,10 @@ export function renderTriggerRuleRow(
   toggle.setValue(localDraft.enabled);
   toggle.setTooltip(localDraft.enabled ? t("row.enabled") : t("row.disabled"));
   toggle.onChange(async (val) => {
+    if (rowGuard.isDiscarded) return;
     localDraft.enabled = val;
     toggle.setTooltip(val ? t("row.enabled") : t("row.disabled"));
-    if (!isNewDraft || validateTriggerRule(localDraft).valid) {
+    if (rowGuard.canPersistToggle(() => validateTriggerRule(localDraft).valid)) {
       await callbacks.onToggleEnabled(localDraft, val);
     }
   });
@@ -168,7 +169,10 @@ export function renderTriggerRuleRow(
   const delLabel = t("row.deleteRuleTitle");
   delBtn.setAttr("aria-label", delLabel);
   delBtn.setAttr("title", delLabel);
-  delBtn.addEventListener("click", () => void callbacks.onDeleteRule(localDraft, isNewDraft));
+  delBtn.addEventListener("mousedown", (ev) => rowGuard.preventDeleteBlur(ev));
+  delBtn.addEventListener("click", () => {
+    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft));
+  });
 
   return row;
 }

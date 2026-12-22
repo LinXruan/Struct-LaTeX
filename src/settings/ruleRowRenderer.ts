@@ -6,6 +6,7 @@ import { InputRule, InputRuleHelpers, OutputDialect } from "../input/types";
 import { cloneRule, validateRule } from "../input/validation";
 import { LazyMathPreviewManager } from "./mathPreview";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
+import { InlineDraftRowGuard } from "./storeUtils";
 
 export interface RuleRowCallbacks {
   getDialect: () => OutputDialect;
@@ -15,7 +16,7 @@ export interface RuleRowCallbacks {
   onCommitRule: (rule: InputRule, isNewDraft: boolean) => Promise<void>;
   onToggleEnabled: (rule: InputRule, enabled: boolean) => Promise<void>;
   onOpenEditor: (rule: InputRule) => void;
-  onDeleteRule: (rule: InputRule, isNewDraft: boolean) => Promise<void>;
+  onDeleteRule: (rule: InputRule) => Promise<void>;
   onReorderRule: ReorderCallback;
 }
 
@@ -41,7 +42,8 @@ export function renderRuleRow(
   const previewEl = row.createDiv({ cls: "struct-latex-rule-preview" });
   const actions = row.createDiv({ cls: "struct-latex-rule-actions" });
 
-  let localDraft = cloneRule(rule);
+  const localDraft = cloneRule(rule);
+  const rowGuard = new InlineDraftRowGuard(isNewDraft);
   const previewOf = (r: InputRule) =>
     evaluateRulePreview(r, callbacks.getDialect(), {
       parseAmbiguousBars: callbacks.getParseAmbiguousBars?.() ?? true,
@@ -61,7 +63,6 @@ export function renderRuleRow(
   };
 
   if (localDraft.type === "text") {
-    let committed = !isNewDraft;
     const defaultDraftName = t("draft.textName");
     const trigInput = left.createEl("input", {
       type: "text",
@@ -91,17 +92,16 @@ export function renderRuleRow(
     });
     if (localDraft.triggerMode === "auto") badge.addClass("is-auto");
 
-    const commitIfValid = async () => {
-      if (!syncInlineValidity()) {
-        callbacks.previewManager.refresh(previewEl, previewOf(localDraft));
-        return;
-      }
-      const wasDraft = !committed;
-      committed = true;
-      await callbacks.onCommitRule(localDraft, wasDraft);
-      row.removeClass("struct-latex-rule-draft");
-      callbacks.previewManager.refresh(previewEl, previewOf(localDraft));
-    };
+    const commitIfValid = () =>
+      rowGuard.commitIfValid({
+        isValid: syncInlineValidity,
+        onInvalid: () => callbacks.previewManager.refresh(previewEl, previewOf(localDraft)),
+        onCommit: (wasDraft) => callbacks.onCommitRule(localDraft, wasDraft),
+        onCommitted: () => {
+          row.removeClass("struct-latex-rule-draft");
+          callbacks.previewManager.refresh(previewEl, previewOf(localDraft));
+        },
+      });
 
     const onInputChange = () => {
       const textDraft = localDraft;
@@ -160,9 +160,10 @@ export function renderRuleRow(
   toggle.setValue(localDraft.enabled);
   toggle.setTooltip(localDraft.enabled ? t("row.enabled") : t("row.disabled"));
   toggle.onChange(async (val) => {
+    if (rowGuard.isDiscarded) return;
     localDraft.enabled = val;
     toggle.setTooltip(val ? t("row.enabled") : t("row.disabled"));
-    if (!isNewDraft || validateRule(localDraft).valid) {
+    if (rowGuard.canPersistToggle(() => validateRule(localDraft).valid)) {
       await callbacks.onToggleEnabled(localDraft, val);
     }
   });
@@ -181,7 +182,10 @@ export function renderRuleRow(
   const delLabel = t("row.deleteRuleTitle");
   delBtn.setAttr("aria-label", delLabel);
   delBtn.setAttr("title", delLabel);
-  delBtn.addEventListener("click", () => void callbacks.onDeleteRule(localDraft, isNewDraft));
+  delBtn.addEventListener("mousedown", (ev) => rowGuard.preventDeleteBlur(ev));
+  delBtn.addEventListener("click", () => {
+    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft));
+  });
 
   return row;
 }

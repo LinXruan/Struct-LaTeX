@@ -161,6 +161,7 @@ export class VisualSelectionOverlay {
   hideTransientUi(): void {
     this.pendingPillOnSync = false;
     this.renderer.setCaretHandleVisible(false);
+    this.renderer.setTouchHandlesVisible(false);
     this.host.hideActionPill();
   }
 

@@ -1,6 +1,7 @@
 import { CaretStop, findCaretStopIndex } from "../../visual/caretModel";
 import { VisualSelectionRun } from "../../visual/selectionOps";
 import { CaretRect, computeCaretRect, MeasuredGeometry, RelativeRect } from "./geometryMap";
+import type { PendingClickCoords } from "./visualMathWidget";
 
 export interface SelectionVisualRect {
   left: number;
@@ -361,4 +362,55 @@ export function computeHandleLayerOffset(
     x: rootRect.left - scroll.left - scroll.clientLeft + scroll.scrollLeft,
     y: rootRect.top - scroll.top - scroll.clientTop + scroll.scrollTop,
   };
+}
+
+/**
+ * Returns `true` when viewport coordinates `(clientX, clientY)` fall inside any
+ * highlighted selection rectangle in `overlay` (within `slopPx` tolerance).
+ */
+export function isPointInSelectionOverlay(
+  overlay: SelectionOverlayGeometry | null,
+  originRect: Pick<DOMRect, "left" | "top">,
+  clientX: number,
+  clientY: number,
+  slopPx = 2
+): boolean {
+  if (!overlay || overlay.rects.length === 0) return false;
+  const rx = clientX - originRect.left;
+  const ry = clientY - originRect.top;
+  for (const r of overlay.rects) {
+    if (
+      rx >= r.left - slopPx &&
+      rx <= r.left + r.width + slopPx &&
+      ry >= r.top - slopPx &&
+      ry <= r.top + r.height + slopPx
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type PendingClickDisposition = "defer" | "discard" | "consume";
+
+const PENDING_CLICK_MAX_AGE_MS = 5000;
+
+/**
+ * Decides whether a pending click-to-enter handoff should wait for geometry (`"defer"`),
+ * be dropped as stale or scoped to another formula (`"discard"`), or be consumed (`"consume"`).
+ */
+export function resolvePendingClickDisposition(
+  pending: Pick<PendingClickCoords, "at" | "pointerDown" | "regionBlockFrom">,
+  now: number,
+  regionBlockFrom: number,
+  hasGeom: boolean
+): PendingClickDisposition {
+  if (!hasGeom) return "defer";
+  if (pending.regionBlockFrom !== undefined && pending.regionBlockFrom !== regionBlockFrom) {
+    return "discard";
+  }
+  if (!pending.pointerDown && now - pending.at > PENDING_CLICK_MAX_AGE_MS) {
+    return "discard";
+  }
+  return "consume";
 }

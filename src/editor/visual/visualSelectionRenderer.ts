@@ -110,6 +110,9 @@ export class VisualSelectionRenderer {
 
   setTouchHandlesVisible(visible: boolean): void {
     this.showTouchHandles = visible;
+    if (!visible) {
+      this.handleHostEl.classList.remove("is-touch-handles");
+    }
   }
 
   hasTouchHandlesVisible(): boolean {

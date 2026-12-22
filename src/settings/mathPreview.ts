@@ -85,7 +85,14 @@ export class LazyMathPreviewManager {
         (entries) => {
           for (const entry of entries) {
             const target = entry.target as HTMLElement;
-            if (!this.pending.has(target)) continue;
+            if (!this.pending.has(target)) {
+              this.observer?.unobserve(target);
+              continue;
+            }
+            if (!target.isConnected) {
+              this.releaseTarget(target);
+              continue;
+            }
             if (entry.isIntersecting) {
               this.enqueue(target);
             } else {
@@ -96,6 +103,12 @@ export class LazyMathPreviewManager {
         { root, rootMargin: "160px 0px" }
       );
     }
+  }
+
+  private releaseTarget(target: HTMLElement): void {
+    this.queuedSet.delete(target);
+    this.pending.delete(target);
+    this.observer?.unobserve(target);
   }
 
   private enqueue(el: HTMLElement): void {
@@ -139,14 +152,15 @@ export class LazyMathPreviewManager {
       if (totalCount > 0 && performance.now() - start >= FRAME_BUDGET_MS) break;
 
       const target = this.queue.shift()!;
-      if (!this.queuedSet.has(target) || !target.isConnected) continue;
-      this.queuedSet.delete(target);
+      if (!target.isConnected) {
+        this.releaseTarget(target);
+        continue;
+      }
+      if (!this.queuedSet.has(target)) continue;
 
       const getter = this.pending.get(target);
+      this.releaseTarget(target);
       if (!getter) continue;
-
-      this.observer?.unobserve(target);
-      this.pending.delete(target);
 
       const preview = getter();
       totalCount++;
@@ -167,6 +181,7 @@ export class LazyMathPreviewManager {
   }
 
   observe(el: HTMLElement, getPreview: () => RulePreviewResult): void {
+    if (this.destroyed) return;
     if (!this.observer) {
       renderMathPreviewNow(el, getPreview());
       return;
@@ -176,9 +191,7 @@ export class LazyMathPreviewManager {
   }
 
   refresh(el: HTMLElement, preview: RulePreviewResult): void {
-    this.observer?.unobserve(el);
-    this.pending.delete(el);
-    this.queuedSet.delete(el);
+    this.releaseTarget(el);
     renderMathPreviewNow(el, preview);
   }
 

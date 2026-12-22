@@ -1,4 +1,4 @@
-import { ActiveDragSession, startDragSession } from "./dragSession";
+import { ActiveDragSession, findTouchById, startDragSession } from "./dragSession";
 
 export interface TouchGestureOptions {
   root: HTMLElement;
@@ -44,6 +44,7 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
   const doubleTapDistPx = opts.doubleTapDistPx ?? DEFAULT_DOUBLE_TAP_DIST_PX;
 
   let phase: GesturePhase = "idle";
+  let primaryTouchId: number | undefined;
   let startX = 0;
   let startY = 0;
   let lastTapAt = 0;
@@ -72,12 +73,21 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
     opts.onTouchActivity();
     if (event.touches.length !== 1) {
       cancelTimer();
-      if (phase === "pending") phase = "cancelled";
+      if (phase === "sliding") {
+        stopSlide();
+        phase = "cancelled";
+        primaryTouchId = undefined;
+        opts.onLongPressEnd();
+      } else if (phase === "pending" || phase === "longpress") {
+        phase = "cancelled";
+        primaryTouchId = undefined;
+      }
       return;
     }
     if (opts.isIgnoredTarget(event.target as Node | null)) return;
 
     const touch = event.touches[0];
+    primaryTouchId = typeof touch.identifier === "number" ? touch.identifier : undefined;
     startX = touch.clientX;
     startY = touch.clientY;
     phase = "pending";
@@ -101,10 +111,12 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
           startX,
           startY,
           thresholdPx: 0,
+          touchId: primaryTouchId,
           onMove: (x, y) => opts.onLongPressMove(x, y),
           onEnd: () => {
             activeSlide = null;
             phase = "idle";
+            primaryTouchId = undefined;
             opts.onLongPressEnd();
           },
         });
@@ -115,8 +127,9 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
   const onTouchMove = (event: TouchEvent): void => {
     if (phase === "sliding") {
       if (event.cancelable) event.preventDefault();
-      if (!activeSlide && event.touches.length > 0) {
-        opts.onLongPressMove(event.touches[0].clientX, event.touches[0].clientY);
+      if (!activeSlide) {
+        const touch = findTouchById(event.touches, primaryTouchId);
+        if (touch) opts.onLongPressMove(touch.clientX, touch.clientY);
       }
       return;
     }
@@ -125,30 +138,60 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
     if (event.touches.length !== 1) {
       cancelTimer();
       phase = "cancelled";
+      primaryTouchId = undefined;
       return;
     }
-    const touch = event.touches[0];
+    const touch = findTouchById(event.touches, primaryTouchId);
+    if (!touch) {
+      cancelTimer();
+      phase = "cancelled";
+      primaryTouchId = undefined;
+      return;
+    }
     if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > moveCancelPx) {
       cancelTimer();
       phase = "cancelled";
+      primaryTouchId = undefined;
     }
   };
 
-  const finishTouch = (isCancel: boolean): void => {
+  const finishTouch = (event: TouchEvent | undefined, isCancel: boolean): void => {
     opts.onTouchActivity();
-    cancelTimer();
+    const remainingTouches = event?.touches?.length ?? 0;
 
     if (phase === "sliding") {
       if (!activeSlide) {
-        phase = "idle";
-        opts.onLongPressEnd();
+        const primaryStillDown =
+          remainingTouches > 0 &&
+          (primaryTouchId === undefined ||
+            findTouchById(event?.touches, primaryTouchId) !== null);
+        if (!primaryStillDown) {
+          phase = remainingTouches === 0 ? "idle" : "cancelled";
+          primaryTouchId = undefined;
+          opts.onLongPressEnd();
+        }
       }
       return;
     }
 
+    if (phase === "cancelled") {
+      if (remainingTouches === 0) {
+        phase = "idle";
+        primaryTouchId = undefined;
+      }
+      return;
+    }
+
+    cancelTimer();
     const prevPhase = phase;
-    phase = "idle";
-    if (isCancel || prevPhase !== "pending") return;
+    if (remainingTouches === 0) {
+      phase = "idle";
+      primaryTouchId = undefined;
+    } else if (prevPhase !== "idle") {
+      phase = "cancelled";
+      primaryTouchId = undefined;
+    }
+    if (isCancel || prevPhase !== "pending" || remainingTouches > 0) return;
 
     const now = Date.now();
     const isDouble =
@@ -166,8 +209,8 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
     opts.onTap(startX, startY);
   };
 
-  const onTouchEnd = (): void => finishTouch(false);
-  const onTouchCancel = (): void => finishTouch(true);
+  const onTouchEnd = (event: TouchEvent): void => finishTouch(event, false);
+  const onTouchCancel = (event: TouchEvent): void => finishTouch(event, true);
 
   root.addEventListener("touchstart", onTouchStart, { passive: true });
   root.addEventListener("touchmove", onTouchMove, { passive: false });
@@ -179,6 +222,7 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
       cancelTimer();
       stopSlide();
       phase = "idle";
+      primaryTouchId = undefined;
       root.removeEventListener("touchstart", onTouchStart);
       root.removeEventListener("touchmove", onTouchMove);
       root.removeEventListener("touchend", onTouchEnd);

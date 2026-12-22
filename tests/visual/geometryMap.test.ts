@@ -7,13 +7,17 @@ import {
   MeasuredGeometry,
   measureVisualGeometry,
   RelativeRect,
+  resolveCaretRects,
+  translateMeasuredGeometry,
 } from "../../src/editor/visual/geometryMap";
 import {
   computeActionPillPosition,
   computeHandleLayerOffset,
   computeInlineFrameRects,
   computeSelectionOverlay,
+  isPointInSelectionOverlay,
   resolveNonOverlappingRowRects,
+  resolvePendingClickDisposition,
 } from "../../src/editor/visual/selectionGeometry";
 import { buildMathTree } from "../../src/parser/builder";
 import { CaretStop, collectCaretStops } from "../../src/visual/caretModel";
@@ -519,4 +523,175 @@ test("findVerticalCaretStop navigates across fraction rows without jumping to ou
   assert.equal(findVerticalCaretStop(stops, 3, geom, 1), 6);
   // Up from denominator (`c|+d`) must return to numerator (`a|+b`), NOT outer `\frac` or `=`
   assert.equal(findVerticalCaretStop(stops, 5, geom, -1), 2);
+});
+
+test("soft-wrap break shares one caret model between computeCaretRect and hitTestCaretStop while preserving \\sum under-limits", () => {
+  // 1. Soft-wrapped inline break: `a+` on Line 1, `b+c` on Line 2
+  const wrapTree = buildMathTree("a+b+c");
+  const wrapStops = collectCaretStops(wrapTree);
+  const wrapGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(-100, 0, 140, 42, 16),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(0, 0, 10, 16, 16)], // `a` (Line 1)
+      ["mjx-sl-id-2", mkRect(12, 2, 10, 12, 16)], // `+` (Line 1, right = 22)
+      ["mjx-sl-id-3", mkRect(-100, 26, 12, 16, 16)], // `b` (Line 2, left = -100, top = 26)
+      ["mjx-sl-id-4", mkRect(-86, 28, 10, 12, 16)], // `+` (Line 2)
+      ["mjx-sl-id-5", mkRect(-74, 26, 12, 16, 16)], // `c` (Line 2)
+    ]),
+  };
+  const originRect = { left: 120, top: 100, right: 120, bottom: 100, width: 0, height: 0 } as DOMRect;
+
+  // Clicking Line-2 start hits the break stop (`a+|b+c`) AND computeCaretRect renders on Line-2 start
+  const line2StartHit = hitTestCaretStop(wrapStops, wrapGeom, originRect, 21, 134);
+  assert.equal(wrapStops[line2StartHit].offset, 2);
+  const breakRect = computeCaretRect(wrapStops[line2StartHit], wrapGeom);
+  assert.equal(breakRect.left, -100);
+  assert.equal(breakRect.top, 26);
+  assert.equal(breakRect.height, 16);
+
+  // Clicking past Line-1 end still hits the same break stop via its secondary Line-1 trailing rect
+  const line1EndHit = hitTestCaretStop(wrapStops, wrapGeom, originRect, 170, 108);
+  assert.equal(wrapStops[line1EndHit].offset, 2);
+
+  // Vertical navigation sees the break stop on Line 2 (ArrowUp moves back onto Line 1)
+  const upIdx = findVerticalCaretStop(wrapStops, line2StartHit, wrapGeom, -1);
+  assert.notEqual(upIdx, null);
+  assert.ok(computeCaretRect(wrapStops[upIdx!], wrapGeom).top < breakRect.top);
+
+  // 2. Display `\sum_{i=1}` under-limit (`mjx-sl-sc-*`) must NEVER be misclassified as a soft wrap
+  const sumStop: CaretStop = {
+    offset: 4,
+    slotKey: "root",
+    leftMarkers: ["mjx-sl-id-1"],
+    hostMarker: "mjx-sl-id-1",
+    rightMarker: "mjx-sl-sc-2",
+  };
+  const sumGeom: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(0, 0, 40, 48, 16),
+    rects: new Map([
+      ["mjx-sl-id-1", mkRect(4, 10, 20, 20, 16)], // `\sum` (right = 24, bottom = 30)
+      ["mjx-sl-sc-2", mkRect(2, 34, 24, 10, 11)], // `_{i=1}` directly underneath (left = 2 < 23, top = 34 > 28)
+    ]),
+  };
+  const sumResolved = resolveCaretRects(sumStop, sumGeom);
+  assert.equal(sumResolved.secondary, undefined);
+  assert.equal(sumResolved.primary.left, 24);
+  assert.equal(sumResolved.primary.top, 10);
+});
+
+test("resolvePendingClickDisposition defers without geometry, discards stale/mismatched regions, and allows cold-start & active drags", () => {
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 9000, 99, false),
+    "defer"
+  );
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 1200, 25, true),
+    "discard"
+  );
+  // Cold-start MathJax > 400ms (e.g. 2500ms) still consumes cleanly
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 3500, 10, true),
+    "consume"
+  );
+  // Released click older than 5000ms is discarded
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 6001, 10, true),
+    "discard"
+  );
+  // Held mouse button never expires while pointerDown is true
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, regionBlockFrom: 10, pointerDown: true }, 9000, 10, true),
+    "consume"
+  );
+  // Legacy pending click without regionBlockFrom still consumes within window
+  assert.equal(
+    resolvePendingClickDisposition({ at: 1000, pointerDown: false }, 4500, 10, true),
+    "consume"
+  );
+});
+
+test("translateMeasuredGeometry shifts coordinates in pure arithmetic and measureVisualGeometry skips atomicBoxes when disabled", () => {
+  const original: MeasuredGeometry = {
+    baseFontPx: 16,
+    contentRect: mkRect(10, 20, 100, 30, 16),
+    rects: new Map([["mjx-sl-id-1", mkRect(15, 22, 12, 16, 16)]]),
+    atomicBoxes: [mkRect(15, 22, 12, 16, 16)],
+  };
+
+  assert.equal(translateMeasuredGeometry(original, 0, 0), original);
+
+  const shifted = translateMeasuredGeometry(original, -30, 5);
+  assert.notEqual(shifted, original);
+  assert.equal(shifted.contentRect.left, -20);
+  assert.equal(shifted.contentRect.right, 80);
+  assert.equal(shifted.contentRect.top, 25);
+  assert.equal(shifted.contentRect.bottom, 55);
+  assert.equal(shifted.rects.get("mjx-sl-id-1")?.left, -15);
+  assert.equal(shifted.rects.get("mjx-sl-id-1")?.right, -3);
+  assert.equal(shifted.rects.get("mjx-sl-id-1")?.top, 27);
+  assert.equal(shifted.atomicBoxes?.[0].left, -15);
+  assert.equal(shifted.atomicBoxes?.[0].top, 27);
+  // Original geometry remains immutable
+  assert.equal(original.contentRect.left, 10);
+  assert.equal(original.rects.get("mjx-sl-id-1")?.left, 15);
+
+  const mkDomRect = (left: number, top: number, width: number, height: number): DOMRect =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+  let atomicRectCalls = 0;
+  const mi = {
+    tagName: "MJX-MI",
+    children: [],
+    classList: [],
+    hasAttribute: () => false,
+    getBoundingClientRect: () => {
+      atomicRectCalls++;
+      return mkDomRect(10, 10, 12, 16);
+    },
+  };
+  const container = {
+    tagName: "MJX-CONTAINER",
+    children: [mi],
+    classList: [],
+    hasAttribute: () => false,
+    getBoundingClientRect: () => mkDomRect(0, 0, 100, 20),
+  };
+  const rootEl = {
+    ownerDocument: { defaultView: null },
+    getBoundingClientRect: () => mkDomRect(0, 0, 100, 20),
+  } as unknown as HTMLElement;
+  const mathHost = {
+    querySelector: (sel: string) => (sel === "mjx-container" ? container : null),
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => mkDomRect(0, 0, 100, 20),
+  } as unknown as HTMLElement;
+
+  const blockGeom = measureVisualGeometry(rootEl, mathHost, rootEl, { includeAtomicBoxes: false });
+  assert.equal(blockGeom.atomicBoxes, undefined);
+  assert.equal(atomicRectCalls, 0);
+});
+
+test("isPointInSelectionOverlay distinguishes points inside row rects vs outside/unselected wrapped gaps", () => {
+  const origin = { left: 100, top: 50 };
+  const overlay = {
+    rects: [
+      { left: 60, top: 0, width: 40, height: 16 }, // Line 1 right segment: viewport x=160..200, y=50..66
+      { left: 0, top: 26, width: 40, height: 16 }, // Line 2 left segment: viewport x=100..140, y=76..92
+    ],
+    startAnchor: { x: 60, y: 16 },
+    endAnchor: { x: 40, y: 42 },
+    bounds: { left: 0, top: 0, width: 100, height: 42 },
+  };
+
+  assert.equal(isPointInSelectionOverlay(null, origin, 170, 58), false);
+  assert.equal(isPointInSelectionOverlay(overlay, origin, 175, 58), true);
+  // Within default 2px slop
+  assert.equal(isPointInSelectionOverlay(overlay, origin, 158, 58), true);
+  // Outside slop on Line 1 left (inside union bounds, but NOT inside any selected row rect!)
+  assert.equal(isPointInSelectionOverlay(overlay, origin, 120, 58), false);
+  // Inside Line 2 selected rect
+  assert.equal(isPointInSelectionOverlay(overlay, origin, 120, 84), true);
+  // Outside Line 2 right
+  assert.equal(isPointInSelectionOverlay(overlay, origin, 175, 84), false);
 });

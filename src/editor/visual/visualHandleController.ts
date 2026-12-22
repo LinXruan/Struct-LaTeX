@@ -1,6 +1,6 @@
 import { ActiveDragSession, bindHandlePointerStart, startDragSession } from "./dragSession";
 import { CaretRect } from "./geometryMap";
-import { SelectionOverlayGeometry } from "./selectionGeometry";
+import { isPointInSelectionOverlay, SelectionOverlayGeometry } from "./selectionGeometry";
 
 const MOUSE_DRAG_THRESHOLD_PX = 4;
 const CARET_HANDLE_DRAG_PX = 5;
@@ -85,11 +85,27 @@ export class VisualHandleController {
       if (Date.now() - this.host.getLastTouchAt() < TOUCH_CONTEXTMENU_GUARD_MS) return;
       const curSel = this.host.getSelectionRange();
       const hasSel = curSel !== null && curSel.to > curSel.from;
-      if (!hasSel) {
-        const hit = this.host.hitStopOffset(event.clientX, event.clientY);
+      let keepSelection = false;
+      let hit: number | null | undefined;
+      if (hasSel) {
+        const overlay = this.host.getLastOverlay();
+        if (overlay) {
+          keepSelection = isPointInSelectionOverlay(
+            overlay,
+            this.host.getRootRect(),
+            event.clientX,
+            event.clientY
+          );
+        } else {
+          hit = this.host.hitStopOffset(event.clientX, event.clientY);
+          keepSelection = hit !== null && hit >= curSel.from && hit <= curSel.to;
+        }
+      }
+      if (!keepSelection) {
+        if (hit === undefined) hit = this.host.hitStopOffset(event.clientX, event.clientY);
         if (hit !== null) this.host.dispatchCollapsed(hit);
       }
-      this.host.onOpenContextMenu(event, hasSel);
+      this.host.onOpenContextMenu(event, keepSelection);
     });
   }
 
@@ -141,7 +157,7 @@ export class VisualHandleController {
       () => this.host.getLastTouchAt(),
       () => this.host.markTouch(),
       this.host.syntheticMouseGuardMs,
-      (event, startX, startY, mode) => {
+      (event, startX, startY, mode, touchId) => {
         event.preventDefault();
         event.stopPropagation();
         this.stop();
@@ -159,6 +175,7 @@ export class VisualHandleController {
           startX,
           startY,
           thresholdPx: CARET_HANDLE_DRAG_PX,
+          touchId,
           onMove: (x, y, isFirst) => {
             if (isFirst) this.host.onHideActionPill();
             const hit = this.host.hitStopOffset(x - dx, y - dy);
@@ -181,7 +198,7 @@ export class VisualHandleController {
       () => this.host.getLastTouchAt(),
       () => this.host.markTouch(),
       this.host.syntheticMouseGuardMs,
-      (event, startX, startY, mode) => {
+      (event, startX, startY, mode, touchId) => {
         event.preventDefault();
         event.stopPropagation();
         const curSel = this.host.getSelectionRange();
@@ -205,6 +222,7 @@ export class VisualHandleController {
           startX,
           startY,
           thresholdPx: 0,
+          touchId,
           onMove: (x, y) => this.host.selectToPoint(fixedAnchor, x - dx, y - dy),
           onEnd: () => {
             this.activeDrag = null;

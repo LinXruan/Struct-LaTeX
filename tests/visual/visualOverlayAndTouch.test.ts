@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { findTouchById, startDragSession } from "../../src/editor/visual/dragSession";
 import { attachTouchGesture } from "../../src/editor/visual/touchGesture";
 import { VisualActionPill } from "../../src/editor/visual/visualActionPill";
 import { VisualSelectionOverlay } from "../../src/editor/visual/visualSelectionOverlay";
@@ -683,6 +685,401 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
       assert.equal(pill.isVisible(), false);
 
       pill.destroy();
+    });
+  });
+
+  it("right-clicking inside selection keeps it while right-clicking outside collapses cursor and passes hasSelection=false", () => {
+    const layerRect = { left: 20, top: 100, right: 20, bottom: 100, width: 0, height: 0 };
+    withObsidianDomStubs(() => makeMockEl(layerRect), () => {
+      const win = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      const doc = { defaultView: win, createElement: () => makeMockEl(layerRect) };
+      const root = makeMockEl({ left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 });
+      root.ownerDocument = doc;
+
+      const dispatched: Array<{ anchor: number; head?: number }> = [];
+      const menuCalls: boolean[] = [];
+      const stops = [
+        { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+        { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+        { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-2"], rightMarker: "mjx-sl-id-3" },
+        { offset: 3, slotKey: "root", leftMarkers: ["mjx-sl-id-3"] },
+      ];
+      const geom = {
+        baseFontPx: 16,
+        contentRect: { left: 0, top: 0, right: 60, bottom: 20, width: 60, height: 20, fontPx: 16 },
+        rects: new Map([
+          ["mjx-sl-id-1", { left: 0, top: 2, right: 16, bottom: 18, width: 16, height: 16, fontPx: 16 }], // `a`
+          ["mjx-sl-id-2", { left: 20, top: 2, right: 32, bottom: 18, width: 12, height: 16, fontPx: 16 }], // `+`
+          ["mjx-sl-id-3", { left: 36, top: 2, right: 52, bottom: 18, width: 16, height: 16, fontPx: 16 }], // `b`
+        ]),
+      };
+      const selection = { anchor: 0, head: 1, from: 0, to: 1 };
+
+      const overlay = new VisualSelectionOverlay(root as unknown as HTMLElement, {
+        getView: () =>
+          ({
+            state: EditorState.create({ doc: "$a+b$", selection: { anchor: 2 } }),
+            dispatch: (spec: { selection?: { anchor: number; head?: number } }) => {
+              if (spec.selection) dispatched.push(spec.selection);
+            },
+          }) as unknown as EditorView,
+        getRegion: () => ({
+          blockFrom: 0,
+          blockTo: 5,
+          contentFrom: 1,
+          contentTo: 4,
+          isBlock: false,
+          isClosed: true,
+        }),
+        getStops: () => stops,
+        getSelectionRange: () => selection,
+        getParseAmbiguousBars: () => true,
+        isMobile: () => false,
+        ensureGeometry: () => geom,
+        focusProxy: () => undefined,
+        markWantsFocus: () => undefined,
+        openContextMenu: (_ev, hasSelection) => menuCalls.push(hasSelection),
+        showActionPill: () => undefined,
+        repositionActionPill: () => undefined,
+        hideActionPill: () => undefined,
+        isActionPillVisible: () => false,
+      });
+
+      // Fallback before syncVisual (lastOverlay === null): clicking offset 0..1 keeps selection, offset 3 collapses
+      root.emit("contextmenu", {
+        clientX: 24,
+        clientY: 110,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      });
+      assert.deepEqual(menuCalls, [true]);
+      assert.deepEqual(dispatched, []);
+
+      root.emit("contextmenu", {
+        clientX: 70,
+        clientY: 110,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      });
+      assert.deepEqual(menuCalls, [true, false]);
+      assert.deepEqual(dispatched, [{ anchor: 4 }]);
+
+      // Populate lastOverlay for selection `a` (relX -1..17, viewport x=19..37, y=102..118)
+      dispatched.length = 0;
+      menuCalls.length = 0;
+      overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, geom);
+
+      // Right-click INSIDE `a` preserves selection
+      root.emit("contextmenu", {
+        clientX: 28,
+        clientY: 110,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      });
+      assert.deepEqual(menuCalls, [true]);
+      assert.deepEqual(dispatched, []);
+
+      // Right-click OUTSIDE `a` (over `b` at viewport x=70) collapses cursor to hit stop and passes hasSelection=false
+      root.emit("contextmenu", {
+        clientX: 70,
+        clientY: 110,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      });
+      assert.deepEqual(menuCalls, [true, false]);
+      assert.deepEqual(dispatched, [{ anchor: 4 }]);
+
+      overlay.destroy();
+    });
+  });
+
+  it("cancels sliding on multi-touch, ignores secondary-finger lift in drag sessions, and avoids spurious tap on release", async () => {
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    // 1. startDragSession tracks primary touch identifier across multi-touch moves & secondary finger lift
+    const dragWin = makeEmitter();
+    const moves: Array<[number, number]> = [];
+    const ends: Array<[boolean, boolean]> = [];
+    const session = startDragSession({
+      win: dragWin as unknown as Window,
+      mode: "touch",
+      startX: 10,
+      startY: 10,
+      touchId: 10,
+      onMove: (x, y) => moves.push([x, y]),
+      onEnd: (didMove, cancelled) => ends.push([didMove, cancelled]),
+    });
+
+    assert.equal(findTouchById([{ identifier: 20 } as Touch, { identifier: 10 } as Touch], 10)?.identifier, 10);
+    assert.equal(findTouchById([{ identifier: 20 } as Touch], 10), null);
+
+    // Secondary finger only -> ignored
+    dragWin.emit("touchmove", { touches: [{ identifier: 20, clientX: 99, clientY: 99 }] });
+    assert.deepEqual(moves, []);
+
+    // Primary finger moves while secondary finger is also down -> delivers primary finger coords
+    dragWin.emit("touchmove", {
+      touches: [
+        { identifier: 20, clientX: 99, clientY: 99 },
+        { identifier: 10, clientX: 30, clientY: 12 },
+      ],
+      cancelable: true,
+      preventDefault: () => undefined,
+    });
+    assert.deepEqual(moves, [[30, 12]]);
+
+    // Secondary finger lifts while primary (10) stays down -> drag continues!
+    dragWin.emit("touchend", { touches: [{ identifier: 10, clientX: 30, clientY: 12 }] });
+    assert.deepEqual(ends, []);
+
+    // Primary finger continues moving
+    dragWin.emit("touchmove", { touches: [{ identifier: 10, clientX: 45, clientY: 12 }] });
+    assert.deepEqual(moves, [[30, 12], [45, 12]]);
+
+    // Primary finger lifts (even if another finger remains) -> drag finishes
+    dragWin.emit("touchend", { touches: [{ identifier: 30, clientX: 1, clientY: 1 }] });
+    assert.deepEqual(ends, [[true, false]]);
+    session.stop();
+
+    // 2. attachTouchGesture cancels active slide on 2nd finger touchstart and never emits spurious tap
+    const win = {
+      ...makeEmitter(),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    const rootEmitter = makeEmitter();
+    const root = { ...rootEmitter, ownerDocument: { defaultView: win } };
+
+    const events: string[] = [];
+    const gesture = attachTouchGesture({
+      root: root as unknown as HTMLElement,
+      isIgnoredTarget: () => false,
+      onTouchActivity: () => undefined,
+      onTap: (x, y) => events.push(`tap:${x},${y}`),
+      onDoubleTap: () => false,
+      onLongPressStart: (x, y) => {
+        events.push(`lp-start:${x},${y}`);
+        return true;
+      },
+      onLongPressMove: (x, y) => events.push(`lp-move:${x},${y}`),
+      onLongPressEnd: () => events.push("lp-end"),
+      longPressMs: 25,
+    });
+
+    rootEmitter.emit("touchstart", {
+      touches: [{ identifier: 1, clientX: 50, clientY: 20 }],
+      target: root,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+
+    win.emit("touchmove", {
+      touches: [{ identifier: 1, clientX: 60, clientY: 20 }],
+      cancelable: true,
+      preventDefault: () => undefined,
+    });
+    // Second finger lands -> cancels sliding immediately and invokes onLongPressEnd once
+    rootEmitter.emit("touchstart", {
+      touches: [
+        { identifier: 1, clientX: 60, clientY: 20 },
+        { identifier: 2, clientX: 90, clientY: 40 },
+      ],
+      target: root,
+    });
+    // Further moves after cancellation must be ignored
+    win.emit("touchmove", { touches: [{ identifier: 1, clientX: 80, clientY: 20 }] });
+    // Lifting one finger leaves the other down -> stays cancelled, no tap
+    rootEmitter.emit("touchend", { touches: [{ identifier: 1, clientX: 80, clientY: 20 }] });
+    // Lifting last finger -> returns to idle cleanly without triggering tap
+    rootEmitter.emit("touchend", { touches: [] });
+    assert.deepEqual(events, ["lp-start:50,20", "lp-move:60,20", "lp-end"]);
+
+    // Subsequent normal single-finger tap works after reset
+    rootEmitter.emit("touchstart", {
+      touches: [{ identifier: 3, clientX: 15, clientY: 15 }],
+      target: root,
+    });
+    rootEmitter.emit("touchend", { touches: [] });
+    assert.deepEqual(events, ["lp-start:50,20", "lp-move:60,20", "lp-end", "tap:15,15"]);
+
+    gesture.destroy();
+
+    // 3. Edge handle drag threads primary touchId so lifting a secondary finger never ends drag
+    const handleLayerRect = { left: 20, top: 100, right: 20, bottom: 100, width: 0, height: 0 };
+    withObsidianDomStubs(() => makeMockEl(handleLayerRect), () => {
+      const handleWin = {
+        ...makeEmitter(),
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+      const handleDoc = { defaultView: handleWin, createElement: () => makeMockEl(handleLayerRect) };
+      const handleRoot = makeMockEl({ left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 });
+      handleRoot.ownerDocument = handleDoc;
+      const handleDispatched: Array<{ anchor: number; head?: number }> = [];
+      const handleStops = [
+        { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+        { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+        { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-2"] },
+      ];
+      const handleGeom = {
+        baseFontPx: 16,
+        contentRect: { left: 0, top: 0, right: 40, bottom: 20, width: 40, height: 20, fontPx: 16 },
+        rects: new Map([
+          ["mjx-sl-id-1", { left: 0, top: 2, right: 16, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+          ["mjx-sl-id-2", { left: 18, top: 2, right: 34, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+        ]),
+      };
+
+      const overlay = new VisualSelectionOverlay(handleRoot as unknown as HTMLElement, {
+        getView: () =>
+          ({
+            state: EditorState.create({ doc: "$ab$", selection: { anchor: 1, head: 2 } }),
+            dispatch: (spec: { selection?: { anchor: number; head?: number } }) => {
+              if (spec.selection) handleDispatched.push(spec.selection);
+            },
+          }) as unknown as EditorView,
+        getRegion: () => ({
+          blockFrom: 0,
+          blockTo: 4,
+          contentFrom: 1,
+          contentTo: 3,
+          isBlock: false,
+          isClosed: true,
+        }),
+        getStops: () => handleStops,
+        getSelectionRange: () => ({ anchor: 0, head: 1, from: 0, to: 1 }),
+        getParseAmbiguousBars: () => true,
+        isMobile: () => true,
+        ensureGeometry: () => handleGeom,
+        focusProxy: () => undefined,
+        markWantsFocus: () => undefined,
+        openContextMenu: () => undefined,
+        showActionPill: () => undefined,
+        repositionActionPill: () => undefined,
+        hideActionPill: () => undefined,
+        isActionPillVisible: () => false,
+      });
+
+      overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, handleGeom);
+      (overlay.endHandleEl as unknown as MockEl).emit("touchstart", {
+        touches: [{ identifier: 7, clientX: 37, clientY: 118 }],
+        target: overlay.endHandleEl,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      });
+      // Secondary finger (id=8) lifts -> handle drag must stay active!
+      handleWin.emit("touchend", { touches: [{ identifier: 7, clientX: 37, clientY: 118 }] });
+      // Primary finger (id=7) drags to cover `b` -> dispatches expanded selection
+      handleWin.emit("touchmove", {
+        touches: [{ identifier: 7, clientX: 54, clientY: 118 }],
+        cancelable: true,
+        preventDefault: () => undefined,
+      });
+      assert.deepEqual(handleDispatched, [{ anchor: 1, head: 3 }]);
+      // Primary finger (id=7) lifts -> drag ends cleanly
+      handleWin.emit("touchend", { touches: [] });
+      overlay.destroy();
+    });
+  });
+
+  it("hideTransientUi clears both caret and mobile selection touch handles and blur drops is-focused", () => {
+    const layerRect = { left: 20, top: 100, right: 20, bottom: 100, width: 0, height: 0 };
+    withObsidianDomStubs(() => makeMockEl(layerRect), () => {
+      const win = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      const doc = { defaultView: win, createElement: () => makeMockEl(layerRect) };
+      const root = makeMockEl({ left: 20, top: 100, right: 140, bottom: 140, width: 120, height: 40 });
+      root.ownerDocument = doc;
+
+      const stops = [
+        { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+        { offset: 1, slotKey: "root", leftMarkers: ["mjx-sl-id-1"] },
+      ];
+      const geom = {
+        baseFontPx: 16,
+        contentRect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20, fontPx: 16 },
+        rects: new Map([
+          ["mjx-sl-id-1", { left: 0, top: 2, right: 16, bottom: 18, width: 16, height: 16, fontPx: 16 }],
+        ]),
+      };
+
+      const overlay = new VisualSelectionOverlay(root as unknown as HTMLElement, {
+        getView: () =>
+          ({
+            state: EditorState.create({ doc: "$a$", selection: { anchor: 1, head: 2 } }),
+            dispatch: () => undefined,
+          }) as unknown as EditorView,
+        getRegion: () => ({
+          blockFrom: 0,
+          blockTo: 3,
+          contentFrom: 1,
+          contentTo: 2,
+          isBlock: false,
+          isClosed: true,
+        }),
+        getStops: () => stops,
+        getSelectionRange: () => ({ anchor: 0, head: 1, from: 0, to: 1 }),
+        getParseAmbiguousBars: () => true,
+        isMobile: () => true,
+        ensureGeometry: () => geom,
+        focusProxy: () => undefined,
+        markWantsFocus: () => undefined,
+        openContextMenu: () => undefined,
+        showActionPill: () => undefined,
+        repositionActionPill: () => undefined,
+        hideActionPill: () => undefined,
+        isActionPillVisible: () => false,
+      });
+
+      overlay.mountHandles();
+      overlay.setFocused(true);
+      overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, geom);
+      assert.equal(overlay.handleHostEl.classList.contains("is-focused"), true);
+      assert.equal(overlay.handleHostEl.classList.contains("has-selection"), true);
+      assert.equal(overlay.handleHostEl.classList.contains("is-touch-handles"), true);
+
+      // Blur removes is-focused so CSS hides selection handles even while selection state remains
+      overlay.setFocused(false);
+      assert.equal(overlay.handleHostEl.classList.contains("is-focused"), false);
+      overlay.setFocused(true);
+
+      // hideTransientUi clears both caret and touch selection handle classes and flag
+      overlay.revealTouchCaretHandle();
+      overlay.hideTransientUi();
+      assert.equal(overlay.handleHostEl.classList.contains("is-caret-handle"), false);
+      assert.equal(overlay.handleHostEl.classList.contains("is-touch-handles"), false);
+
+      // Subsequent syncVisual keeps touch handles hidden until explicitly re-enabled
+      overlay.syncVisual({ left: 16, top: 2, height: 16, width: 1.5 }, geom);
+      assert.equal(overlay.handleHostEl.classList.contains("is-touch-handles"), false);
+
+      overlay.destroy();
     });
   });
 });

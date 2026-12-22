@@ -2,6 +2,38 @@ import { App, Modal, Notice } from "obsidian";
 import { t } from "../i18n";
 import { copyTextareaContent } from "./ruleInlinePanels";
 
+export interface AsyncActionBindings {
+  button: Pick<HTMLButtonElement, "disabled">;
+  errEl: Pick<HTMLElement, "addClass" | "removeClass" | "setText">;
+  action: () => Promise<void>;
+  onSuccess: () => void;
+}
+
+/**
+ * Creates a single-flight async submit handler that disables the trigger button
+ * while in flight and renders caught errors into `errEl`.
+ */
+export function createAsyncActionRunner(bindings: AsyncActionBindings): () => Promise<void> {
+  let busy = false;
+  return async () => {
+    if (busy) return;
+    busy = true;
+    bindings.button.disabled = true;
+    bindings.errEl.addClass("struct-latex-hidden");
+    try {
+      await bindings.action();
+      bindings.onSuccess();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message || String(err) : String(err);
+      bindings.errEl.removeClass("struct-latex-hidden");
+      bindings.errEl.setText(msg);
+    } finally {
+      busy = false;
+      bindings.button.disabled = false;
+    }
+  };
+}
+
 abstract class ActionModalBase extends Modal {
   constructor(app: App, private readonly modalTitle: string) {
     super(app);
@@ -9,6 +41,26 @@ abstract class ActionModalBase extends Modal {
   }
 
   protected abstract renderModalBody(contentEl: HTMLElement): void;
+
+  protected bindAsyncActionButton(
+    button: HTMLButtonElement,
+    errEl: HTMLElement,
+    action: () => Promise<void>,
+    successNotice: string
+  ): void {
+    const run = createAsyncActionRunner({
+      button,
+      errEl,
+      action,
+      onSuccess: () => {
+        new Notice(successNotice);
+        this.close();
+      },
+    });
+    button.addEventListener("click", () => {
+      void run();
+    });
+  }
 
   onOpen(): void {
     this.modalEl.addClass("struct-latex-action-modal");
@@ -67,21 +119,17 @@ class JsonImportModal extends ActionModalBase {
       .createEl("button", { type: "button", text: t("modal.cancel") })
       .addEventListener("click", () => this.close());
 
-    footer
-      .createEl("button", { type: "button", cls: "mod-cta", text: t("modals.json.importBtn") })
-      .addEventListener("click", () => {
-        void (async () => {
-          try {
-            errEl.addClass("struct-latex-hidden");
-            await this.onImport(textarea.value);
-            new Notice(t("modals.json.importedNotice"));
-            this.close();
-          } catch (err) {
-            errEl.removeClass("struct-latex-hidden");
-            errEl.setText((err as Error).message);
-          }
-        })();
-      });
+    const importBtn = footer.createEl("button", {
+      type: "button",
+      cls: "mod-cta",
+      text: t("modals.json.importBtn"),
+    });
+    this.bindAsyncActionButton(
+      importBtn,
+      errEl,
+      () => this.onImport(textarea.value),
+      t("modals.json.importedNotice")
+    );
 
     queueMicrotask(() => textarea.focus());
   }
@@ -101,20 +149,18 @@ class ConfirmResetModal extends ActionModalBase {
 
   protected renderModalBody(contentEl: HTMLElement): void {
     contentEl.createEl("p", { cls: "struct-latex-action-modal-body", text: this.bodyText });
+    const errEl = contentEl.createDiv({ cls: "struct-latex-modal-error struct-latex-hidden" });
     const footer = contentEl.createDiv({ cls: "struct-latex-modal-footer" });
     footer
       .createEl("button", { type: "button", text: t("modal.cancel") })
       .addEventListener("click", () => this.close());
 
-    footer
-      .createEl("button", { type: "button", cls: "mod-warning", text: this.confirmLabel })
-      .addEventListener("click", () => {
-        void (async () => {
-          await this.onConfirm();
-          new Notice(this.doneNotice);
-          this.close();
-        })();
-      });
+    const confirmBtn = footer.createEl("button", {
+      type: "button",
+      cls: "mod-warning",
+      text: this.confirmLabel,
+    });
+    this.bindAsyncActionButton(confirmBtn, errEl, () => this.onConfirm(), this.doneNotice);
   }
 }
 

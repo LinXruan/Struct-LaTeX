@@ -14,7 +14,13 @@ import {
   TriggerFileData,
   TriggerRule,
 } from "../input/triggerTypes";
-import { RuleStorageAdapter, RuleStoreAppLike } from "./ruleStore";
+import {
+  createSerialAsyncQueue,
+  ensureStorageDir,
+  normalizeVaultPath,
+  RuleStorageAdapter,
+  RuleStoreAppLike,
+} from "./storeUtils";
 
 const TRIGGER_CATEGORIES: readonly TriggerCategory[] = [
   "jump",
@@ -24,10 +30,6 @@ const TRIGGER_CATEGORIES: readonly TriggerCategory[] = [
   "delete",
 ];
 
-function normalizeVaultPath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
-}
-
 export function serializeTriggerFile(data: TriggerFileData): string {
   return `${JSON.stringify(data, null, 2)}\n`;
 }
@@ -36,9 +38,12 @@ export class TriggerStore {
   readonly filePath: string;
   private readonly dirPath: string;
   private readonly adapter: RuleStorageAdapter;
+  private readonly enqueue = createSerialAsyncQueue();
   private readonly rulesByCategory = new Map<TriggerCategory, TriggerRule[]>();
   private readonly compiledByCategory = new Map<TriggerCategory, CompiledTriggerRule[]>();
+  private lastPersistedData: TriggerFileData;
   private loadError: string | null = null;
+  private saveEpoch = 0;
 
   constructor(app: App | RuleStoreAppLike, manifest: Pick<PluginManifest, "id" | "dir">) {
     this.adapter = app.vault.adapter;
@@ -46,7 +51,9 @@ export class TriggerStore {
       manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
     );
     this.filePath = normalizeVaultPath(`${this.dirPath}/trigger.json`);
-    this.applyData(createDefaultTriggerFile());
+    const defaults = createDefaultTriggerFile();
+    this.applyData(defaults);
+    this.lastPersistedData = this.toPayload();
   }
 
   getRules(category: TriggerCategory): TriggerRule[] {
@@ -89,43 +96,82 @@ export class TriggerStore {
     };
   }
 
-  private async ensureDir(): Promise<void> {
-    if (!(await this.adapter.exists(this.dirPath))) {
-      await this.adapter.mkdir(this.dirPath);
+  private clonePayload(data: TriggerFileData): TriggerFileData {
+    return {
+      version: 1,
+      jumpRules: data.jumpRules.map((r) => cloneTriggerRule(r)),
+      jumpRightMultiRules: (data.jumpRightMultiRules ?? []).map((r) => cloneTriggerRule(r)),
+      jumpLeftSingleRules: (data.jumpLeftSingleRules ?? []).map((r) => cloneTriggerRule(r)),
+      jumpLeftMultiRules: (data.jumpLeftMultiRules ?? []).map((r) => cloneTriggerRule(r)),
+      deleteRules: data.deleteRules.map((r) => cloneTriggerRule(r)),
+    };
+  }
+
+  private recordPersisted(
+    data: TriggerFileData,
+    baseSaveEpoch: number,
+    loadError: string | null = null
+  ): void {
+    const snapshot = this.clonePayload(data);
+    this.lastPersistedData = snapshot;
+    if (this.saveEpoch === baseSaveEpoch) {
+      this.applyData(snapshot);
+      this.loadError = loadError;
     }
   }
 
   private async writeTriggerFile(data: TriggerFileData): Promise<void> {
-    await this.ensureDir();
+    await ensureStorageDir(this.adapter, this.dirPath);
     await this.adapter.write(this.filePath, serializeTriggerFile(data));
   }
 
-  async load(): Promise<{ loadError: string | null }> {
+  private async commitPayload(payload: TriggerFileData): Promise<void> {
+    const epoch = ++this.saveEpoch;
+    this.applyData(payload);
     this.loadError = null;
-    if (!(await this.adapter.exists(this.filePath))) {
-      const defaults = createDefaultTriggerFile();
-      this.applyData(defaults);
-      await this.writeTriggerFile(defaults);
-      return { loadError: null };
-    }
+    const diskPayload = this.toPayload();
 
-    try {
-      const raw = await this.adapter.read(this.filePath);
-      const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
-      const validation = validateTriggerFile(parsed);
-      if (!validation.valid) {
-        this.applyData(createDefaultTriggerFile());
-        this.loadError = validation.errors[0] ?? t("trigger.store.invalidFormat");
-        return { loadError: this.loadError };
+    await this.enqueue(async () => {
+      try {
+        await this.writeTriggerFile(diskPayload);
+        this.lastPersistedData = diskPayload;
+      } catch (err) {
+        if (this.saveEpoch === epoch) {
+          this.applyData(this.lastPersistedData);
+        }
+        throw err;
+      }
+    });
+  }
+
+  async load(): Promise<{ loadError: string | null }> {
+    const baseSaveEpoch = this.saveEpoch;
+    return this.enqueue(async () => {
+      if (!(await this.adapter.exists(this.filePath))) {
+        const defaults = createDefaultTriggerFile();
+        await this.writeTriggerFile(defaults);
+        this.recordPersisted(defaults, baseSaveEpoch);
+        return { loadError: null };
       }
 
-      this.applyData(parsed as TriggerFileData);
-      return { loadError: null };
-    } catch (err) {
-      this.applyData(createDefaultTriggerFile());
-      this.loadError = t("trigger.store.readError", { msg: (err as Error).message });
-      return { loadError: this.loadError };
-    }
+      try {
+        const raw = await this.adapter.read(this.filePath);
+        const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
+        const validation = validateTriggerFile(parsed);
+        if (!validation.valid) {
+          const errMsg = validation.errors[0] ?? t("trigger.store.invalidFormat");
+          this.recordPersisted(createDefaultTriggerFile(), baseSaveEpoch, errMsg);
+          return { loadError: errMsg };
+        }
+
+        this.recordPersisted(parsed as TriggerFileData, baseSaveEpoch);
+        return { loadError: null };
+      } catch (err) {
+        const errMsg = t("trigger.store.readError", { msg: (err as Error).message });
+        this.recordPersisted(createDefaultTriggerFile(), baseSaveEpoch, errMsg);
+        return { loadError: errMsg };
+      }
+    });
   }
 
   async saveCategory(category: TriggerCategory, nextRules: TriggerRule[]): Promise<void> {
@@ -140,9 +186,17 @@ export class TriggerStore {
       throw new Error(fullCheck.errors[0] ?? t("store.saveRejected"));
     }
 
-    await this.writeTriggerFile(payload);
-    this.applyData(payload);
-    this.loadError = null;
+    await this.commitPayload(payload);
+  }
+
+  async mutateCategory(
+    category: TriggerCategory,
+    updater: (current: readonly TriggerRule[]) => TriggerRule[] | null
+  ): Promise<boolean> {
+    const next = updater(this.getRules(category).map((r) => cloneTriggerRule(r)));
+    if (!next) return false;
+    await this.saveCategory(category, next);
+    return true;
   }
 
   exportJson(): string {
@@ -155,10 +209,7 @@ export class TriggerStore {
     if (!validation.valid) {
       throw new Error(validation.errors.slice(0, 3).join("\n"));
     }
-    const data = parsed as TriggerFileData;
-    await this.writeTriggerFile(data);
-    this.applyData(data);
-    this.loadError = null;
+    await this.commitPayload(parsed as TriggerFileData);
   }
 
   async resetCategory(category: TriggerCategory): Promise<void> {

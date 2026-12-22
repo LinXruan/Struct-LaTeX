@@ -5,35 +5,29 @@ import { CompiledRuleSet, compileRules } from "../input/ruleCompiler";
 import { computeRulesHash, serializeRulesFile, stripUtf8Bom } from "../input/ruleHash";
 import { InputRule, RulesFileData } from "../input/types";
 import { cloneRule, validateRulesFile } from "../input/validation";
+import {
+  createSerialAsyncQueue,
+  ensureStorageDir,
+  normalizeVaultPath,
+  RuleStorageAdapter,
+  RuleStoreAppLike,
+} from "./storeUtils";
+
+export type { RuleStorageAdapter, RuleStoreAppLike } from "./storeUtils";
 
 const SUPPORTED_LOCALES: readonly Locale[] = ["zh", "en"];
-
-export interface RuleStorageAdapter {
-  exists(path: string): Promise<boolean>;
-  mkdir(path: string): Promise<void>;
-  read(path: string): Promise<string>;
-  write(path: string, data: string): Promise<void>;
-}
-
-export interface RuleStoreAppLike {
-  vault: {
-    configDir: string;
-    adapter: RuleStorageAdapter;
-  };
-}
-
-function normalizeVaultPath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
-}
 
 export class RuleStore {
   readonly filePath: string;
   readonly templatePaths: Record<Locale, string>;
   private readonly dirPath: string;
   private readonly adapter: RuleStorageAdapter;
+  private readonly enqueue = createSerialAsyncQueue();
   private rules: InputRule[] = [];
+  private lastPersistedRules: InputRule[] = [];
   private compiled: CompiledRuleSet;
   private loadError: string | null = null;
+  private saveEpoch = 0;
 
   constructor(app: App | RuleStoreAppLike, manifest: Pick<PluginManifest, "id" | "dir">) {
     this.adapter = app.vault.adapter;
@@ -46,7 +40,8 @@ export class RuleStore {
       en: normalizeVaultPath(`${this.dirPath}/rules_en.json`),
     };
     const defaults = createDefaultRulesFile("zh");
-    this.rules = defaults.rules;
+    this.rules = defaults.rules.map((r) => cloneRule(r));
+    this.lastPersistedRules = this.rules.map((r) => cloneRule(r));
     this.compiled = compileRules(this.rules);
   }
 
@@ -67,14 +62,20 @@ export class RuleStore {
     this.compiled = compileRules(this.rules);
   }
 
-  private async ensureDir(): Promise<void> {
-    if (!(await this.adapter.exists(this.dirPath))) {
-      await this.adapter.mkdir(this.dirPath);
+  private recordPersisted(
+    nextRules: readonly InputRule[],
+    baseSaveEpoch: number,
+    loadError: string | null = null
+  ): void {
+    this.lastPersistedRules = nextRules.map((r) => cloneRule(r));
+    if (this.saveEpoch === baseSaveEpoch) {
+      this.applyRules(nextRules);
+      this.loadError = loadError;
     }
   }
 
   private async writeRulesFile(data: RulesFileData, targetPath = this.filePath): Promise<void> {
-    await this.ensureDir();
+    await ensureStorageDir(this.adapter, this.dirPath);
     await this.adapter.write(targetPath, serializeRulesFile(data));
   }
 
@@ -122,7 +123,7 @@ export class RuleStore {
       officialHashes.add(expectedHash);
 
       if (!existing || existing.hash !== expectedHash) {
-        await this.ensureDir();
+        await ensureStorageDir(this.adapter, this.dirPath);
         await this.adapter.write(tplPath, expectedText);
       }
     }
@@ -144,41 +145,43 @@ export class RuleStore {
   }
 
   async load(activeLocale: Locale = "zh"): Promise<{ loadError: string | null }> {
-    this.loadError = null;
-    const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
+    const baseSaveEpoch = this.saveEpoch;
+    return this.enqueue(async () => {
+      const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
 
-    if (!(await this.adapter.exists(this.filePath))) {
-      const initialData = await this.loadRulesFromTemplate(activeLocale);
-      this.applyRules(initialData.rules);
-      await this.writeRulesFile(initialData);
-      return { loadError: null };
-    }
-
-    try {
-      const raw = await this.adapter.read(this.filePath);
-      const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
-      const validation = validateRulesFile(parsed);
-      if (!validation.valid) {
-        this.applyRules(createDefaultRulesFile(activeLocale).rules);
-        this.loadError = validation.errors[0] ?? t("store.invalidFormat");
-        return { loadError: this.loadError };
-      }
-
-      const currentHash = computeRulesHash(raw);
-      if (officialHashes.has(currentHash) && currentHash !== latestHashes[activeLocale]) {
-        const targetData = await this.loadRulesFromTemplate(activeLocale);
-        this.applyRules(targetData.rules);
-        await this.writeRulesFile(targetData);
+      if (!(await this.adapter.exists(this.filePath))) {
+        const initialData = await this.loadRulesFromTemplate(activeLocale);
+        await this.writeRulesFile(initialData);
+        this.recordPersisted(initialData.rules, baseSaveEpoch);
         return { loadError: null };
       }
 
-      this.applyRules((parsed as RulesFileData).rules);
-      return { loadError: null };
-    } catch (err) {
-      this.applyRules(createDefaultRulesFile(activeLocale).rules);
-      this.loadError = t("store.readError", { msg: (err as Error).message });
-      return { loadError: this.loadError };
-    }
+      try {
+        const raw = await this.adapter.read(this.filePath);
+        const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
+        const validation = validateRulesFile(parsed);
+        if (!validation.valid) {
+          const errMsg = validation.errors[0] ?? t("store.invalidFormat");
+          this.recordPersisted(createDefaultRulesFile(activeLocale).rules, baseSaveEpoch, errMsg);
+          return { loadError: errMsg };
+        }
+
+        const currentHash = computeRulesHash(raw);
+        if (officialHashes.has(currentHash) && currentHash !== latestHashes[activeLocale]) {
+          const targetData = await this.loadRulesFromTemplate(activeLocale);
+          await this.writeRulesFile(targetData);
+          this.recordPersisted(targetData.rules, baseSaveEpoch);
+          return { loadError: null };
+        }
+
+        this.recordPersisted((parsed as RulesFileData).rules, baseSaveEpoch);
+        return { loadError: null };
+      } catch (err) {
+        const errMsg = t("store.readError", { msg: (err as Error).message });
+        this.recordPersisted(createDefaultRulesFile(activeLocale).rules, baseSaveEpoch, errMsg);
+        return { loadError: errMsg };
+      }
+    });
   }
 
   /**
@@ -186,27 +189,28 @@ export class RuleStore {
    * template (`rules_zh.json` or `rules_en.json`), preserving user-edited files.
    */
   async syncRulesForLocale(targetLocale: Locale): Promise<boolean> {
-    const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
+    const baseSaveEpoch = this.saveEpoch;
+    return this.enqueue(async () => {
+      const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
 
-    if (!(await this.adapter.exists(this.filePath))) {
+      if (!(await this.adapter.exists(this.filePath))) {
+        const targetData = await this.loadRulesFromTemplate(targetLocale);
+        await this.writeRulesFile(targetData);
+        this.recordPersisted(targetData.rules, baseSaveEpoch);
+        return true;
+      }
+
+      const existing = await this.readValidRulesFile(this.filePath);
+      if (!existing) return false;
+      if (!officialHashes.has(existing.hash) || existing.hash === latestHashes[targetLocale]) {
+        return false;
+      }
+
       const targetData = await this.loadRulesFromTemplate(targetLocale);
-      this.applyRules(targetData.rules);
       await this.writeRulesFile(targetData);
-      this.loadError = null;
+      this.recordPersisted(targetData.rules, baseSaveEpoch);
       return true;
-    }
-
-    const existing = await this.readValidRulesFile(this.filePath);
-    if (!existing) return false;
-    if (!officialHashes.has(existing.hash) || existing.hash === latestHashes[targetLocale]) {
-      return false;
-    }
-
-    const targetData = await this.loadRulesFromTemplate(targetLocale);
-    this.applyRules(targetData.rules);
-    await this.writeRulesFile(targetData);
-    this.loadError = null;
-    return true;
+    });
   }
 
   async save(nextRules: InputRule[]): Promise<void> {
@@ -219,9 +223,28 @@ export class RuleStore {
       throw new Error(validation.errors[0] ?? t("store.saveRejected"));
     }
 
-    await this.writeRulesFile(payload);
+    const epoch = ++this.saveEpoch;
     this.applyRules(payload.rules);
     this.loadError = null;
+
+    await this.enqueue(async () => {
+      try {
+        await this.writeRulesFile(payload);
+        this.lastPersistedRules = payload.rules.map((r) => cloneRule(r));
+      } catch (err) {
+        if (this.saveEpoch === epoch) {
+          this.applyRules(this.lastPersistedRules);
+        }
+        throw err;
+      }
+    });
+  }
+
+  async mutate(updater: (current: readonly InputRule[]) => InputRule[] | null): Promise<boolean> {
+    const next = updater(this.rules.map((r) => cloneRule(r)));
+    if (!next) return false;
+    await this.save(next);
+    return true;
   }
 
   exportJson(): string {
@@ -238,8 +261,16 @@ export class RuleStore {
   }
 
   async resetToDefaults(activeLocale: Locale = "zh"): Promise<void> {
-    await this.syncOfficialTemplates();
-    const templateData = await this.loadRulesFromTemplate(activeLocale);
-    await this.save(templateData.rules);
+    const baseSaveEpoch = this.saveEpoch;
+    await this.enqueue(async () => {
+      await this.syncOfficialTemplates();
+      const templateData = await this.loadRulesFromTemplate(activeLocale);
+      const validation = validateRulesFile(templateData);
+      if (!validation.valid) {
+        throw new Error(validation.errors[0] ?? t("store.saveRejected"));
+      }
+      await this.writeRulesFile(templateData);
+      this.recordPersisted(templateData.rules, baseSaveEpoch);
+    });
   }
 }

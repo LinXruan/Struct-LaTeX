@@ -47,7 +47,7 @@ export class SmartInputPageController {
   }
 
   clearPendingDraft(): void {
-    this.ruleList.pendingNewTextDraft = null;
+    this.ruleList.clearPendingDraft();
   }
 
   destroy(): void {
@@ -86,6 +86,7 @@ export class SmartInputPageController {
           t("panel.importPlaceholder"),
           async (raw) => {
             await this.host.ruleStore.importJson(raw);
+            this.clearPendingDraft();
             this.refreshAfterMutation();
           }
         ),
@@ -98,7 +99,7 @@ export class SmartInputPageController {
           t("modals.reset.doneNotice"),
           async () => {
             await this.host.ruleStore.resetToDefaults(getLocale());
-            this.ruleList.pendingNewTextDraft = null;
+            this.clearPendingDraft();
             this.refreshAfterMutation();
           }
         ),
