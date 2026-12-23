@@ -53,11 +53,15 @@
 
 - **双轨版本管理（类 Android `versionName` + `versionCode`）**：
   - **发布版本（`version`）**：`manifest.json`、`package.json`、`package-lock.json`（根与 `packages[""]`）与 `versions.json` 中的语义化版本（当前值以 `manifest.json` 为准），**绝不自动更新**，仅在明确要求发版时手动/显式升级并按 [RELEASE.md](RELEASE.md) 发布无前缀 Tag。
-  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，当前值以源码常量与 `git log` 最新流水号为准），**每次代码改动/提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）。
+  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，当前值以源码常量与 `git log` 最新流水号为准），**仅在涉及插件改动时于提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）；仅修改计划、文档或 `tools/`、`scripts/` 等非插件内容时不递增。
 - **发版安全流程（防掉索引）**：
   1. 发版前先在 `community.obsidian.md` 开发者后台对 `main` 执行 `Review branch` 预发布扫描，确认依赖检查 `Pass` 且无新增告警。
   2. 所有 JSON 配置文件以无 BOM UTF-8 写入，校验 `manifest.json` / `package.json` / `package-lock.json` / `versions.json` 与 Tag 严格一致。
   3. 必须使用 `git push --atomic origin main <version>` 原子推送提交与标签，严禁提前推送升级后的 `manifest.json` 而缺少对应 Release（避免重复 `1.1.2` / `1.2.0` 掉出索引问题）。
   4. 等待 `.github/workflows/release.yml` 构建签章完成（注：目前 Actions 标注 Node.js 20 弃用提示，后续可单独升级 Action 版本），按 [RELEASE.md](RELEASE.md) 补全说明后，在 `community.obsidian.md` 触发 `Check for new releases`，确认 Scorecard `BUILD VERIFICATION: Pass`、`DEPENDENCIES: Pass` 且 `Review` 保持 `Satisfactory` 以上。
-- **提交信息**：`<版本号>_pl_<n>：<一句话变更>`（与对应 `PLAN/PLAN_<n>.md` 编号及 `BUILD_TAG` 一致；合并多项可写 `<版本号>_pl_<n>,<m>：...`，明确发版时可附 `_<version>`）。
+- **提交信息**（按改动范围四选一；`m` 为递增后的 `BUILD_TAG`，`n` 为对应 `PLAN/PLAN_<n>.md` 编号，`q` 为发布版本 `version`；合并多项可写 `n1,n2`）：
+  - 不涉及插件改动 / 仅写了计划：`pl_n：<一句话变更>`（不递增 `BUILD_TAG`）
+  - 涉及插件改动：`m_pl_n：<一句话变更>`
+  - 涉及插件改动 + 发布更新：`m_pl_n_q：<一句话变更>`
+  - 无 PLAN：`chore：<一句话变更>`
 - 不提交 `node_modules/`、临时调试日志/截图或本地环境配置。
