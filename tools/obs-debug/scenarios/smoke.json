@@ -1,0 +1,123 @@
+{
+  "name": "struct-latex-smoke",
+  "cleanup": true,
+  "allowErrors": false,
+  "steps": [
+    {
+      "label": "plan65-blockquote-no-double-render",
+      "action": "sandbox",
+      "content": "> $$\\sin\\left(x+1\\sum\\right)<|>$$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-plan65-blockquote",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "inline-visual-setup",
+      "action": "sandbox",
+      "content": "$x+<|>1$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-inline-visual-active",
+      "action": "assert",
+      "expect": {
+        "visualActive": true,
+        "visualKind": "inline",
+        "focusIsProxy": true,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "inline-visual-type-and-backspace",
+      "action": "type",
+      "text": "+y",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-inline-typed",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$x++y1$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "inline-backspace-twice",
+      "action": "keys",
+      "keys": ["Backspace", "Backspace"]
+    },
+    {
+      "label": "assert-inline-reverted",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$x+1$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "block-visual-setup",
+      "action": "sandbox",
+      "content": "$$\\frac{1}{<|>2}$$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-block-visual-active",
+      "action": "assert",
+      "expect": {
+        "visualActive": true,
+        "visualKind": "block",
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "block-visual-smart-jump-tab",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "assert-block-zero-errors",
+      "action": "assert",
+      "expect": {
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "ime-composition-safety-setup",
+      "action": "sandbox",
+      "content": "$x<|>$",
+      "mode": "live",
+      "settleMs": 260
+    },
+    {
+      "label": "ime-composition-tab-during-compose",
+      "action": "ime",
+      "composing": "ni",
+      "key": "Tab",
+      "commit": ""
+    },
+    {
+      "label": "assert-ime-no-side-effects",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$x$",
+        "zeroErrors": true
+      }
+    }
+  ]
+}

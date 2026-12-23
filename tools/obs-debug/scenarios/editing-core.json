@@ -1,0 +1,307 @@
+{
+  "name": "struct-latex-editing-core",
+  "cleanup": true,
+  "allowErrors": false,
+  "steps": [
+    {
+      "label": "pin-core-editing-settings",
+      "action": "settings",
+      "patch": {
+        "smartInputEnabled": true,
+        "smartBackspaceEnabled": true,
+        "smartBackspaceKey": "Backspace",
+        "smartJumpEnabled": true,
+        "smartJumpKey": "Tab",
+        "smartJumpRightMultiEnabled": true,
+        "smartJumpRightMultiKey": "Alt+]",
+        "smartJumpLeftSingleEnabled": true,
+        "smartJumpLeftSingleKey": "Shift+Tab",
+        "smartJumpLeftMultiEnabled": true,
+        "smartJumpLeftMultiKey": "Alt+[",
+        "outputDialect": "latex",
+        "parseAmbiguousBars": true,
+        "autoSizeParens": "both",
+        "visualMathEnabled": false
+      }
+    },
+    {
+      "label": "empty-doc-setup",
+      "action": "sandbox",
+      "content": "<|>",
+      "mode": "live",
+      "settleMs": 220
+    },
+    {
+      "label": "type-dollar-autopair",
+      "action": "type",
+      "text": "$",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-dollar-autopaired",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$<|>$",
+        "visualActive": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "type-paren-autopair",
+      "action": "type",
+      "text": ";(",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-paren-autopaired",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$(<|>)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "type-slash-frac-and-autodelim-expand",
+      "action": "type",
+      "text": "/",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-frac-and-autodelim-expanded",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$\\left(\\frac{<|>}{}\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-autodelim-expand-only",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-autodelim-undone-only",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$(\\frac{}{})$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "redo-autodelim-expand",
+      "action": "keys",
+      "keys": ["Ctrl+Y"]
+    },
+    {
+      "label": "assert-autodelim-redone",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$\\left(\\frac{<|>}{}\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "type-numerator-and-jump-denominator",
+      "action": "type",
+      "text": "a",
+      "keyByKey": true
+    },
+    {
+      "label": "jump-right-single-to-denominator",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "assert-in-denominator",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$\\left(\\frac{a}{<|>}\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "type-denominator-b",
+      "action": "type",
+      "text": "b",
+      "keyByKey": true
+    },
+    {
+      "label": "jump-left-single-back-to-numerator",
+      "action": "keys",
+      "keys": ["Shift+Tab"]
+    },
+    {
+      "label": "assert-back-in-numerator",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$\\left(\\frac{a}{<|>b}\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "jump-right-single-past-b",
+      "action": "keys",
+      "keys": ["Tab", "Tab"]
+    },
+    {
+      "label": "assert-after-frac",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$\\left(\\frac{a}{b}<|>\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "smart-backspace-delete-frac-and-shrink",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-frac-deleted-and-shrunk",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$(<|>)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-shrink-restores-left-right",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-left-right-restored",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$\\left(\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-delete-restores-frac",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-frac-restored",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$\\left(\\frac{a}{b}\\right)$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "four-direction-jump-setup",
+      "action": "sandbox",
+      "content": "lead $<|>a + \\left(\\frac{x+y}{z+w}\\right) + b$ tail",
+      "mode": "live",
+      "settleMs": 220
+    },
+    {
+      "label": "jump-right-multi",
+      "action": "keys",
+      "keys": ["Alt+]"]
+    },
+    {
+      "label": "assert-right-multi-moved",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "lead $a + <|>\\left(\\frac{x+y}{z+w}\\right) + b$ tail",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "jump-left-multi",
+      "action": "keys",
+      "keys": ["Alt+["]
+    },
+    {
+      "label": "assert-left-multi-moved",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "lead $<|>a + \\left(\\frac{x+y}{z+w}\\right) + b$ tail",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "tight-inline-exit-inserts-space-setup",
+      "action": "sandbox",
+      "content": "$x<|>$",
+      "mode": "live",
+      "settleMs": 220
+    },
+    {
+      "label": "tight-inline-tab-exit",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "assert-tight-inline-exited-with-space",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$x$ <|>",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-tight-inline-exit",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-tight-inline-exit-undone",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$x$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "upgrade-inline-to-block-setup",
+      "action": "sandbox",
+      "content": "$<|>$",
+      "mode": "source",
+      "settleMs": 220
+    },
+    {
+      "label": "type-second-dollar-to-upgrade",
+      "action": "type",
+      "text": "$",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-upgraded-block-math",
+      "action": "assert",
+      "expect": {
+        "markedEquals": "$$\n<|>\n$$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "backspace-deletes-empty-block",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-empty-block-deleted",
+      "action": "assert",
+      "expect": {
+        "docEquals": "",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-empty-block-delete",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-empty-block-restored",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\n\n$$",
+        "zeroErrors": true
+      }
+    }
+  ]
+}

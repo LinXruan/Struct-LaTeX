@@ -1,0 +1,506 @@
+{
+  "name": "struct-latex-visual-math",
+  "cleanup": true,
+  "allowErrors": false,
+  "steps": [
+    {
+      "label": "pin-visual-math-settings",
+      "action": "settings",
+      "patch": {
+        "smartInputEnabled": true,
+        "smartBackspaceEnabled": true,
+        "smartBackspaceKey": "Backspace",
+        "smartJumpEnabled": true,
+        "smartJumpKey": "Tab",
+        "smartJumpRightMultiEnabled": true,
+        "smartJumpRightMultiKey": "Alt+]",
+        "smartJumpLeftSingleEnabled": true,
+        "smartJumpLeftSingleKey": "Shift+Tab",
+        "smartJumpLeftMultiEnabled": true,
+        "smartJumpLeftMultiKey": "Alt+[",
+        "outputDialect": "latex",
+        "parseAmbiguousBars": true,
+        "autoSizeParens": "both",
+        "visualMathEnabled": true,
+        "visualMathArrowEntry": true,
+        "visualMathDisableSmartJumpTriggers": false
+      }
+    },
+    {
+      "label": "inline-entry-from-left-setup",
+      "action": "sandbox",
+      "content": "a <|>$x+1$ b",
+      "mode": "live",
+      "settleMs": 280
+    },
+    {
+      "label": "arrow-right-enters-inline-visual",
+      "action": "keys",
+      "keys": ["ArrowRight"]
+    },
+    {
+      "label": "assert-inline-entered-proxy-focused",
+      "action": "assert",
+      "expect": {
+        "visualActive": true,
+        "visualKind": "inline",
+        "focusIsProxy": true,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "arrow-left-exits-inline-visual",
+      "action": "keys",
+      "keys": ["ArrowLeft"]
+    },
+    {
+      "label": "assert-inline-exited-to-cm",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "block-cross-line-entry-setup",
+      "action": "sandbox",
+      "content": "before<|>\n$$\n\\frac{a+b}{c+d}\n$$\nafter",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "arrow-right-enters-block-visual",
+      "action": "keys",
+      "keys": ["ArrowRight"]
+    },
+    {
+      "label": "assert-block-entered-clean",
+      "action": "assert",
+      "expect": {
+        "visualActive": true,
+        "visualKind": "block",
+        "focusIsProxy": true,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "navigate-inside-fraction-and-edit",
+      "action": "keys",
+      "keys": ["ArrowRight", "End"]
+    },
+    {
+      "label": "type-in-numerator",
+      "action": "type",
+      "text": "+e",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-numerator-edited",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\frac{a+b+e}{c+d}",
+        "visualActive": true,
+        "visualKind": "block",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "arrow-down-to-denominator",
+      "action": "keys",
+      "keys": ["ArrowDown", "Home"]
+    },
+    {
+      "label": "type-in-denominator",
+      "action": "type",
+      "text": "z+",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-denominator-edited",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\frac{a+b+e}{z+c+d}",
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-redo-inside-proxy",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-proxy-undo-worked",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\frac{a+b+e}{c+d}",
+        "focusIsProxy": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "redo-inside-proxy",
+      "action": "keys",
+      "keys": ["Ctrl+Y"]
+    },
+    {
+      "label": "assert-proxy-redo-worked",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\frac{a+b+e}{z+c+d}",
+        "focusIsProxy": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "selection-delete-replace-setup",
+      "action": "sandbox",
+      "content": "$<|>x+y+z$",
+      "mode": "live",
+      "settleMs": 280
+    },
+    {
+      "label": "shift-right-select-x",
+      "action": "keys",
+      "keys": ["Shift+ArrowRight"]
+    },
+    {
+      "label": "assert-visual-selection-active",
+      "action": "assert",
+      "expect": {
+        "visualActive": true,
+        "visualKind": "inline",
+        "hasSelection": true,
+        "selectionRectMin": 1,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "delete-visual-selection",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-selection-deleted",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$+y+z$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-selection-delete",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-selection-delete-undone",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$x+y+z$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "select-and-replace-with-w",
+      "action": "keys",
+      "keys": ["Home", "Shift+ArrowRight"]
+    },
+    {
+      "label": "type-replacement-w",
+      "action": "type",
+      "text": "w",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-selection-replaced",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$w+y+z$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "visual-frac-edit-setup",
+      "action": "sandbox",
+      "content": "$$<|>$$",
+      "mode": "live",
+      "settleMs": 280
+    },
+    {
+      "label": "visual-type-frac",
+      "action": "type",
+      "text": "/",
+      "keyByKey": true
+    },
+    {
+      "label": "visual-fill-frac-num-tab-den",
+      "action": "type",
+      "text": "p",
+      "keyByKey": true
+    },
+    {
+      "label": "visual-tab-to-den",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "visual-type-den-q",
+      "action": "type",
+      "text": "q",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-visual-frac-filled",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\\frac{p}{q}$$",
+        "visualActive": true,
+        "visualKind": "block",
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "visual-matrix-setup",
+      "action": "sandbox",
+      "content": "$$<|>$$",
+      "mode": "live",
+      "settleMs": 280
+    },
+    {
+      "label": "visual-trigger-mb22",
+      "action": "type",
+      "text": "mb22",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-matrix-created-visual",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\begin{bmatrix}",
+        "visualActive": true,
+        "visualKind": "block",
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "fill-matrix-cell-1",
+      "action": "type",
+      "text": "1",
+      "keyByKey": true
+    },
+    {
+      "label": "matrix-tab-to-cell-2",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "fill-matrix-cell-2",
+      "action": "type",
+      "text": "2",
+      "keyByKey": true
+    },
+    {
+      "label": "matrix-tab-to-cell-3",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "fill-matrix-cell-3",
+      "action": "type",
+      "text": "3",
+      "keyByKey": true
+    },
+    {
+      "label": "matrix-tab-to-cell-4",
+      "action": "keys",
+      "keys": ["Tab"]
+    },
+    {
+      "label": "fill-matrix-cell-4",
+      "action": "type",
+      "text": "4",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-matrix-cells-filled",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\\begin{bmatrix}\n  1 &  2\\\\\n   3& \n4\\end{bmatrix}$$",
+        "visualActive": true,
+        "visualKind": "block",
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "exit-block-visual-via-arrow-down",
+      "action": "keys",
+      "keys": ["ArrowDown"]
+    },
+    {
+      "label": "assert-matrix-exited-clean",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "issue3-align-hspace-setup",
+      "action": "sandbox",
+      "content": "$$\n\\begin{align}\n&可知：h=\\frac{13-1}{2}=6,\\frac{h}{2}=3\\xRightarrow{ \\hspace{2em} }<|>\n\\end{align}\n$$\n\n## 4.2.高斯型求积公式",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "issue3-type-ab-in-visual-align",
+      "action": "type",
+      "text": "ab",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-issue3-stays-in-visual-block",
+      "action": "assert",
+      "expect": {
+        "docContains": "\\xRightarrow{ \\hspace{2em} }ab",
+        "visualActive": true,
+        "visualKind": "block",
+        "focusIsProxy": true,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "fallback-broken-hspace-setup",
+      "action": "sandbox",
+      "content": "$$\n\\hspace{2e}<|>\n$$\n\nnext line",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "fallback-broken-hspace-type-ab",
+      "action": "type",
+      "text": "ab",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-broken-hspace-stays-in-source-block",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\n\\hspace{2e}ab\n$$\n\nnext line",
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "fallback-valid-to-invalid-setup",
+      "action": "sandbox",
+      "content": "$$\nx + <|>y\n$$\n\nnext line",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "fallback-valid-to-invalid-insert",
+      "action": "type",
+      "text": "\\hspace{2e}"
+    },
+    {
+      "label": "fallback-valid-to-invalid-continue-typing",
+      "action": "type",
+      "text": "z",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-valid-to-invalid-stays-inside-block",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\nx + \\hspace{2e}zy\n$$\n\nnext line",
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "broken-block-click-entry-setup",
+      "action": "sandbox",
+      "content": "<|>before\n$$\n\\hspace{2e}\n$$\nafter",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "broken-block-click-math",
+      "action": "click",
+      "selector": ".workspace-leaf.mod-active .math-block"
+    },
+    {
+      "label": "assert-broken-block-click-no-selection",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "hasSelection": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "broken-block-arrow-entry-setup",
+      "action": "sandbox",
+      "content": "before<|>\n$$\nx_1 + \\hspace{2e}\n$$\nafter",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "broken-block-arrow-right",
+      "action": "keys",
+      "keys": ["ArrowRight"]
+    },
+    {
+      "label": "assert-broken-block-arrow-no-script-mutation",
+      "action": "assert",
+      "expect": {
+        "docEquals": "before\n$$\nx_1 + \\hspace{2e}\n$$\nafter",
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "braceless-kern-fallback-setup",
+      "action": "sandbox",
+      "content": "$$\na \\kern 2pt b<|>\n$$\n\nafter",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "braceless-kern-type-c",
+      "action": "type",
+      "text": "c",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-braceless-kern-clean-source-fallback",
+      "action": "assert",
+      "expect": {
+        "docEquals": "$$\na \\kern 2pt bc\n$$\n\nafter",
+        "visualActive": false,
+        "focusIsCmContent": true,
+        "zeroErrors": true
+      }
+    }
+  ]
+}

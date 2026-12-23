@@ -1,0 +1,283 @@
+{
+  "name": "struct-latex-extreme-containers",
+  "cleanup": true,
+  "allowErrors": false,
+  "steps": [
+    {
+      "label": "pin-container-settings",
+      "action": "settings",
+      "patch": {
+        "smartInputEnabled": true,
+        "smartBackspaceEnabled": true,
+        "smartBackspaceKey": "Backspace",
+        "smartJumpEnabled": true,
+        "smartJumpKey": "Tab",
+        "outputDialect": "latex",
+        "parseAmbiguousBars": true,
+        "autoSizeParens": "both",
+        "visualMathEnabled": true,
+        "visualMathArrowEntry": true
+      }
+    },
+    {
+      "label": "callout-nested-autodelim-setup",
+      "action": "sandbox",
+      "content": "> [!note] Outer\n> > $$\n> > (<|>)\n> > $$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-callout-degrades-to-source",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "callout-type-slash-expand",
+      "action": "type",
+      "text": "/",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-callout-expanded-preserves-prefix",
+      "action": "assert",
+      "expect": {
+        "docEquals": "> [!note] Outer\n> > $$\n> > \\left(\\frac{}{}\\right)\n> > $$",
+        "docLineCount": 4,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "callout-tab-out-and-backspace-shrink",
+      "action": "keys",
+      "keys": ["Tab", "Tab", "Backspace"]
+    },
+    {
+      "label": "assert-callout-shrunk-preserves-prefix",
+      "action": "assert",
+      "expect": {
+        "docEquals": "> [!note] Outer\n> > $$\n> > ()\n> > $$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "nested-unclosed-blockquote-setup",
+      "action": "sandbox",
+      "content": "> > $$\n> > \\frac{a}{b}<|>\n> outer\n> $$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-unclosed-blockquote-no-visual",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "doubleRenderDetected": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "nested-unclosed-blockquote-smart-backspace",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-outer-quote-prefix-preserved",
+      "action": "assert",
+      "expect": {
+        "docEquals": "> > $$\n> > \n> outer\n> $$",
+        "docLineCount": 4,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-unclosed-blockquote-delete",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-unclosed-blockquote-restored",
+      "action": "assert",
+      "expect": {
+        "docEquals": "> > $$\n> > \\frac{a}{b}\n> outer\n> $$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "list-nested-quote-empty-block-setup",
+      "action": "sandbox",
+      "content": "- > $$\n  > <|>\n  > $$",
+      "mode": "live",
+      "settleMs": 260
+    },
+    {
+      "label": "list-nested-quote-backspace-cleanup",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-list-nested-quote-cleaned",
+      "action": "assert",
+      "expect": {
+        "docEquals": "- > ",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "undo-list-nested-quote-cleanup",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-list-nested-quote-restored",
+      "action": "assert",
+      "expect": {
+        "docEquals": "- > $$\n  > \n  > $$",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "table-source-single-line-setup",
+      "action": "sandbox",
+      "content": "| Item | Math |\n| --- | --- |\n| A | <|> |",
+      "mode": "source",
+      "settleMs": 240
+    },
+    {
+      "label": "table-type-double-dollar-and-frac",
+      "action": "type",
+      "text": "$$;(/",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-table-single-line-frac",
+      "action": "assert",
+      "expect": {
+        "activeMode": "source",
+        "docEquals": "| Item | Math |\n| --- | --- |\n| A | $$\\left(\\frac{}{}\\right)$$ |",
+        "docLineCount": 3,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "table-matrix-flatten-setup",
+      "action": "sandbox",
+      "content": "| Item | Math |\n| --- | --- |\n| A | $$<|>$$ |",
+      "mode": "source",
+      "settleMs": 240
+    },
+    {
+      "label": "table-type-mb22",
+      "action": "type",
+      "text": "mb22",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-table-matrix-flattened-single-line",
+      "action": "assert",
+      "expect": {
+        "activeMode": "source",
+        "docContains": "\\begin{bmatrix}",
+        "docLineCount": 3,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "frontmatter-inline-empty-guard-setup",
+      "action": "sandbox",
+      "content": "---\nprice: $<|>$\ntitle: test\n---\nbody",
+      "mode": "source",
+      "settleMs": 240
+    },
+    {
+      "label": "frontmatter-backspace-inline-single-char",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-frontmatter-did-not-delete-pair",
+      "action": "assert",
+      "expect": {
+        "docEquals": "---\nprice: $\ntitle: test\n---\nbody",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "frontmatter-standalone-block-guard-setup",
+      "action": "sandbox",
+      "content": "---\n$$\n$$<|>\n---\nbody",
+      "mode": "source",
+      "settleMs": 240
+    },
+    {
+      "label": "frontmatter-backspace-standalone-single-char",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-frontmatter-standalone-protected",
+      "action": "assert",
+      "expect": {
+        "docEquals": "---\n$$\n$\n---\nbody",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "fenced-code-isolation-setup",
+      "action": "sandbox",
+      "content": "```latex\n$\\frac{a}{b}<|>$\n```",
+      "mode": "live",
+      "settleMs": 240
+    },
+    {
+      "label": "fenced-code-backspace-single-char",
+      "action": "keys",
+      "keys": ["Backspace"]
+    },
+    {
+      "label": "assert-fenced-code-not-struct-deleted",
+      "action": "assert",
+      "expect": {
+        "docEquals": "```latex\n$\\frac{a}{b$\n```",
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "broken-formula-degrade-setup",
+      "action": "sandbox",
+      "content": "$$a \\over b<|>$$",
+      "mode": "live",
+      "settleMs": 320
+    },
+    {
+      "label": "assert-broken-formula-degrades-gracefully",
+      "action": "assert",
+      "expect": {
+        "visualActive": false,
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    },
+    {
+      "label": "incomplete-left-safe-render-setup",
+      "action": "sandbox",
+      "content": "$$\\left(x<|>$$",
+      "mode": "live",
+      "settleMs": 300
+    },
+    {
+      "label": "assert-incomplete-left-no-crash-or-double-render",
+      "action": "assert",
+      "expect": {
+        "doubleRenderDetected": false,
+        "caretElongated": false,
+        "zeroErrors": true
+      }
+    }
+  ]
+}

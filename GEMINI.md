@@ -19,8 +19,9 @@
 - **定位**：Obsidian 智能结构化 LaTeX 编辑插件（`struct-latex`，兼容桌面端与移动端，`minAppVersion: 1.4.0`），基于「词法分词 + 作用域配对栈 + 对象关系树」而非正则引擎，实现 CodeMirror 6 实时可视化数学编辑（所见即所得）、结构化整体删除、双向智能光标跳转、智能输入与触发器、彩虹括号与定界符自动配对。
 - **技术栈**：TypeScript + esbuild + ESLint（`eslint-plugin-obsidianmd` + `typescript-eslint`）+ Obsidian API + CodeMirror 6；`obsidian`、`electron`、`@codemirror/*`、`@lezer/*` 及 Node 内置模块仅作 `external` 依赖，禁止打包进产物。
 - **本地调试环境**：
-  - Obsidian 可执行文件：`D:\Install\Obsidian\Obsidian.exe`
-  - 测试仓库：`C:\Users\Administrator\Desktop\TestObsidian`（真机验证时注意停用 `easy-typing-obsidian` 以免按键冲突；写配置文件务必使用无 BOM UTF-8）
+  - Obsidian 可执行文件：自动探测常见安装路径，或通过环境变量 `OBSIDIAN_EXE` 指定
+  - 测试仓库：默认 `~/Desktop/TestObsidian`，或通过环境变量 `OBS_TEST_VAULT` 指定（真机验证时注意停用 `easy-typing-obsidian` 以免按键冲突；写配置文件务必使用无 BOM UTF-8）
+  - CDP 调试端口：默认 `9222`，或通过环境变量 `OBS_DEBUG_PORT` 指定
 - **源码结构与常用命令**：
   - `src/parser/`：纯解析层（`types` / `commandTable` / `tokenizer` / `matcher` / `objectFactory` / `bracketBuilders` / `builder` / `deleteResolver` / `jumpResolver` / `autoDelimResolver` / `rainbowResolver`），零 Obsidian/DOM 依赖。
   - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
@@ -51,8 +52,8 @@
 ## 5. 版本管理与提交规范
 
 - **双轨版本管理（类 Android `versionName` + `versionCode`）**：
-  - **发布版本（`version`）**：`manifest.json`、`package.json`、`package-lock.json`（根与 `packages[""]`）与 `versions.json` 中的语义化版本（当前 `1.2.2`），**绝不自动更新**，仅在明确要求发版时手动/显式升级并按 [RELEASE.md](RELEASE.md) 发布无前缀 Tag（如 `1.2.2`）。
-  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，当前 `v1.2.2 (157)`），**每次代码改动/提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）。
+  - **发布版本（`version`）**：`manifest.json`、`package.json`、`package-lock.json`（根与 `packages[""]`）与 `versions.json` 中的语义化版本（当前值以 `manifest.json` 为准），**绝不自动更新**，仅在明确要求发版时手动/显式升级并按 [RELEASE.md](RELEASE.md) 发布无前缀 Tag。
+  - **内部版本号（`BUILD_TAG`）**：位于 `src/settings/settingAboutAndSpecial.ts` 的 `BUILD_TAG`（显示于「设置 → 关于 → 当前版本」旁括号内，当前值以源码常量与 `git log` 最新流水号为准），**每次代码改动/提交前自动 +1 迭代**（沿 `git log` 最新流水号递增）。
 - **发版安全流程（防掉索引）**：
   1. 发版前先在 `community.obsidian.md` 开发者后台对 `main` 执行 `Review branch` 预发布扫描，确认依赖检查 `Pass` 且无新增告警。
   2. 所有 JSON 配置文件以无 BOM UTF-8 写入，校验 `manifest.json` / `package.json` / `package-lock.json` / `versions.json` 与 Tag 严格一致。
