@@ -3,6 +3,7 @@
 - **审计日期**：2026-12-23
 - **审计基线**：`ce1b1ea`（`171_pl_85`，发布版本 `1.2.4` / `BUILD_TAG 171`）
 - **审计方式**：6 个只读审计子智能体全仓分区静态通读 + 关键链路 `esbuild`/Node 内存态复现验证 + 主代理去重与关键源码抽样复核
+- **对抗复核（2026-12-23）**：6 路独立只读对抗审查 + Node/esbuild 动态实跑复核 + 本机文件补充核验；全部 82 项均属实（**67 项 `REAL` / 15 项 `REAL_EDGE`，0 项误报、0 项已修复**），下调 6 项严重度（`P-01`、`P-02`、`VM-02` High→Medium；`P-04`、`I-08`、`E-02` Medium→Low）并勘误 7 处细节/行号描述。
 - **范围声明**：**仅汇总，未修改任何源码、配置、样式或测试文件**。不含代码风格建议与纯重构意见。
 
 ---
@@ -11,15 +12,15 @@
 
 > 原始报告共 84 项；合并 2 组跨层同源缺陷（`VM-09` 并入 `P-08` 并升为 Medium；`VE-17` 并入 `E-03`），拆分厘清 `S-11` 与 `I-14` 边界，无重复条目。未发现 `Critical` 级缺陷，以下按 `High` / `Medium` / `Low` 分级。
 
-| 模块 / 审计范围 | High | Medium | Low | 合计 |
-| --- | ---: | ---: | ---: | ---: |
-| 解析层 `src/parser/`（含跨层 `P-08`） | 3 | 5 | 1 | 9 |
-| 输入与触发引擎 `src/input/` + 3 个集成文件 | 3 | 6 | 5 | 14 |
-| 主入口与编辑器核心 `src/main.ts` + `src/editor/*.ts`（含跨层 `E-03`） | 0 | 4 | 4 | 8 |
-| 可视化纯模型 `src/visual/` | 2 | 6 | 3 | 11 |
-| 可视化 CM6 集成 `src/editor/visual/` | 2 | 11 | 5 | 18 |
-| 设置、样式、测试脚本与调试工具 `src/settings/` + `styles.css` + `scripts/` + `tools/` | 5 | 10 | 7 | 22 |
-| **合计** | **15** | **42** | **25** | **82** |
+| 模块 / 审计范围 | High | Medium | Low | 合计 | `REAL` / `REAL_EDGE` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 解析层 `src/parser/`（含跨层 `P-08`） | 1 | 6 | 2 | 9 | 7 / 2 |
+| 输入与触发引擎 `src/input/` + 3 个集成文件 | 3 | 5 | 6 | 14 | 11 / 3 |
+| 主入口与编辑器核心 `src/main.ts` + `src/editor/*.ts`（含跨层 `E-03`） | 0 | 3 | 5 | 8 | 6 / 2 |
+| 可视化纯模型 `src/visual/` | 1 | 7 | 3 | 11 | 9 / 2 |
+| 可视化 CM6 集成 `src/editor/visual/` | 2 | 11 | 5 | 18 | 15 / 3 |
+| 设置、样式、测试脚本与调试工具 `src/settings/` + `styles.css` + `scripts/` + `tools/` | 5 | 10 | 7 | 22 | 19 / 3 |
+| **合计** | **12** | **42** | **28** | **82** | **67 / 15** |
 
 ### 跨层去重与关联索引
 
@@ -30,18 +31,17 @@
 
 ---
 
-## 二、High 优先级速查表（15 项）
+## 二、High 优先级速查表（12 项）
+
+> 复核调整：原 High 中的 `P-01`（极端深层嵌套）、`P-02`（反斜杠后紧跟非 BMP 代理对）、`VM-02`（正常可写编辑已有自动归一化缓解）已下调至 Medium。
 
 | ID | 模块 | 问题摘要 | 主要位置 | 置信度 |
 | --- | --- | --- | --- | --- |
-| P-01 | Parser | 深层嵌套括号在 10,000 字符熔断上限内即触发递归栈溢出 | `src/parser/builder.ts:80-98` 等 | Confirmed |
-| P-02 | Parser | `readControlSequence` 未处理 UTF-16 代理对（并拆分 CRLF） | `src/parser/tokenizer.ts:106-115` | Confirmed |
 | P-03 | Parser | 分词器完全缺失 LaTeX `%` 行注释处理 | `src/parser/tokenizer.ts:363-405` | Confirmed |
-| I-01 | Input | `js-cmd-space` 因内置命令表缺失 29+ 个 AMS/MathJax 命令而将命令拆断 | `src/input/defaultJsRules.ts:105-111` | Confirmed |
+| I-01 | Input | `js-cmd-space` 因内置命令表缺失 30 个常用 AMS/MathJax 命令而将命令拆断 | `src/input/defaultJsRules.ts:105-111` | Confirmed |
 | I-02 | Input | `isInTextModeSlot` 忽略 `slot.raw`，`\href`/`\label`/`\textcolor` 内误触发数学规则 | `src/input/contextBuilder.ts:81-117` | Confirmed |
 | I-03 | Input | 双键 Chord 前缀拦截未校验作用域/守卫，`scope: "math"` 劫持全文 `Mod+K` | `src/editor/smartInput.ts:325-368` | Confirmed |
 | VM-01 | Visual Model | `\text{...}` 内已转义控制符号（`\%`/`\$`/`\_`/`\&` 等）被二次转义 | `src/visual/renderTexBuilder.ts:190-207` | Confirmed |
-| VM-02 | Visual Model | `findContainerPath` 在无花括号命令角标右边界误判光标仍在槽位内 | `src/visual/selectionModel.ts:160-188` | Confirmed |
 | VE-01 | Visual Editor | Widget 替换销毁时焦点反弹回即将移除的旧 proxy，导致焦点坠落至 `body`（`pl_83` 关联） | `src/editor/visual/visualWidgetSession.ts:160-178` | Confirmed |
 | VE-02 | Visual Editor | `VisualProxyAdapter` 未传递 `this.composing` 且未拦截 `keyCode === 229` | `src/editor/visual/visualProxyAdapter.ts:132-149` | Confirmed |
 | S-01 | Tooling | `evaluateLintResult` 存在假绿（漏报无 ruleId 错误/同规则增减）及 Windows 盘符大小写误判 | `tools/gemini-console/bridge.mjs:720-763` | Confirmed |
@@ -54,23 +54,25 @@
 
 ## 三、分模块详细清单
 
-### 1. 解析层（`src/parser/`，9 项：High 3 / Medium 5 / Low 1）
+### 1. 解析层（`src/parser/`，9 项：High 1 / Medium 6 / Low 2）
 
-#### P-01｜High｜Confirmed｜深层嵌套括号在熔断上限内即触发递归栈溢出
+#### P-01｜Medium（原 High）｜Confirmed（REAL_EDGE）｜深层嵌套括号在熔断上限内即触发递归栈溢出
 - **位置**：[src/parser/builder.ts:80-98](src/parser/builder.ts#L80-L98)、[src/parser/bracketBuilders.ts:128-151](src/parser/bracketBuilders.ts#L128-L151)（同源无界递归：[src/parser/matcher.ts:46-99](src/parser/matcher.ts#L46-L99)、[src/parser/jumpResolver.ts:25-65](src/parser/jumpResolver.ts#L25-L65)、[src/parser/rainbowResolver.ts:44-72](src/parser/rainbowResolver.ts#L44-L72)）
 - **复现输入**：`"(".repeat(2000) + ")".repeat(2000)`（4,000 字符，不足 `MAX_MATH_BLOCK_CHARS = 10_000` 一半），调用 `buildMathTree(src)` 或在编辑器中渲染/编辑该公式块。
 - **根因**：`buildRange` 与 `buildPairedBracket` 互相递归，嵌套每深 1 层消耗 2 帧 JS 调用栈；`collectBracketSegments` → `collectSlotSegments` → `collectListSegments` 每层 3 帧，均无深度上限或迭代化保护。Node 24（V8）实测 `n = 2000` 即抛出 `RangeError: Maximum call stack size exceeded`（`n = 4999` / 9,998 字符稳定溢出）。
 - **影响**：合法尺寸（≤10,000 字符）的深层嵌套公式会导致 `rainbowBrackets` / `oddBarHighlight` / `autoDelim` / 跳转与删除链路直接抛错崩溃。
+- **复核注记**：实测 `n = 1000` / `1500` 正常通过，`n = 2000` 才栈溢出，日常手写极少触及（主要影响异常粘贴/Fuzz），下调为 Medium。
 
-#### P-02｜High｜Confirmed｜`readControlSequence` 未处理 UTF-16 代理对（且拆分 CRLF）
+#### P-02｜Medium（原 High）｜Confirmed｜`readControlSequence` 未处理 UTF-16 代理对（且拆分 CRLF）
 - **位置**：[src/parser/tokenizer.ts:106-115](src/parser/tokenizer.ts#L106-L115)（调用点 `:226`、`:350`）
-- **复现输入**：`"\𝔸"`（`"\\\uD835\uDD38"`）、`"\not\𝔸"`（光标在 `relPos = 0` 执行 `rightSingle` 或 `relPos = 2` 执行 Backspace）；或直接传入原始 CRLF `"\\\r\n"`。
+- **复现输入**：`"\𝔸"`（`"\\\uD835\uDD38"`）、`"\not\𝔸"`（光标在 `relPos = 0` 执行 `rightSingle` 或 `relPos = 6` / `7` 执行 Backspace；原记 `relPos = 2` 实测返回 `null`）；或直接传入原始 CRLF `"\\\r\n"`。
 - **根因**：同文件 `tryReadNotCompound`（`:250-255`）与 `tokenizeMath`（`:398-400`）均计算了 `code > 0xffff ? 2 : 1`，唯独 `readControlSequence` 硬编码步长为 1：
   ```ts
   return { end: next + 1, text: src.slice(start, next + 1) };
   ```
   实测 `tokenizeMath("\\\uD835\uDD38")` 产出 `command "\\\ud835"` 与 `atom "\udd38"`，`collectJumpSegments` 把停靠点切在代理对正中央；`tokenizeMath("\\\r\n")` 拆出 `command "\\\r"` 与 `whitespace "\n"`（CM6 文档内部会归一化换行，故 CRLF 仅影响直调解析器，UTF-16 代理对线上可直接触发）。
 - **影响**：产生孤立代理项，结构跳转落入字符中间，结构删除截断半个 Unicode 字符并残留损坏的 `\udd38`。
+- **复核注记**：缺陷属实，但反斜杠后紧跟非 BMP 代理对在日常公式中极少出现，且 CRLF 已被 CM6 文档归一化阻断（仅直调解析器可达），下调为 Medium。
 
 #### P-03｜High｜Confirmed｜分词器完全缺失 LaTeX `%` 行注释处理
 - **位置**：[src/parser/tokenizer.ts:363-405](src/parser/tokenizer.ts#L363-L405)
@@ -81,11 +83,12 @@
 - **根因**：`tokenizeMath` 没有任何 `%` 注释分支（`\%` 已由 `readControlSequence` 单独读取，不会冲突），`%` 及同行后续内容均按普通 math token 解析。实测：例 1 的 `oddBarSpans` 误报 `[4,5)` / `[8,9)` / `[10,11)`；例 2 注释内 `\end{aligned}` 提前闭合环境；例 3 注释内 `\right)` 提前闭合 `\left(`。
 - **影响**：含 `%` 注释的块级公式一旦在注释中出现 `|`、括号、`\left`/`\right` 或 `\begin`/`\end`，会出现错配、误标红、错删与彩虹括号错乱。
 
-#### P-04｜Medium｜Confirmed｜`matcher.ts` 失配定界符回溯导致 $O(N^2)$ 退化
+#### P-04｜Low（原 Medium）｜Confirmed（REAL_EDGE）｜`matcher.ts` 失配定界符回溯导致 $O(N^2)$ 退化
 - **位置**：[src/parser/matcher.ts:123-153](src/parser/matcher.ts#L123-L153)（文件注释 `:105` 声明为 `O(N)`）
 - **复现输入**：弱定界符 `"(".repeat(5000) + "⟩".repeat(5000)`（10,000 字符）；强定界符 `"{".repeat(1200) + "\\right)".repeat(1200)`（9,600 字符）。
 - **根因**：`closeStrong` 与 `closeWeak` 在栈中未找到匹配开界时不退栈，每次失配闭界都从栈顶线性扫到栈底。实测 `n = 2000` 耗时 `13ms`，`n = 5000`（约 `2.5×10^7` 次循环）耗时 `51ms`；强定界符 `n = 1200` 耗时 `6ms`。（附注：`deleteResolver.ts:44-53` 的 `findTriggeredObject` 重复调用 `getDepth` 也有 `O(N * depth)` 开销，量级较低。）
 - **影响**：大块含失配括号的公式在每次按键时触发 `rainbowBrackets` / `oddBarHighlight` / `autoDelim` 可造成数十毫秒卡顿。
+- **复核注记**：即使打满 `MAX_MATH_BLOCK_CHARS = 10,000` 上限，弱定界符 `n = 5000` 实测仅约 44ms，常规公式无感，下调为 Low。
 
 #### P-05｜Medium｜Confirmed｜`\text{...}` 内的命令槽位丢失父级 `textMode`
 - **位置**：[src/parser/bracketBuilders.ts:153-212](src/parser/bracketBuilders.ts#L153-L212)（及 `buildEnvBracket` `:118, :124`）、[src/parser/builder.ts:155](src/parser/builder.ts#L155)、[src/parser/deleteResolver.ts:158-176](src/parser/deleteResolver.ts#L158-L176)
@@ -119,16 +122,16 @@
 
 ---
 
-### 2. 输入引擎与触发集成层（`src/input/*` + `smartInput` / `mathTriggerRunner` / `keybindHijack`，14 项：High 3 / Medium 6 / Low 5）
+### 2. 输入引擎与触发集成层（`src/input/*` + `smartInput` / `mathTriggerRunner` / `keybindHijack`，14 项：High 3 / Medium 5 / Low 6）
 
 #### I-01｜High｜Confirmed｜`js-cmd-space` 因内置命令表缺失常用 AMS/MathJax 命令而将手输命令从中间拆断
 - **位置**：[src/input/defaultJsRules.ts:105-111](src/input/defaultJsRules.ts#L105-L111)、[src/input/commandCatalog.ts:12-56](src/input/commandCatalog.ts#L12-L56)
-- **复现输入**：在数学模式逐字符手输以下 29+ 个合法 LaTeX/MathJax 命令：
+- **复现输入**：在数学模式逐字符手输以下 30 个合法 LaTeX/MathJax 命令（复核 30/30 全数复现）：
   - `\cancelto` → `\cancel to`、`\circlearrowleft` → `\circ learrowleft`、`\circlearrowright` → `\circ learrowright`
   - `\circeq` → `\circ eq`、`\circledast` → `\circ ledast`、`\circledcirc` → `\circ ledcirc`
   - `\bigtriangleup` / `\bigtriangledown` → `\big triangle...`
   - `\leftarrowtail` / `\rightarrowtail` → `\leftarrow tail` / `\rightarrow tail`
-  - `\rightsquigarrow` → `\right \sqrt{uigarrow}`（额外触发 `root-2`）
+  - `\rightsquigarrow` → `\right \sqrt{}uigarrow`（实测复核修正；额外触发 `root-2` 破坏公式）
   - `\rightrightarrows` / `\leftleftarrows` / `\leftrightarrows` → 被拆分
   - `\trianglelefteq` / `\trianglerighteq` → 被拆分
   - `\subseteqq` / `\supseteqq` / `\subsetneqq` / `\supsetneqq` → 末尾拆出空格 ` q`
@@ -182,11 +185,12 @@
 - **根因**：`keyboardEventToCombo` 返回 `"Shift+A"` / `"Shift+Space"` 不匹配而放行；紧接着 `inputHandler` 的 `textCharToConfirmKey` 仅收到字符 `"A"` / `" "`，返回 `"A"` / `"Space"` 并误命中。
 - **影响**：按下 `Shift+A` / `Shift+Space` 会绕过修饰键约束误触发无 `Shift` 的确认规则并吞掉输入字符。
 
-#### I-08｜Medium｜Confirmed｜`js-math-delim` 在转义 `\$` 紧邻空行内公式 `$|$` 时拒绝升级为块级公式
+#### I-08｜Low（原 Medium）｜Confirmed｜`js-math-delim` 在转义 `\$` 紧邻空行内公式 `$|$` 时拒绝升级为块级公式
 - **位置**：[src/input/defaultJsRules.ts:12-23](src/input/defaultJsRules.ts#L12-L23)
 - **复现输入**：文档 `a \$$$`，光标第 5 位（`ctx.before = "a \\$$"`, `ctx.after = "$"`, `ctx.inMath = true`, `ctx.tree.source = ""`），输入 `$` 或 `￥`，规则返回 `null`。
 - **根因**：`isSingleBefore` 仅判 `ctx.before.endsWith("$") && !ctx.before.endsWith("$$")`，未检查倒数第二个 `$` 是否被奇数个反斜杠转义（且 `ctx.inMath === false` 时会错误进入 `needSpace` 分支插入 `" $$"`）。
 - **影响**：在字面 `\$` 紧邻处新建并双击 `$` 无法升级为 `$$\n\n$$`。
+- **复核注记**：触发前提较窄（需字面量 `\$` 紧邻空 `$|$`），常规升级不受影响，下调为 Low。
 
 #### I-09｜Medium｜Likely｜IME 兜底通道 `extractComposeCommit` 丢弃带 preedit 替换的 `compositionend` 提交
 - **位置**：[src/editor/mathTriggerRunner.ts:86-114](src/editor/mathTriggerRunner.ts#L86-L114)、[src/editor/smartInput.ts:376-403](src/editor/smartInput.ts#L376-L403)
@@ -226,7 +230,7 @@
 
 ---
 
-### 3. 主入口与编辑器核心（`src/main.ts` + `src/editor/*.ts`，8 项：High 0 / Medium 4 / Low 4）
+### 3. 主入口与编辑器核心（`src/main.ts` + `src/editor/*.ts`，8 项：High 0 / Medium 3 / Low 5）
 
 #### E-01｜Medium｜Confirmed｜后台 `syntaxTree` 解析完成时，`oddBarHighlight`、`rainbowBrackets`、`inlineMathPreview` 不刷新
 - **位置**：[src/editor/oddBarHighlight.ts:53-64](src/editor/oddBarHighlight.ts#L53-L64)、[src/editor/rainbowBrackets.ts:85-108](src/editor/rainbowBrackets.ts#L85-L108)、[src/editor/inlineMathPreview.ts:189-216](src/editor/inlineMathPreview.ts#L189-L216)、[src/editor/inlineMathPreviewState.ts:39-58](src/editor/inlineMathPreviewState.ts#L39-L58)（跨层关联 `VE-07`）
@@ -234,11 +238,12 @@
 - **根因**：上述视图插件与 `classifyInlinePreviewTransition` 均未检查 `syntaxTree(update.startState) !== syntaxTree(update.state)`。
 - **影响**：长文档异步解析完成后，彩虹括号、奇数竖线高亮与行内公式预览浮窗漏渲染，须等下次编辑/滚动/移动光标才出现。
 
-#### E-02｜Medium｜Confirmed｜`onload()` 缺少卸载守卫，异步加载期间卸载插件仍继续初始化与注册
+#### E-02｜Low（原 Medium）｜Confirmed（REAL_EDGE）｜`onload()` 缺少卸载守卫，异步加载期间卸载插件仍继续初始化与注册
 - **位置**：[src/main.ts:103-119](src/main.ts#L103-L119)（对比 `onunload()` `:286-290`）
 - **复现输入**：慢盘或移动端启动/热重载过程中，在 `await this.loadSettings()` 或 `await Promise.all([ruleStore.load, triggerStore.load])` 尚未 resolve 时禁用/卸载插件。
 - **根因**：`onload()` 在 `await` 之后无卸载标志检查，`onunload()` 亦未置位该标志。
 - **影响**：`onunload()` 清理后恢复执行的 `onload()` 仍会修改全局 locale、弹出 `Notice`、向 `editorExtensions` 推入扩展，并在已卸载实例上调用 `setupEditorExtensions()`、`registerCommands()`、`addSettingTab()`。
+- **复核注记**：Obsidian 的 `Component.register()` 对已卸载实例会立即执行清理回调，无持久化资源泄漏；残留主要为全局 locale、`Notice` 与重复初始化开销，下调为 Low。
 
 #### E-03｜Medium｜Confirmed｜多窗口（Popout）切换焦点时，`syncVisualKeymapScope` 误弹出另一窗口的快捷键 `Scope`（合并 `VE-17`）
 - **位置**：[src/main.ts:255-284](src/main.ts#L255-L284)（调用点 [src/editor/visual/visualWidgetSession.ts:107,168-170](src/editor/visual/visualWidgetSession.ts#L168-L170)）
@@ -275,10 +280,11 @@
 - **复现输入**：可视化数学模式存在选区且 `view.composing === true` 时触发 `smart-backspace` 命令；或在设置页动态切换语言。
 - **根因**：`executeVisualDeleteSelectionIfInsideMath` 缺少 `view.composing` 守卫（`visualEditSession.ts:161`）；`registerCommands()` 仅在 `onload()` 静态求值一次 `t(...)`。
 - **影响**：IME 合成态下调用该命令可能中断合成直接删选区；切语言后命令面板名称滞留旧语言直至重载插件。
+- **复核注记**：可视化模式下 IME 合成实际发生在隐藏的 `.sl-visual-proxy` `<textarea>` 中（由 `VisualProxyAdapter.composing` 跟踪），而非外层 CM6 `view.contentDOM`，修复时需一并检查代理输入态。
 
 ---
 
-### 4. 可视化纯模型层（`src/visual/`，11 项：High 2 / Medium 6 / Low 3）
+### 4. 可视化纯模型层（`src/visual/`，11 项：High 1 / Medium 7 / Low 3）
 
 #### VM-01｜High｜Confirmed｜`\text{...}` 内已转义 LaTeX 控制符号被二次转义，渲染出多余反斜杠
 - **位置**：[src/visual/renderTexBuilder.ts:190-207](src/visual/renderTexBuilder.ts#L190-L207)（核心行 `:201-204`）
@@ -286,11 +292,12 @@
 - **根因**：`renderTextSlotBody` 对所有非 `bracket` 子节点无区分调用 `escapeLatexLiteralText(raw)`，而词法器将 `\%`/`\$`/`\&`/`\_`/`\#` 等读作 `WordObject`，导致 `\%` 被二次转义为 `\textbackslash{}\%`（裸 `AtomObject` 如 `\text{foo_1}` 的 `_` 仍应保持转义）。
 - **影响**：日常文本槽中的百分号、美元符、下划线、与号、井号、控制空格等均错误渲染出字面量反斜杠。
 
-#### VM-02｜High｜Confirmed｜`findContainerPath` 在无花括号命令角标右边界误判光标仍在槽位内部
+#### VM-02｜Medium（原 High）｜Confirmed（REAL_EDGE）｜`findContainerPath` 在无花括号命令角标右边界误判光标仍在槽位内部
 - **位置**：[src/visual/selectionModel.ts:160-188](src/visual/selectionModel.ts#L160-L188)（核心行 `:174`）
 - **复现输入**：`src = "x_\\frac{1}{2}+y"`，光标/探测偏移 `relPos = 13`（紧接 `x_\frac{1}{2}` 后、`+` 前）；同理适用于 `a_\mathbb{R}+b`（`relPos = 11`）、`\frac{x_\frac{1}{2}}{y}` 及末尾无空格公式。
 - **根因**：无花括号命令角标的 `slot.bodyTo === slot.closeTo === bracket.coreTo`，`findContainerPath` 用闭区间 `relPos >= slot.bodyFrom && relPos <= slot.bodyTo` 判断，导致 `relPos === 13` 错误下钻进槽 `"2:0"`。
 - **影响**：在 `relPos = 13` 处 `Shift+Right` 向左选中 `x_\frac{1}{2}`、`Shift+Left` 选 `\frac{1}{2}` 丢失 `x_`、`SelectAll` 仅选 `\frac{1}{2}`、`resolveObjectSelectionAtOffset(13)` 选 `\frac{1}{2}` 而非 `+`、`resolveStructuralSelection(13, 14)` 扩选为 `x_\frac{1}{2}+`。主要影响直调纯模型 API 或异步规范化尚未落盘/存在非空选区的窗口期。
+- **复核注记**：正常可写编辑时，`visualMathInteractions.ts:58-74,359-402` 会自动归一化为 `x_{\frac{1}{2}}+y`，仅只读/IME/非空选区/微任务前窗口或直调模型可达，下调为 Medium。
 
 #### VM-03｜Medium｜Confirmed｜无花括号角标绕过 `UNSAFE_BLOCK_COMMANDS` 与 `isIncompleteCommandWord` 校验（另漏裸 `\not`）
 - **位置**：[src/visual/renderTexBuilder.ts:124-150,278-290,313-324](src/visual/renderTexBuilder.ts#L124-L150)、[src/visual/bracelessNormalizer.ts:30-67](src/visual/bracelessNormalizer.ts#L30-L67)
@@ -319,7 +326,7 @@
 #### VM-07｜Medium｜Confirmed｜双击/长按全空矩阵单元格直接选中结构分隔符 `&` / `\\`
 - **位置**：[src/visual/selectionCommands.ts:213-218](src/visual/selectionCommands.ts#L213-L218)
 - **复现输入**：`\begin{bmatrix} & \\ \end{bmatrix}` 双击/长按空单元格，或 `\begin{bmatrix} a &  & b \end{bmatrix}` 中间空单元格。
-- **根因**：相邻单元均为分隔符时，`idx` 仍停在 `&` / `\\` 上并直接返回；`a &  & b` 则越过空单元格跳选 `b`。
+- **根因**：相邻单元均为分隔符时，`idx` 仍停在 `&` / `\\` 上并直接返回；`a &  & b` 实测因先左后右逻辑越过空单元格向左跳选 `a `（`[16, 18)`，原记误写为 `b`）。
 - **影响**：对返回选区执行删除/剪切/覆盖会直接删除 `&` 或 `\\`，破坏矩阵行列结构。
 
 #### VM-08｜Medium｜Confirmed｜数学模式双击/长按数字串未检查空白间隙，跨空格/换行合并选中
@@ -335,8 +342,8 @@
 - **影响**：视 MathJax 4 `textmacros` 严格程度可能产生错误节点并回退源码，或渲染不一致。
 
 #### VM-11｜Low｜Confirmed｜`raw` 槽位（如 `\class{mjx-sl-id-N}{...}`）未隔离内部哨兵 CSS 类名
-- **位置**：[src/visual/renderTexBuilder.ts:259-262](src/visual/renderTexBuilder.ts#L259-L262)、[src/visual/visualTreeModel.ts:24-45](src/visual/visualTreeModel.ts#L24-L45)
-- **复现输入**：`\class{mjx-sl-o mjx-sl-id-3}{a} + b`（`b` 的节点 id 为 `3`）。
+- **位置**：[src/visual/renderTexBuilder.ts:259-262](src/visual/renderTexBuilder.ts#L259-L262)、[src/editor/visual/geometryMap.ts:68-77,126-161](src/editor/visual/geometryMap.ts#L68-L77)（原记误标为 `visualTreeModel.ts:24-45`）
+- **复现输入**：`\class{mjx-sl-o mjx-sl-id-3}{a} + b`（实测 `mjx-sl-id-3` 实际碰撞对象为 `+`，原记误写为 `b`）。
 - **根因**：`slot.raw` 原样透传，而 `measureVisualGeometry` 按 `.mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph` 和 `mjx-sl-(id|do|dc|sc|ph|sp)-*` 类名合并矩形。
 - **影响**：极少数含 `mjx-sl-*` 类名的公式发生 bounding box 错误合并，导致光标与选区框错位。
 
@@ -367,6 +374,7 @@
 - **复现输入**：窗口失焦、后台分屏或 iOS WKWebView 拒绝非手势微任务 `.focus()` 时执行 `focusProxyIfWanted()`。
 - **根因**：调用 `this.element.focus({ preventScroll: true })` 后未校验 `this.isActiveElement()` 即无条件调用 `this.host.onFocusChanged(true)`（成功聚焦时亦会重复触发两次）。
 - **影响**：浏览器拒绝聚焦时仍显示 `.is-focused` 假光标/选区手柄，并推入无对应 `blur` 弹出的 `visualKeymapScope`。
+- **复核注记**：`src/main.ts:279` 已有 `visualKeymapScopePushed` 防重，成功聚焦时不会重复 `pushScope`；问题仅在 `.focus()` 被拒时产生假 `.is-focused` 与无对应 `blur` 弹出的 scope。
 
 #### VE-04｜Medium｜Confirmed｜`blur` 与 `interceptMathPointer` 配合漏洞可残留 `wantsFocus = true` 并抢回焦点
 - **位置**：[src/editor/visual/visualProxyAdapter.ts:112-130](src/editor/visual/visualProxyAdapter.ts#L112-L130)、[src/editor/visual/visualMathInteractions.ts:229-270,349-357](src/editor/visual/visualMathInteractions.ts#L229-L270)
@@ -595,11 +603,11 @@
   3. `probes.mjs:222-227`：`probeCleanSandbox` 在 `iterateAllLeaves` 遍历中直接 `leaf.detach()`，同组多沙盒标签可能漏关。
   4. `cdp.mjs:91`：非 Windows `pkill -f Obsidian` 可能误杀命令行含 `Obsidian` 的无关进程。
 
-#### S-22｜Low｜Likely｜`bridge.mjs` 实例锁 TOCTOU、`deploy_mobile.bat` 远端 stderr 混流与浮层 `z-index` 遮挡
+#### S-22｜Low｜Confirmed（REAL_EDGE）｜`bridge.mjs` 实例锁 TOCTOU、`deploy_mobile.bat` 远端 stderr 混流与浮层 `z-index` 遮挡
 - **位置**：[tools/gemini-console/bridge.mjs:162-179](tools/gemini-console/bridge.mjs#L162-L179)、[tools/deploy_mobile.bat:127,148](tools/deploy_mobile.bat#L127)、[styles.css:1516,1600](styles.css#L1516)
 - **根因与影响**：
   1. `bridge.mjs:162-179`（Confirmed）：`acquireInstanceLock()` 先 `existsSync` 后 `atomicWrite`，并发双启存在 TOCTOU 竞争。
-  2. `deploy_mobile.bat:127,148`：`2^>nul` 只屏蔽 Windows 端 stderr；旧版 adb/pty 合并 stderr 到 stdout 时错误文本会被当路径传给 `mkdir -p`，且路径含单引号 `'` 未转义。
+  2. `deploy_mobile.bat:127,148`（本机工作区文件，未纳入远端 Git）：`2^>nul` 只屏蔽 Windows 端 stderr；旧版 adb/pty 合并 stderr 到 stdout 时错误文本会被当路径传给 `mkdir -p`，且路径含单引号 `'` 未转义。
   3. `styles.css:1516,1600`：`.sl-visual-action-pill` 的 `z-index: var(--layer-popover, 60)` 在 Obsidian 解析 `--layer-popover` 为 `30`（回退值 `60` 不生效），低于 `.sl-visual-handle-layer` 的 `210`，重叠时触控手柄遮挡浮动操作胶囊。
 
 ---
