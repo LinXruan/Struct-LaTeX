@@ -23,7 +23,8 @@ export interface VisualWidgetSelection {
 
 export interface VisualWidgetRuntime {
   bridgeConfig: VisualBridgeConfig;
-  ensureFocusBridge: (view: EditorView) => void;
+  scheduleViewFocusSync: (view: EditorView) => void;
+  focusContentDom: (view: EditorView) => void;
   getPendingClick: (view: EditorView) => PendingClickCoords | null;
   clearPendingClick: (view: EditorView) => void;
   setWantsFocus: (view: EditorView, wants: boolean) => void;

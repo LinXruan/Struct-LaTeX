@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { defineLanguageFacet, Language, language } from "@codemirror/language";
-import { EditorState, TransactionSpec } from "@codemirror/state";
+import { EditorState, StateEffect, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import { isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
+import { isComposeStateStillValid } from "../../src/editor/mathTriggerRunner";
 import {
   SmartInputProvider,
   tryExecuteSmartInputKeydown,
@@ -455,5 +456,31 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     const hAstral = makeMockView("$x+$", 3);
     assert.equal(tryExecuteSmartInputText(hAstral.view, 3, "aℝ", astralProvider), true);
     assert.equal(hAstral.getState().doc.toString(), "$x+a\\mathbb{R}$");
+  });
+
+  it("isComposeStateStillValid tolerates unrelated StateEffects while rejecting doc/selection/readOnly drift", () => {
+    const noopEffect = StateEffect.define<number>();
+    const expected = EditorState.create({ doc: "你好￥", selection: { anchor: 3 } });
+
+    // Unrelated StateEffect (e.g. preview focus sync / syntax refresh) keeps compose commit valid
+    const withEffect = expected.update({ effects: noopEffect.of(1) }).state;
+    assert.notEqual(withEffect, expected);
+    assert.equal(isComposeStateStillValid(withEffect, expected), true);
+
+    // Selection drift rejects
+    const movedSelection = expected.update({ selection: { anchor: 2 } }).state;
+    assert.equal(isComposeStateStillValid(movedSelection, expected), false);
+
+    // Document edit rejects
+    const editedDoc = expected.update({ changes: { from: 3, to: 3, insert: "x" } }).state;
+    assert.equal(isComposeStateStillValid(editedDoc, expected), false);
+
+    // Switching to readOnly rejects
+    const readOnlyState = EditorState.create({
+      doc: expected.doc,
+      selection: expected.selection,
+      extensions: EditorState.readOnly.of(true),
+    });
+    assert.equal(isComposeStateStillValid(readOnlyState, expected), false);
   });
 });

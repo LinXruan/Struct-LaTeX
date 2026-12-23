@@ -7,7 +7,12 @@ import { collectCaretStops } from "../../visual/caretModel";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, ensureMathJax, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
-import { VISUAL_PROXY_CLASS } from "./visualEditorFocusBridge";
+import {
+  attachVisualViewFocusBridge,
+  isVisualProxyFocusedInEditor,
+  VISUAL_PROXY_CLASS,
+  VisualViewFocusBridge,
+} from "./visualEditorFocusBridge";
 import type {
   VisualFieldValue,
   VisualMathExtensionOptions,
@@ -54,7 +59,6 @@ export function enterVisualRegionAtBoundary(
     ? planBracelessScriptNormalization(tree, initialRelPos)
     : null;
 
-  runtime.ensureFocusBridge(view);
   runtime.setWantsFocus(view, true);
   if (norm) {
     view.dispatch({
@@ -142,11 +146,13 @@ export function createBoundaryArrowExtension(
  * and asynchronous braceless-script normalization while inside visual math editing.
  */
 class VisualMathInteractionPlugin {
+  private readonly focusBridge: VisualViewFocusBridge;
   private readonly onMouseDownCapture: (event: MouseEvent) => void;
   private readonly onClickCapture: (event: MouseEvent) => void;
   private readonly onContentFocus: () => void;
   private pendingDragCleanup: (() => void) | null = null;
   private normalizeScheduled = false;
+  private suppressSyncOnContentFocus = false;
 
   constructor(
     private readonly view: EditorView,
@@ -155,6 +161,11 @@ class VisualMathInteractionPlugin {
     private readonly visualField: StateField<VisualFieldValue>
   ) {
     this.runtime.clearViewDestroyed(view);
+    this.focusBridge = attachVisualViewFocusBridge(view);
+    this.runtime.attachView(view, {
+      scheduleFocusSync: () => this.focusBridge.scheduleFocusSync(),
+      focusContentDom: () => this.focusContentDomSilently(),
+    });
     void ensureMathJax().catch(() => {});
     this.syncClasses(view);
     this.syncProxyFocus(view);
@@ -162,7 +173,9 @@ class VisualMathInteractionPlugin {
 
     this.onMouseDownCapture = (e) => this.interceptMathPointer(e, false);
     this.onClickCapture = (e) => this.interceptMathPointer(e, true);
-    this.onContentFocus = () => this.syncProxyFocus(view);
+    this.onContentFocus = () => {
+      if (!this.suppressSyncOnContentFocus) this.syncProxyFocus(view);
+    };
     view.contentDOM.addEventListener("mousedown", this.onMouseDownCapture, true);
     view.contentDOM.addEventListener("click", this.onClickCapture, true);
     view.contentDOM.addEventListener("focus", this.onContentFocus);
@@ -181,6 +194,8 @@ class VisualMathInteractionPlugin {
 
   destroy(): void {
     this.runtime.markViewDestroyed(this.view);
+    this.runtime.detachView(this.view);
+    this.focusBridge.detach();
     this.clearPendingDrag();
     this.view.dom.classList.remove("sl-visual-active", "sl-visual-block-active");
     this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
@@ -200,12 +215,34 @@ class VisualMathInteractionPlugin {
     this.runtime.setWantsFocus(this.view, false);
   }
 
+  private focusContentDomSilently(): void {
+    if (!this.view.dom.isConnected || this.view.state.readOnly) return;
+    if (this.view.dom.ownerDocument.activeElement === this.view.contentDOM) return;
+    this.suppressSyncOnContentFocus = true;
+    try {
+      this.view.contentDOM.focus({ preventScroll: true });
+    } finally {
+      this.suppressSyncOnContentFocus = false;
+    }
+  }
+
   private interceptMathPointer(event: MouseEvent, isClick: boolean): void {
+    const target = event.target as Element | null;
+    if (
+      !isClick &&
+      event.button === 0 &&
+      !this.view.state.readOnly &&
+      target &&
+      !target.closest(".sl-visual-math") &&
+      !target.closest(".sl-visual-handle-layer") &&
+      isVisualProxyFocusedInEditor(this.view.dom)
+    ) {
+      this.focusContentDomSilently();
+    }
+
     if (!this.options.isEnabled() || event.button !== 0) return;
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     if (this.view.state.readOnly || !this.view.state.field(editorLivePreviewField, false)) return;
-
-    const target = event.target as Element | null;
     if (!target) return;
 
     const editRegion = resolveMathBlockFromEditButton(
@@ -315,7 +352,6 @@ class VisualMathInteractionPlugin {
     if (view.dom.ownerDocument.activeElement !== view.contentDOM) return;
     const proxy = view.contentDOM.querySelector<HTMLTextAreaElement>(`.${VISUAL_PROXY_CLASS}`);
     if (!proxy || !proxy.isConnected) return;
-    this.runtime.ensureFocusBridge(view);
     this.runtime.setWantsFocus(view, true);
     proxy.focus({ preventScroll: true });
   }

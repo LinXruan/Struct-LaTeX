@@ -1,7 +1,7 @@
 import { Extension, StateEffect, StateEffectType } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
-import { editorInfoField, MarkdownView, Notice, Platform, Plugin, Scope, moment } from "obsidian";
+import { MarkdownView, Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
 import {
   buildScopedRefreshEffects,
@@ -29,10 +29,7 @@ import {
   SmartInputProvider,
 } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
-import {
-  VISUAL_PROXY_CLASS,
-  VisualEditorFocusBridge,
-} from "./editor/visual/visualEditorFocusBridge";
+import { VISUAL_PROXY_CLASS } from "./editor/visual/visualEditorFocusBridge";
 import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
 import { shouldBypassObsidianRootScope } from "./editor/visual/visualKeyboardController";
 import {
@@ -78,7 +75,6 @@ export default class StructLatexPlugin extends Plugin {
   ruleStore!: RuleStore;
   triggerStore!: TriggerStore;
   private editorExtensions: Extension[] = [];
-  private visualFocusBridge = new VisualEditorFocusBridge();
   private visualKeymapScope: Scope | null = null;
   private visualKeymapScopePushed = false;
   private visualKeymapScopeWin: Window | null = null;
@@ -120,7 +116,6 @@ export default class StructLatexPlugin extends Plugin {
 
     this.setupEditorExtensions();
     this.registerCommands();
-    this.registerFocusBridgeEvents();
     this.addSettingTab(new StructLatexSettingTab(this.app, this));
   }
 
@@ -162,10 +157,6 @@ export default class StructLatexPlugin extends Plugin {
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,
         isArrowEntryEnabled: () => this.settings.visualMathArrowEntry,
-        ensureFocusBridge: (view) => {
-          const editor = view.state.field(editorInfoField, false)?.editor;
-          this.visualFocusBridge.attachToEditor(editor);
-        },
         onProxyFocusChanged: (focused, ownerDoc) => {
           this.syncVisualKeymapScope(focused, ownerDoc);
         },
@@ -240,29 +231,6 @@ export default class StructLatexPlugin extends Plugin {
     });
   }
 
-  private registerFocusBridgeEvents(): void {
-    const attachFocusBridge = (): void => {
-      if (this.visualFocusBridge.attachToEditor(this.app.workspace.activeEditor?.editor)) return;
-      this.app.workspace.iterateAllLeaves((leaf) => {
-        if (leaf.view instanceof MarkdownView) {
-          this.visualFocusBridge.attachToEditor(leaf.view.editor);
-        }
-      });
-    };
-
-    this.registerEvent(
-      this.app.workspace.on("active-leaf-change", (leaf) => {
-        if (leaf?.view instanceof MarkdownView) {
-          this.visualFocusBridge.attachToEditor(leaf.view.editor);
-        }
-      })
-    );
-
-    this.app.workspace.onLayoutReady(() => {
-      attachFocusBridge();
-    });
-  }
-
   onSpecialSettingsChanged(scopes?: readonly EditorRefreshScope[]): void {
     const effects = buildEditorRefreshEffects(scopes);
     if (effects.length === 0) return;
@@ -318,7 +286,6 @@ export default class StructLatexPlugin extends Plugin {
   onunload(): void {
     this.popVisualKeymapScope();
     clearMathJaxCache();
-    this.visualFocusBridge.uninstall();
     this.editorExtensions.length = 0;
   }
 }

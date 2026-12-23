@@ -18,7 +18,7 @@ import {
   isPosInMarkdownTable,
 } from "./blockquoteContext";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
-import { extractComposeCommit } from "./mathTriggerRunner";
+import { extractComposeCommit, isComposeStateStillValid } from "./mathTriggerRunner";
 
 const CHORD_TIMEOUT_MS = 1200;
 
@@ -401,7 +401,7 @@ function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvi
   );
 
   queueMicrotask(() => {
-    if (update.view.state !== expectedState) return;
+    if (!isComposeStateStillValid(update.view.state, expectedState)) return;
     dispatchSmartInputEdit(update.view, edit);
   });
 }

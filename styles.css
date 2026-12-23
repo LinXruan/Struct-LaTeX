@@ -1302,6 +1302,11 @@ body.struct-latex-is-dragging * {
   caret-color: transparent;
 }
 
+.cm-editor.sl-visual-active > .cm-scroller > .cm-cursorLayer,
+.cm-editor.sl-visual-active > .cm-scroller > .cm-selectionLayer {
+  visibility: hidden;
+}
+
 .cm-editor.sl-visual-block-active .sl-visual-block + .math-block,
 .cm-editor.sl-visual-block-active .sl-visual-block + .cm-embed-block,
 .cm-editor.sl-visual-block-active .sl-visual-block + .cm-preview-code-block,

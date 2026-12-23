@@ -100,7 +100,7 @@ export class VisualWidgetSession {
       getBridgeConfig: () => this.data.runtime.bridgeConfig,
       getGeometry: () => this.geom,
       isOwnedFocusTarget: (node) => this.root.contains(node) || this.overlay.isHandleNode(node),
-      ensureFocusBridge: () => this.data.runtime.ensureFocusBridge(this.view),
+      scheduleViewFocusSync: () => this.data.runtime.scheduleViewFocusSync(this.view),
       setWantsFocus: (wants) => this.data.runtime.setWantsFocus(this.view, wants),
       onFocusChanged: (focused) => {
         this.root.classList.toggle("is-focused", focused);
@@ -262,7 +262,7 @@ export class VisualWidgetSession {
   private returnFocusToEditor(): void {
     this.overlay.hideTransientUi();
     this.data.runtime.setWantsFocus(this.view, false);
-    this.view.focus();
+    this.data.runtime.focusContentDom(this.view);
   }
 
   private focusProxyIfWanted(): void {

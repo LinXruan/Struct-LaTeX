@@ -116,6 +116,22 @@ export function extractComposeCommit(update: ViewUpdate): ComposeCommitInfo | nu
 }
 
 /**
+ * Returns true when a deferred compose-commit microtask still observes the same document
+ * and selection as the triggering update, tolerating unrelated `StateEffect`s dispatched
+ * by other extensions (e.g. syntax-tree refreshes or focus/preview syncs).
+ */
+export function isComposeStateStillValid(
+  current: EditorState,
+  expected: EditorState
+): boolean {
+  return (
+    !current.readOnly &&
+    current.doc === expected.doc &&
+    current.selection.eq(expected.selection)
+  );
+}
+
+/**
  * Shared math-mode input-trigger evaluation loop used by both `smartJump` and `smartBackspace`.
  * Runs safety guards, builds the `InputRuleContext`, evaluates compiled trigger rules, and
  * invokes `tryDispatch` until one match succeeds.

@@ -12,6 +12,7 @@ import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
 import {
   extractComposeCommit,
+  isComposeStateStillValid,
   runMathInputTriggers,
   runPostCommitMathTriggers,
 } from "./mathTriggerRunner";
@@ -341,7 +342,7 @@ export function createSmartJumpExtension(options: SmartJumpOptions = {}): Extens
     const startState = update.startState;
     const endPos = commit.insertFrom + commit.inserted.length;
     queueMicrotask(() => {
-      if (update.view.state !== expectedState) return;
+      if (!isComposeStateStillValid(update.view.state, expectedState)) return;
       runPostCommitMathTriggers(
         update.view,
         startState,

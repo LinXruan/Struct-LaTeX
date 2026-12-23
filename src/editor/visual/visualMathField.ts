@@ -16,6 +16,9 @@ import { canRenderVisualTree } from "../../visual/renderTexBuilder";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import {
+  isVisualProxyFocusedInEditor,
+} from "./visualEditorFocusBridge";
 import { PassiveMathWidget } from "./passiveMathWidget";
 import { VisualBridgeConfig } from "./visualEditSession";
 import {
@@ -46,7 +49,6 @@ export interface VisualMathExtensionOptions {
   isEnabled: () => boolean;
   isArrowEntryEnabled?: () => boolean;
   bridgeConfig: VisualBridgeConfig;
-  ensureFocusBridge?: (view: EditorView) => void;
   onProxyFocusChanged?: (focused: boolean, ownerDoc?: Document) => void;
 }
 
@@ -66,6 +68,11 @@ const EMPTY_FIELD_VALUE: VisualFieldValue = {
   sourceRange: null,
 };
 
+export interface AttachedViewHooks {
+  scheduleFocusSync: () => void;
+  focusContentDom: () => void;
+}
+
 /**
  * Per-extension runtime coordinator shared between the visual StateField, interaction plugin,
  * and mounted `VisualMathWidget` sessions.
@@ -74,14 +81,47 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   readonly bridgeConfig: VisualBridgeConfig;
   private readonly pendingClicks = new WeakMap<EditorView, PendingClickCoords>();
   private readonly wantsFocusMap = new WeakMap<EditorView, boolean>();
+  private readonly attachedViews = new Map<EditorView, AttachedViewHooks>();
   private readonly destroyedViews = new WeakSet<EditorView>();
 
   constructor(private readonly options: VisualMathExtensionOptions) {
     this.bridgeConfig = options.bridgeConfig;
   }
 
-  ensureFocusBridge(view: EditorView): void {
-    this.options.ensureFocusBridge?.(view);
+  attachView(view: EditorView, hooks: AttachedViewHooks): void {
+    this.attachedViews.set(view, hooks);
+  }
+
+  detachView(view: EditorView): void {
+    this.attachedViews.delete(view);
+  }
+
+  scheduleViewFocusSync(view: EditorView): void {
+    this.attachedViews.get(view)?.scheduleFocusSync();
+  }
+
+  focusContentDom(view: EditorView): void {
+    const hooks = this.attachedViews.get(view);
+    if (hooks) {
+      hooks.focusContentDom();
+      return;
+    }
+    if (
+      view.dom.isConnected &&
+      !view.state.readOnly &&
+      view.dom.ownerDocument.activeElement !== view.contentDOM
+    ) {
+      view.contentDOM.focus({ preventScroll: true });
+    }
+  }
+
+  isProxyFocusedForState(state: EditorState): boolean {
+    for (const view of this.attachedViews.keys()) {
+      if (view.state === state) {
+        return isVisualProxyFocusedInEditor(view.dom);
+      }
+    }
+    return false;
   }
 
   setPendingClick(view: EditorView, coords: PendingClickCoords): void {
@@ -107,13 +147,7 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   enterSourceMode(view: EditorView, region: MathRegion, anchorPos?: number): void {
     this.clearPendingClick(view);
     this.setWantsFocus(view, false);
-    if (
-      view.dom.isConnected &&
-      !view.state.readOnly &&
-      view.dom.ownerDocument.activeElement !== view.contentDOM
-    ) {
-      view.contentDOM.focus({ preventScroll: true });
-    }
+    this.focusContentDom(view);
     const selection = anchorPos !== undefined ? { anchor: anchorPos } : view.state.selection;
     view.dispatch({
       selection,
@@ -313,8 +347,28 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
     ],
   });
 
+  // While `.sl-visual-proxy` owns focus, `view.hasFocus` stays true for ecosystem parity,
+  // which causes CM6's DOMObserver to attempt applying stale `contentDOM` selection reads
+  // (e.g. collapsed at the widget boundary) whenever MathJax mutates inside the widget.
+  // Reject those stale bare `select` transactions while proxy holds focus.
+  const domSelectionGuard = EditorState.transactionFilter.of((tr) => {
+    if (
+      !tr.docChanged &&
+      tr.effects.length === 0 &&
+      tr.selection &&
+      tr.isUserEvent("select") &&
+      !tr.isUserEvent("select.struct-latex") &&
+      isVisualMathActive(tr.startState) &&
+      runtime.isProxyFocusedForState(tr.startState)
+    ) {
+      return [];
+    }
+    return tr;
+  });
+
   return [
     visualField,
+    domSelectionGuard,
     createBoundaryArrowExtension(options, runtime, visualField),
     createVisualInteractionPlugin(options, runtime, visualField),
   ];

@@ -22,7 +22,7 @@ export interface VisualProxyHost {
   getBridgeConfig: () => VisualBridgeConfig;
   getGeometry: () => MeasuredGeometry | null;
   isOwnedFocusTarget: (node: Node) => boolean;
-  ensureFocusBridge: () => void;
+  scheduleViewFocusSync: () => void;
   setWantsFocus: (wants: boolean) => void;
   onFocusChanged: (focused: boolean) => void;
   hideTransientUi: () => void;
@@ -71,7 +71,6 @@ export class VisualProxyAdapter {
 
   focus(): void {
     if (this.destroyed || !this.element.isConnected) return;
-    this.host.ensureFocusBridge();
     if (this.element.ownerDocument.activeElement !== this.element) {
       this.element.focus({ preventScroll: true });
     }
@@ -104,9 +103,9 @@ export class VisualProxyAdapter {
 
     el.addEventListener("focus", () => {
       if (this.destroyed) return;
-      this.host.ensureFocusBridge();
       this.host.onFocusChanged(true);
       this.host.setWantsFocus(true);
+      this.host.scheduleViewFocusSync();
       if (!this.composing) resetProxyTextarea(el);
     });
 
@@ -127,6 +126,7 @@ export class VisualProxyAdapter {
       this.host.onFocusChanged(false);
       if (next === this.host.getView().contentDOM) return;
       this.host.setWantsFocus(false);
+      this.host.scheduleViewFocusSync();
     });
 
     el.addEventListener("keydown", (event) => {

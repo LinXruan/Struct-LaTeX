@@ -1,24 +1,41 @@
+import type { Transaction } from "@codemirror/state";
+
 export const VISUAL_PROXY_CLASS = "sl-visual-proxy";
+
+const CM_FOCUS_SYNC_DELAY_MS = 10;
+
+interface TimerHostLike {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(id: unknown): void;
+}
 
 export interface FocusContainerLike {
   ownerDocument?: {
     hasFocus?: () => boolean;
     activeElement?: unknown;
+    defaultView?: Partial<TimerHostLike> | null;
   } | null;
-  contains: (node: unknown) => boolean;
+  contains(node: unknown): boolean;
+  readonly isConnected?: boolean;
 }
 
-export interface ObsidianEditorLike {
-  hasFocus?: () => boolean;
-  cm?: { dom?: FocusContainerLike } | null;
-  containerEl?: FocusContainerLike | null;
-  editorComponent?: {
-    activeCM?: { dom?: FocusContainerLike } | null;
-  } | null;
+export interface VisualViewFocusTarget {
+  readonly dom: FocusContainerLike;
+  readonly hasFocus: boolean;
+  update: (transactions: readonly Transaction[]) => void;
 }
 
-interface EditorHasFocusProto {
-  hasFocus?: (this: ObsidianEditorLike) => boolean;
+export interface VisualViewFocusBridge {
+  /**
+   * Schedules a deferred `view.update([])` (mirroring CM6's `updateForFocusChange`) so
+   * focus transitions between external UI and `.sl-visual-proxy` synchronize CM6's
+   * `notifiedFocused`, `.cm-focused`, and `ViewUpdate.focusChanged`.
+   */
+  scheduleFocusSync: () => void;
+  /**
+   * Cancels pending focus-sync timers and restores `view.hasFocus` to its prior descriptor.
+   */
+  detach: () => void;
 }
 
 /**
@@ -112,54 +129,88 @@ export function handoffVisualFocusOnDestroy(opts: VisualTeardownFocusOptions): v
   }
 }
 
+function findInheritedHasFocusDescriptor(startProto: object | null): PropertyDescriptor | undefined {
+  let cur = startProto;
+  while (cur && cur !== Object.prototype) {
+    const desc = Object.getOwnPropertyDescriptor(cur, "hasFocus");
+    if (desc) return desc;
+    cur = Object.getPrototypeOf(cur) as object | null;
+  }
+  return undefined;
+}
+
 /**
- * Wraps Obsidian's CM6 `Editor.prototype.hasFocus` so focusing `.sl-visual-proxy`
- * inside a `VisualMathWidget` still reports the editor as focused (preserving
- * Obsidian's mobile toolbar, keyboard scroll-into-view, and keyboard toggle).
- * Never patches CodeMirror's own `EditorView.prototype.hasFocus`.
+ * Installs a per-instance `hasFocus` bridge on a single CodeMirror `EditorView` so
+ * focusing `.sl-visual-proxy` inside `view.dom` keeps `view.hasFocus === true` as the
+ * single source of truth for Obsidian (`Editor.hasFocus()` delegates to `activeCM.hasFocus`),
+ * mobile toolbars, scroll anchoring, and CM6 ecosystem plugins — without mutating any
+ * global prototype (`EditorView.prototype` or Obsidian `Editor.prototype`).
  */
-export class VisualEditorFocusBridge {
-  private patchedProto: EditorHasFocusProto | null = null;
-  private originalHasFocus: ((this: ObsidianEditorLike) => boolean) | null = null;
-  private wrappedHasFocus: ((this: ObsidianEditorLike) => boolean) | null = null;
-  private active = true;
+export function attachVisualViewFocusBridge(
+  view: VisualViewFocusTarget
+): VisualViewFocusBridge {
+  const ownDesc = Object.getOwnPropertyDescriptor(view, "hasFocus");
+  const protoDesc = ownDesc
+    ? undefined
+    : findInheritedHasFocusDescriptor(Object.getPrototypeOf(view) as object | null);
+  const baseDesc = ownDesc ?? protoDesc;
+  const fallbackValue = ownDesc && !ownDesc.get ? Boolean(ownDesc.value) : false;
 
-  attachToEditor(editor: unknown): boolean {
-    if (!this.active || !editor || typeof editor !== "object") return false;
-    const proto = Object.getPrototypeOf(editor) as EditorHasFocusProto | null;
-    if (!proto || proto === Object.prototype || typeof proto.hasFocus !== "function") {
-      return false;
-    }
-    if (this.patchedProto === proto) return true;
-    if (this.patchedProto !== null) return false;
+  let detached = false;
+  let installed = false;
+  let syncTimer: unknown = null;
 
-    const orig = proto.hasFocus;
-    const isBridgeActive = (): boolean => this.active;
-    const wrapped = function (this: ObsidianEditorLike): boolean {
-      if (orig.call(this)) return true;
-      if (!isBridgeActive()) return false;
-      const container = this.editorComponent?.activeCM?.dom ?? this.cm?.dom ?? this.containerEl;
-      return isVisualProxyFocusedInEditor(container);
-    };
+  const getTimerHost = (): Partial<TimerHostLike> | null =>
+    view.dom?.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
 
-    proto.hasFocus = wrapped;
-    this.patchedProto = proto;
-    this.originalHasFocus = orig;
-    this.wrappedHasFocus = wrapped;
-    return true;
+  const clearPendingSync = (): void => {
+    if (syncTimer === null) return;
+    getTimerHost()?.clearTimeout?.(syncTimer);
+    syncTimer = null;
+  };
+
+  const bridgedGetter = function (this: VisualViewFocusTarget): boolean {
+    const base = baseDesc?.get ? Boolean(baseDesc.get.call(this)) : fallbackValue;
+    if (base || detached) return base;
+    return isVisualProxyFocusedInEditor(this.dom);
+  };
+
+  if ((!ownDesc || ownDesc.configurable) && Object.isExtensible(view)) {
+    Object.defineProperty(view, "hasFocus", {
+      configurable: true,
+      enumerable: ownDesc?.enumerable ?? false,
+      get: bridgedGetter,
+    });
+    installed = true;
   }
 
-  uninstall(): void {
-    this.active = false;
-    if (
-      this.patchedProto &&
-      this.originalHasFocus &&
-      this.patchedProto.hasFocus === this.wrappedHasFocus
-    ) {
-      this.patchedProto.hasFocus = this.originalHasFocus;
-    }
-    this.patchedProto = null;
-    this.originalHasFocus = null;
-    this.wrappedHasFocus = null;
-  }
+  return {
+    scheduleFocusSync(): void {
+      if (detached) return;
+      clearPendingSync();
+      const run = (): void => {
+        syncTimer = null;
+        if (detached || view.dom?.isConnected === false) return;
+        try {
+          view.update([]);
+        } catch {
+          // Ignore if view is already destroyed or currently mid-update
+        }
+      };
+      syncTimer = getTimerHost()?.setTimeout?.(run, CM_FOCUS_SYNC_DELAY_MS) ?? null;
+    },
+    detach(): void {
+      if (detached) return;
+      detached = true;
+      clearPendingSync();
+      if (!installed) return;
+      const currentDesc = Object.getOwnPropertyDescriptor(view, "hasFocus");
+      if (!currentDesc || Reflect.get(currentDesc, "get") !== bridgedGetter) return;
+      if (ownDesc) {
+        Object.defineProperty(view, "hasFocus", ownDesc);
+      } else {
+        delete (view as { hasFocus?: boolean }).hasFocus;
+      }
+    },
+  };
 }
