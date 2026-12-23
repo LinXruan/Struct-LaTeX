@@ -35,7 +35,7 @@ export interface CompiledRuleSet {
   autoRules: CompiledRule[];
   confirmRulesByKey: Map<string, CompiledRule[]>;
   hotkeyRules: Map<string, CompiledRule[]>;
-  chordPrefixes: Set<string>;
+  chordPrefixes: Map<string, CompiledRule[]>;
   chordRules: Map<string, CompiledRule[]>;
   /** Rule-aware helper set (includes commands harvested from compiled rule replacements). */
   helpers: InputRuleHelpers | null;
@@ -106,7 +106,7 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
   const autoRules: CompiledRule[] = [];
   const confirmRulesByKey = new Map<string, CompiledRule[]>();
   const hotkeyRules = new Map<string, CompiledRule[]>();
-  const chordPrefixes = new Set<string>();
+  const chordPrefixes = new Map<string, CompiledRule[]>();
   const chordRules = new Map<string, CompiledRule[]>();
   const validRules: InputRule[] = [];
   const compileErrors: string[] = [];
@@ -142,7 +142,7 @@ export function compileRules(rules: readonly InputRule[]): CompiledRuleSet {
       if (steps.length === 1) {
         pushToMap(hotkeyRules, steps[0], compiled);
       } else if (steps.length === 2) {
-        chordPrefixes.add(steps[0]);
+        pushToMap(chordPrefixes, steps[0], compiled);
         pushToMap(chordRules, normalized, compiled);
       }
     }

@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { InputRule } from "./types";
 
-const MODIFIER_ORDER = ["Mod", "Ctrl", "Alt", "Shift"] as const;
+const MODIFIER_ORDER = ["Mod", "Ctrl", "Meta", "Alt", "Shift"] as const;
 
 const MODIFIER_ALIASES: ReadonlyMap<string, string> = new Map([
   ["mod", "Mod"],
@@ -9,6 +9,7 @@ const MODIFIER_ALIASES: ReadonlyMap<string, string> = new Map([
   ["command", "Mod"],
   ["ctrl", "Ctrl"],
   ["control", "Ctrl"],
+  ["meta", "Meta"],
   ["alt", "Alt"],
   ["option", "Alt"],
   ["opt", "Alt"],
@@ -144,15 +145,23 @@ const CODE_FALLBACK_KEYS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Maps a single committed text character (e.g. `" "`, `"\n"`, `"\t"`, `";"`)
- * to its canonical confirm-key name (`"Space"`, `"Enter"`, `"Tab"`, `";"`).
+ * Maps a single committed text character (e.g. `" "`, `"\n"`, `"\t"`, `";"`, `"a"`, `"A"`)
+ * to its canonical confirm-key name (`"Space"`, `"Enter"`, `"Tab"`, `";"`, `"A"`, `"Shift+A"`).
  */
 export function textCharToConfirmKey(ch: string): string | null {
   if (ch.length !== 1) return null;
   if (ch === " ") return "Space";
   if (ch === "\n" || ch === "\r") return "Enter";
   if (ch === "\t") return "Tab";
+  if (ch >= "A" && ch <= "Z") return `Shift+${ch}`;
   return normalizeKeyCombo(ch);
+}
+
+/**
+ * Returns true when a normalized combo carries at least one modifier (e.g. `Shift+Space`, `Meta+Tab`).
+ */
+export function hasModifierInCombo(combo: string): boolean {
+  return splitComboTokens(combo).length > 1;
 }
 
 /**
@@ -179,9 +188,11 @@ export function keyboardEventToCombo(ev: KeyEventLike, isMac = false): string | 
   const mods: string[] = [];
   const primaryPressed = isMac ? ev.metaKey : ev.ctrlKey;
   const secondaryCtrlPressed = isMac && ev.ctrlKey;
+  const secondaryMetaPressed = !isMac && ev.metaKey;
 
   if (primaryPressed) mods.push("Mod");
   if (secondaryCtrlPressed) mods.push("Ctrl");
+  if (secondaryMetaPressed) mods.push("Meta");
   if (ev.altKey) mods.push("Alt");
 
   // Only include Shift when paired with modifiers, letters, or special keys (avoid Shift+/ hiding `?`)
@@ -195,16 +206,18 @@ export function keyboardEventToCombo(ev: KeyEventLike, isMac = false): string | 
 
 /**
  * Normalizes a combo for runtime matching on the current platform.
- * On non-macOS platforms, `Ctrl` and `Mod` refer to the same physical Control key.
+ * On non-macOS platforms, `Ctrl` aliases `Mod` while `Meta` remains distinct;
+ * on macOS, `Meta` aliases `Mod` while `Ctrl` remains distinct.
  */
 export function normalizeComboForPlatform(combo: string, isMac = false): string {
   const norm = normalizeKeyCombo(combo);
-  if (!norm || isMac) return norm ?? combo;
+  if (!norm) return combo;
 
   const parts = splitComboTokens(norm);
   if (parts.length <= 1) return norm;
   const mainKey = parts[parts.length - 1];
-  const mods = new Set(parts.slice(0, -1).map((m) => (m === "Ctrl" ? "Mod" : m)));
+  const primaryAlias = isMac ? "Meta" : "Ctrl";
+  const mods = new Set(parts.slice(0, -1).map((m) => (m === primaryAlias ? "Mod" : m)));
   const orderedMods = MODIFIER_ORDER.filter((m) => mods.has(m));
   return orderedMods.length > 0 ? `${orderedMods.join("+")}+${mainKey}` : mainKey;
 }

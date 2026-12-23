@@ -263,3 +263,20 @@ export function evaluateHotkey(
     : compiledSet.hotkeyRules.get(hotkeyComboOrChord);
   return matchFirstFromList(list, input, dialect, true, compiledSet.helpers, onJsError);
 }
+
+/**
+ * Returns true if at least one compiled chord rule under `prefix` passes scope and context guards.
+ */
+export function hasEligibleChordPrefix(
+  compiledSet: CompiledRuleSet,
+  input: EvaluationContext,
+  prefix: string
+): boolean {
+  const candidates = compiledSet.chordPrefixes.get(prefix);
+  if (!candidates || candidates.length === 0) return false;
+  for (const compiled of candidates) {
+    const ctx = pickContext(compiled.rule, input);
+    if (passesContextGuards(compiled.rule, ctx)) return true;
+  }
+  return false;
+}

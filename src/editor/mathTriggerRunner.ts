@@ -33,7 +33,9 @@ export interface TriggerDispatchContext {
 
 export interface ComposeCommitInfo {
   insertFrom: number;
+  replaceTo: number;
   inserted: string;
+  preCommitState: EditorState;
 }
 
 interface EvaluatedMathTriggers {
@@ -84,8 +86,8 @@ function evaluateMathTriggersForState(
 }
 
 /**
- * Extracts a single collapsed IME composition commit from a CM6 `ViewUpdate`,
- * excluding plugin-generated transactions so compose fallbacks never re-trigger themselves.
+ * Extracts a single IME composition commit (pure insert or preedit replacement `fromA <= toA`)
+ * from a CM6 `ViewUpdate`, excluding plugin-generated transactions to prevent re-trigger loops.
  */
 export function extractComposeCommit(update: ViewUpdate): ComposeCommitInfo | null {
   if (!update.docChanged || update.view.composing || update.state.readOnly) return null;
@@ -103,19 +105,30 @@ export function extractComposeCommit(update: ViewUpdate): ComposeCommitInfo | nu
   if (!isComposeCommit) return null;
 
   let insertFrom = -1;
+  let replaceTo = -1;
   let inserted = "";
   let changeCount = 0;
   update.changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
     changeCount++;
-    if (fromA === toA) {
+    if (fromA <= toA) {
       insertFrom = fromA;
+      replaceTo = toA;
       inserted = ins.toString();
     }
   });
 
   if (changeCount !== 1 || insertFrom < 0 || inserted.length === 0) return null;
   if (update.state.selection.main.head !== insertFrom + inserted.length) return null;
-  return { insertFrom, inserted };
+
+  const preCommitState =
+    replaceTo > insertFrom
+      ? update.startState.update({
+          changes: { from: insertFrom, to: replaceTo, insert: "" },
+          selection: { anchor: insertFrom },
+        }).state
+      : update.startState;
+
+  return { insertFrom, replaceTo, inserted, preCommitState };
 }
 
 /**

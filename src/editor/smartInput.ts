@@ -4,11 +4,17 @@ import { EditorView, ViewUpdate } from "@codemirror/view";
 import { buildRuleContext, splitLastCodePoint } from "../input/contextBuilder";
 import {
   expandPlatformComboVariants,
+  hasModifierInCombo,
   keyboardEventToCombo,
   textCharToConfirmKey,
 } from "../input/keybindUtils";
 import { CompiledRuleSet } from "../input/ruleCompiler";
-import { evaluateAutoInput, evaluateConfirmKey, evaluateHotkey } from "../input/ruleEngine";
+import {
+  evaluateAutoInput,
+  evaluateConfirmKey,
+  evaluateHotkey,
+  hasEligibleChordPrefix,
+} from "../input/ruleEngine";
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import {
@@ -17,6 +23,7 @@ import {
   isPosInBlockquote,
   isPosInMarkdownTable,
 } from "./blockquoteContext";
+import { isImeComposingEvent } from "./editorRefresh";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isExcludedMarkdownRegion } from "./mathRegion";
 import { extractComposeCommit, isComposeStateStillValid } from "./mathTriggerRunner";
 
@@ -177,21 +184,39 @@ function dispatchSmartInputEdit(view: EditorView, edit: SmartInputEdit): void {
   });
 }
 
+interface SuppressedConfirmState {
+  doc: Text;
+  head: number;
+}
+
 const sharedPendingChords = new WeakMap<EditorView, PendingChord>();
+const suppressedConfirmByView = new WeakMap<EditorView, SuppressedConfirmState>();
 
 export function clearPendingChord(view: EditorView): void {
   sharedPendingChords.delete(view);
+  suppressedConfirmByView.delete(view);
+}
+
+function recordSuppressedConfirm(view: EditorView, doc: Text, head: number): void {
+  const token: SuppressedConfirmState = { doc, head };
+  suppressedConfirmByView.set(view, token);
+  queueMicrotask(() => {
+    if (suppressedConfirmByView.get(view) === token) {
+      suppressedConfirmByView.delete(view);
+    }
+  });
 }
 
 /**
  * Purely evaluates incoming text (single char, confirm char, or IME whole-word commit)
- * against character confirm-key rules first, then auto-trigger rules.
+ * against character confirm-key rules first (unless suppressed), then auto-trigger rules.
  */
 export function resolveSmartInputText(
   state: EditorState,
   pos: number,
   text: string,
-  provider: SmartInputProvider
+  provider: SmartInputProvider,
+  options?: { skipConfirm?: boolean }
 ): ResolvedTextMatch | null {
   if (!provider.isEnabled() || text.length === 0) return null;
   if (state.readOnly || state.selection.ranges.length > 1) return null;
@@ -201,25 +226,27 @@ export function resolveSmartInputText(
   const parseBars = provider.getParseAmbiguousBars?.() ?? true;
 
   const { before: extraBefore, key } = splitLastCodePoint(text);
-  const confirmKey = textCharToConfirmKey(key);
-  if (confirmKey && compiled.confirmRulesByKey.has(confirmKey)) {
-    const ctxPair = buildContextPair(state, pos, "", parseBars, extraBefore);
-    const confirmMatch = evaluateConfirmKey(
-      compiled,
-      ctxPair,
-      confirmKey,
-      dialect,
-      provider.onJsError
-    );
-    if (confirmMatch) {
-      return {
-        pendingText: text,
-        analyzed: ctxPair.analyzed,
-        action: {
-          ...confirmMatch.action,
-          replaceLength: confirmMatch.action.replaceLength + 1,
-        },
-      };
+  if (!options?.skipConfirm) {
+    const confirmKey = textCharToConfirmKey(key);
+    if (confirmKey && compiled.confirmRulesByKey.has(confirmKey)) {
+      const ctxPair = buildContextPair(state, pos, "", parseBars, extraBefore);
+      const confirmMatch = evaluateConfirmKey(
+        compiled,
+        ctxPair,
+        confirmKey,
+        dialect,
+        provider.onJsError
+      );
+      if (confirmMatch) {
+        return {
+          pendingText: text,
+          analyzed: ctxPair.analyzed,
+          action: {
+            ...confirmMatch.action,
+            replaceLength: confirmMatch.action.replaceLength + 1,
+          },
+        };
+      }
     }
   }
 
@@ -245,7 +272,13 @@ export function tryExecuteSmartInputText(
   provider: SmartInputProvider
 ): boolean {
   if (view.composing || !view.state.selection.main.empty) return false;
-  const resolved = resolveSmartInputText(view.state, pos, text, provider);
+  const suppressed = suppressedConfirmByView.get(view);
+  let skipConfirm = false;
+  if (suppressed) {
+    suppressedConfirmByView.delete(view);
+    skipConfirm = suppressed.doc === view.state.doc && suppressed.head === pos;
+  }
+  const resolved = resolveSmartInputText(view.state, pos, text, provider, { skipConfirm });
   if (!resolved) return false;
 
   const edit = computeSmartInputEdit(
@@ -270,11 +303,11 @@ export function tryExecuteSmartInputKeydown(
 ): boolean {
   const { state } = view;
   const sel = state.selection.main;
+  suppressedConfirmByView.delete(view);
   if (
     !provider.isEnabled() ||
     state.readOnly ||
-    view.composing ||
-    event.isComposing ||
+    isImeComposingEvent(event, view) ||
     state.selection.ranges.length > 1 ||
     !sel.empty
   ) {
@@ -285,6 +318,13 @@ export function tryExecuteSmartInputKeydown(
   const combo = keyboardEventToCombo(event, provider.isMac);
   if (!combo) return false;
   const comboVariants = expandPlatformComboVariants(combo, provider.isMac);
+
+  const passThrough = (): false => {
+    if (hasModifierInCombo(combo)) {
+      recordSuppressedConfirm(view, state.doc, sel.head);
+    }
+    return false;
+  };
 
   const compiled = provider.getCompiledRules();
   const dialect = provider.getDialect();
@@ -327,10 +367,10 @@ export function tryExecuteSmartInputKeydown(
 
   const singleHotkeyKeys = comboVariants.filter((c) => compiled.hotkeyRules.has(c));
   const confirmKeys = comboVariants.filter((c) => compiled.confirmRulesByKey.has(c));
-  const isChordPrefix = comboVariants.some((c) => compiled.chordPrefixes.has(c));
+  const chordPrefixKeys = comboVariants.filter((c) => compiled.chordPrefixes.has(c));
 
-  if (singleHotkeyKeys.length === 0 && confirmKeys.length === 0 && !isChordPrefix) {
-    return false;
+  if (singleHotkeyKeys.length === 0 && confirmKeys.length === 0 && chordPrefixKeys.length === 0) {
+    return passThrough();
   }
 
   const ctxPair = buildContextPair(state, sel.head, "", parseBars);
@@ -361,7 +401,7 @@ export function tryExecuteSmartInputKeydown(
     }
   }
 
-  if (isChordPrefix) {
+  if (chordPrefixKeys.some((key) => hasEligibleChordPrefix(compiled, ctxPair, key))) {
     sharedPendingChords.set(view, {
       prefix: combo,
       expiresAt: now + CHORD_TIMEOUT_MS,
@@ -373,7 +413,7 @@ export function tryExecuteSmartInputKeydown(
     return true;
   }
 
-  return false;
+  return passThrough();
 }
 
 function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvider): void {
@@ -382,7 +422,7 @@ function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvi
   if (!commit) return;
 
   const resolved = resolveSmartInputText(
-    update.startState,
+    commit.preCommitState,
     commit.insertFrom,
     commit.inserted,
     provider
@@ -391,7 +431,7 @@ function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvi
 
   const expectedState = update.state;
   const edit = computeSmartInputEdit(
-    update.startState,
+    commit.preCommitState,
     commit.insertFrom,
     resolved.pendingText,
     resolved.action,
@@ -413,7 +453,7 @@ export function createSmartInputKeydownExtension(provider: SmartInputProvider): 
         return tryExecuteSmartInputKeydown(event, view, provider);
       },
       blur(_event, view) {
-        sharedPendingChords.delete(view);
+        clearPendingChord(view);
       },
     })
   );
@@ -424,7 +464,7 @@ export function createSmartInputKeydownExtension(provider: SmartInputProvider): 
       update.selectionSet ||
       (update.focusChanged && !update.view.hasFocus)
     ) {
-      sharedPendingChords.delete(update.view);
+      clearPendingChord(update.view);
     }
   });
 

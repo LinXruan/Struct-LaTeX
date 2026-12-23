@@ -1,6 +1,7 @@
 import { Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { matchesKeyEventCombo } from "../input/keybindUtils";
+import { isImeComposingEvent } from "./editorRefresh";
 
 export interface KeybindHijackOptions {
   isEnabled: () => boolean;
@@ -18,7 +19,7 @@ export function createKeybindHijackExtension(options: KeybindHijackOptions): Ext
     EditorView.domEventHandlers({
       keydown(event, view) {
         if (!options.isEnabled()) return false;
-        if (view.state.readOnly || view.composing || event.isComposing) return false;
+        if (view.state.readOnly || isImeComposingEvent(event, view)) return false;
         if (!matchesKeyEventCombo(event, options.getKeybind(), options.defaultKeybind, options.isMac)) {
           return false;
         }

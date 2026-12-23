@@ -341,13 +341,13 @@ export function createSmartJumpExtension(options: SmartJumpOptions = {}): Extens
     if (!commit) return;
 
     const expectedState = update.state;
-    const startState = update.startState;
+    const preCommitState = commit.preCommitState;
     const endPos = commit.insertFrom + commit.inserted.length;
     queueMicrotask(() => {
       if (!isComposeStateStillValid(update.view.state, expectedState)) return;
       runPostCommitMathTriggers(
         update.view,
-        startState,
+        preCommitState,
         commit.insertFrom,
         commit.inserted,
         options,
