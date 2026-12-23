@@ -11,6 +11,7 @@ import {
 } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { InlineMathPreviewPosition } from "../input/types";
+import { didSyntaxTreeChange } from "./editorRefresh";
 import {
   classifyInlinePreviewTransition,
   computeInlineMathPreviewAnchorRect,
@@ -192,6 +193,7 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
       const transition = classifyInlinePreviewTransition({
         docChanged: tr.docChanged,
         selectionChanged: Boolean(tr.selection),
+        syntaxTreeChanged: didSyntaxTreeChange(tr.startState, tr.state),
         relevantEffect: tr.effects.some(
           (e) => e.is(refreshInlineMathPreviewEffect) || e.is(setEditorFocusEffect)
         ),

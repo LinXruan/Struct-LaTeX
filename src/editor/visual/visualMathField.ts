@@ -14,6 +14,7 @@ import { buildMathTree } from "../../parser/builder";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
 import { canRenderVisualTree } from "../../visual/renderTexBuilder";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
+import { didSyntaxTreeChange } from "../editorRefresh";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import {
@@ -335,7 +336,16 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
       const prevLp = Boolean(tr.startState.field(editorLivePreviewField, false));
       const nextLp = Boolean(tr.state.field(editorLivePreviewField, false));
-      if (!tr.docChanged && !tr.selection && !forceRefresh && prevLp === nextLp) {
+      const treeChanged = didSyntaxTreeChange(tr.startState, tr.state);
+      const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly;
+      if (
+        !tr.docChanged &&
+        !tr.selection &&
+        !forceRefresh &&
+        !treeChanged &&
+        !readOnlyChanged &&
+        prevLp === nextLp
+      ) {
         return prev;
       }
 

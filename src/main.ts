@@ -1,10 +1,11 @@
 import { Extension, StateEffect, StateEffectType } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
-import { MarkdownView, Notice, Platform, Plugin, Scope, moment } from "obsidian";
+import { Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
 import {
   buildScopedRefreshEffects,
+  createLiveEditorViewRegistry,
   createSerialAsyncQueue,
   EditorRefreshScope,
 } from "./editor/editorRefresh";
@@ -75,6 +76,8 @@ export default class StructLatexPlugin extends Plugin {
   ruleStore!: RuleStore;
   triggerStore!: TriggerStore;
   private editorExtensions: Extension[] = [];
+  private readonly liveViews = createLiveEditorViewRegistry();
+  private unloaded = false;
   private visualKeymapScope: Scope | null = null;
   private visualKeymapScopePushed = false;
   private visualKeymapScopeWin: Window | null = null;
@@ -88,6 +91,7 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   async onLanguageUpdated(): Promise<void> {
+    if (this.unloaded) return;
     const locale = this.syncLocale();
     await this.ruleStore.syncRulesForLocale(locale);
   }
@@ -101,7 +105,9 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   async onload(): Promise<void> {
+    this.unloaded = false;
     await this.loadSettings();
+    if (this.unloaded) return;
     const activeLocale = this.syncLocale();
 
     this.ruleStore = new RuleStore(this.app, this.manifest);
@@ -111,6 +117,7 @@ export default class StructLatexPlugin extends Plugin {
       this.ruleStore.load(activeLocale),
       this.triggerStore.load(),
     ]);
+    if (this.unloaded) return;
     if (loadError) new Notice(t("notice.loadError", { err: loadError }));
     if (trigErr) new Notice(t("notice.loadError", { err: trigErr }));
 
@@ -150,6 +157,7 @@ export default class StructLatexPlugin extends Plugin {
     };
 
     this.editorExtensions.push(
+      this.liveViews.extension,
       createSmartInputKeydownExtension(smartInputProvider),
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
       createSmartBackspaceExtension(backspaceOptions),
@@ -233,12 +241,7 @@ export default class StructLatexPlugin extends Plugin {
 
   onSpecialSettingsChanged(scopes?: readonly EditorRefreshScope[]): void {
     const effects = buildEditorRefreshEffects(scopes);
-    if (effects.length === 0) return;
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      if (!(leaf.view instanceof MarkdownView)) return;
-      const cm = (leaf.view.editor as unknown as { cm?: EditorView })?.cm;
-      cm?.dispatch({ effects });
-    });
+    this.liveViews.dispatchEffects(effects);
   }
 
   async loadSettings(): Promise<void> {
@@ -284,7 +287,9 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.unloaded = true;
     this.popVisualKeymapScope();
+    this.liveViews.clear();
     clearMathJaxCache();
     this.editorExtensions.length = 0;
   }

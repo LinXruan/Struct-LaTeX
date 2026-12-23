@@ -1,5 +1,6 @@
 import { Extension, RangeSetBuilder, StateEffect } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
+import { didSyntaxTreeChange } from "./editorRefresh";
 import { analyzeMathRegion, collectVisibleMathRegions } from "./mathRegion";
 
 export const refreshOddBarsEffect = StateEffect.define<null>();
@@ -53,11 +54,12 @@ export function createOddBarHighlightExtension(options: OddBarHighlightOptions):
       update(update: ViewUpdate): void {
         const enabled = options.isEnabled();
         const settingChanged = enabled !== this.lastEnabled;
+        const treeChanged = didSyntaxTreeChange(update.startState, update.state);
         const forced = update.transactions.some((tr) =>
           tr.effects.some((effect) => effect.is(refreshOddBarsEffect))
         );
 
-        if (update.docChanged || update.viewportChanged || settingChanged || forced) {
+        if (update.docChanged || update.viewportChanged || treeChanged || settingChanged || forced) {
           this.lastEnabled = enabled;
           this.decorations = buildOddBarDecorations(update.view, enabled);
         }

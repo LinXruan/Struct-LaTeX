@@ -14,15 +14,18 @@ import {
   finalizeMathRegion,
   findTreeMathRegion,
   hasNameFragment,
+  isExcludedMarkdownRegion,
   isInCodeContext,
-  isInCodeOrFrontmatter,
+  isInCommentContext,
   isInFrontmatterContext,
   isMathBeginName,
   isMathEndName,
   isMathTokenName,
   MathRegion,
+  MathRegionScanResult,
   MAX_MATH_BLOCK_CHARS,
   MAX_MATH_BLOCK_LINES,
+  scanTreeMathRegion,
 } from "./mathRegionScan";
 
 export {
@@ -30,13 +33,15 @@ export {
   MAX_MATH_BLOCK_LINES,
   isInCodeContext,
   isInFrontmatterContext,
-  isInCodeOrFrontmatter,
+  isInCommentContext,
+  isExcludedMarkdownRegion,
   isMathBeginName,
   isMathEndName,
   isMathTokenName,
   finalizeMathRegion,
+  scanTreeMathRegion,
 };
-export type { MathRegion };
+export type { MathRegion, MathRegionScanResult };
 
 export interface AnalyzedMathBlock {
   region: MathRegion;
@@ -78,7 +83,7 @@ export function findEmptyMathBlockDeleteSpan(
   state: EditorState,
   pos: number
 ): { from: number; to: number } | null {
-  if (isInCodeOrFrontmatter(state, pos)) return null;
+  if (isExcludedMarkdownRegion(state, pos)) return null;
 
   const doc = state.doc;
 
@@ -100,8 +105,9 @@ export function findEmptyMathBlockDeleteSpan(
       const tree = syntaxTree(state);
       const tokenBefore = tree.resolveInner(pos - 1, -1);
       if (!hasNameFragment(tokenBefore, "formatting-math-end")) {
-        const closedBlock = findTreeMathRegion(state, pos);
-        if (!closedBlock || !closedBlock.isClosed) {
+        const scan = scanTreeMathRegion(state, pos);
+        if (scan.status === "fuse-exceeded") return null;
+        if (scan.status === "none" || !scan.region.isClosed) {
           return { from: pos - 2, to: pos };
         }
       }
@@ -146,10 +152,14 @@ function hasBlockingMathTokenAtEmptyPair(
   pos: number,
   delimWidth: 1 | 2
 ): boolean {
-  if (isInCodeOrFrontmatter(state, pos)) return true;
+  if (isExcludedMarkdownRegion(state, pos)) return true;
 
-  const treeRegion = findTreeMathRegion(state, pos);
-  if (treeRegion && (treeRegion.contentFrom !== pos || treeRegion.contentTo !== pos)) {
+  const scan = scanTreeMathRegion(state, pos);
+  if (scan.status === "fuse-exceeded") return true;
+  if (
+    scan.status === "found" &&
+    (scan.region.contentFrom !== pos || scan.region.contentTo !== pos)
+  ) {
     return true;
   }
 
@@ -236,12 +246,13 @@ export function findEmptyBlockPairRegion(state: EditorState, pos: number): MathR
 /**
  * Locates the single enclosing math block around `pos` using CM6 `syntaxTree(state)`.
  * Adapts to Obsidian HyperMD's flat token stream with a strict char/line fuse, and
- * falls back uniformly to empty inline pairs `$|$` / block pairs `$$|$$` outside code/frontmatter.
+ * falls back uniformly to empty inline pairs `$|$` / block pairs `$$|$$` outside excluded regions.
  */
 export function findMathRegion(state: EditorState, pos: number): MathRegion | null {
-  const region = findTreeMathRegion(state, pos);
-  if (region) return region;
-  if (isInCodeOrFrontmatter(state, pos)) return null;
+  const scan = scanTreeMathRegion(state, pos);
+  if (scan.status === "found") return scan.region;
+  if (scan.status === "fuse-exceeded") return null;
+  if (isExcludedMarkdownRegion(state, pos)) return null;
   return findEmptyInlinePairRegion(state, pos) ?? findEmptyBlockPairRegion(state, pos);
 }
 

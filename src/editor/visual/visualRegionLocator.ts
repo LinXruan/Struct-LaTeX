@@ -5,7 +5,7 @@ import { isPosInBlockquote } from "../blockquoteContext";
 import {
   findEmptyInlinePairRegion,
   findMathRegion,
-  isInCodeOrFrontmatter,
+  isExcludedMarkdownRegion,
   isMathBeginName,
   isMathEndName,
   MathRegion,
@@ -50,7 +50,7 @@ export function isVisualEligibleRegion(
  * Finds the closed math region enclosing `pos` eligible for active visual math editing.
  */
 export function findActiveVisualRegion(state: EditorState, pos: number): MathRegion | null {
-  if (isInCodeOrFrontmatter(state, pos) || isPosInBlockquote(state, pos)) return null;
+  if (isExcludedMarkdownRegion(state, pos) || isPosInBlockquote(state, pos)) return null;
   const region = findMathRegion(state, pos);
   return isVisualEligibleRegion(state, region) ? region : null;
 }
@@ -63,7 +63,7 @@ export function findAdjacentClosedMathRegion(
   pos: number,
   dir: -1 | 1
 ): MathRegion | null {
-  if (pos < 0 || pos > state.doc.length || isInCodeOrFrontmatter(state, pos)) return null;
+  if (pos < 0 || pos > state.doc.length || isExcludedMarkdownRegion(state, pos)) return null;
   if (isPosInBlockquote(state, pos)) return null;
   const tree = syntaxTree(state);
 

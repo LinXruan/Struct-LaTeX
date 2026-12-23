@@ -266,20 +266,22 @@ describe("MathJaxCacheController — post-flush caching, failure propagation, an
     assert.equal(cache.canRenderMathJaxTex("a", false), true);
     assert.equal(cache.getCachedTexDom("a", false), null);
     assert.equal(cache.canRenderMathJaxTex("\\bad", false), false);
-    assert.equal(renderCalls, 2);
+    assert.equal(cache.canRenderMathJaxTex("b", false), true);
+    assert.equal(renderCalls, 3);
 
-    // Flush "a" and "\bad", then replace "\bad" by refreshing "a" first
+    // Flush "a" and "b" ("\bad" is never cached), then evict "b" by refreshing "a" first
     await cache.flushFinishRenderMath();
-    assert.ok(cache.getCachedTexDom("a", false)); // touches "a" so "\bad" is oldest
+    assert.ok(cache.getCachedTexDom("a", false)); // touches "a" so "b" is oldest
+    assert.equal(cache.getCachedTexDom("\\bad", false), null);
 
     const el = createFakeContainer();
     assert.equal(cache.renderTexToElement(el, "c", false).cached, false);
     await cache.flushFinishRenderMath();
 
-    // "a" and "c" remain cached; "\bad" was evicted
+    // "a" and "c" remain cached; "b" was evicted
     assert.ok(cache.getCachedTexDom("a", false));
     assert.ok(cache.getCachedTexDom("c", false));
-    assert.equal(cache.getCachedTexDom("\\bad", false), null);
+    assert.equal(cache.getCachedTexDom("b", false), null);
   });
 
   it("[4.6] coalesces scheduled flushes and flushes pending entries asynchronously", async () => {
@@ -407,6 +409,7 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
     const base = {
       docChanged: false,
       selectionChanged: false,
+      syntaxTreeChanged: false,
       relevantEffect: false,
       prevLivePreview: true,
       nextLivePreview: true,
@@ -437,6 +440,7 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
         const transition = classifyInlinePreviewTransition({
           docChanged: tr.docChanged,
           selectionChanged: Boolean(tr.selection),
+          syntaxTreeChanged: false,
           relevantEffect: false,
           prevLivePreview: true,
           nextLivePreview: true,

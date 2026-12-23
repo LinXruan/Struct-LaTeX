@@ -1,4 +1,4 @@
-import { syntaxTree } from "@codemirror/language";
+import { language, syntaxTree } from "@codemirror/language";
 import { EditorState, Text } from "@codemirror/state";
 import { SyntaxNode } from "@lezer/common";
 import {
@@ -54,8 +54,36 @@ export function isInFrontmatterContext(state: EditorState, pos: number): boolean
   return hasNameFragment(left, "frontmatter") || hasNameFragment(right, "frontmatter");
 }
 
-export function isInCodeOrFrontmatter(state: EditorState, pos: number): boolean {
-  return isInCodeContext(state, pos) || isInFrontmatterContext(state, pos);
+function isOpenCommentNode(node: SyntaxNode | null): boolean {
+  return hasNameFragment(node, "comment") && !hasNameFragment(node, "comment-end");
+}
+
+export function isInCommentContext(state: EditorState, pos: number): boolean {
+  const tree = syntaxTree(state);
+  const left = tree.resolveInner(pos, -1);
+  const right = tree.resolveInner(pos, 1);
+  if (hasNameFragment(left, "comment") || hasNameFragment(right, "comment")) {
+    return true;
+  }
+  // Obsidian HyperMD overrides `comment` with `formatting-math-begin` on `$`/`$$` inside `%%...%%`,
+  // so also inspect the token immediately preceding an opening math delimiter at `pos`.
+  if (isMathBeginName(left.name) && left.from > 0) {
+    return isOpenCommentNode(tree.resolveInner(left.from, -1));
+  }
+  return false;
+}
+
+/**
+ * Returns true when `pos` lies inside a non-math Markdown region (code, frontmatter, Obsidian
+ * `%%...%%` comment) or beyond the currently parsed syntaxTree frontier.
+ */
+export function isExcludedMarkdownRegion(state: EditorState, pos: number): boolean {
+  if (state.facet(language) !== null && pos > syntaxTree(state).length) return true;
+  return (
+    isInCodeContext(state, pos) ||
+    isInFrontmatterContext(state, pos) ||
+    isInCommentContext(state, pos)
+  );
 }
 
 export function isMathBeginName(name: string): boolean {
@@ -92,7 +120,7 @@ function isPosInsideMathTree(state: EditorState, pos: number): boolean {
   const left = tree.resolveInner(pos, -1);
   const right = tree.resolveInner(pos, 1);
 
-  if (isInCodeOrFrontmatter(state, pos)) return false;
+  if (isExcludedMarkdownRegion(state, pos)) return false;
   if (isStrictlyInsideMathDelim(left, pos) || isStrictlyInsideMathDelim(right, pos)) {
     return false;
   }
@@ -126,15 +154,20 @@ function isPosInsideMathTree(state: EditorState, pos: number): boolean {
   return false;
 }
 
-export function finalizeMathRegion(
+export type MathRegionScanResult =
+  | { readonly status: "found"; readonly region: MathRegion }
+  | { readonly status: "fuse-exceeded" }
+  | { readonly status: "none" };
+
+export function finalizeMathRegionScan(
   doc: Text,
   beginFrom: number,
   beginTo: number,
   endFrom: number,
   endTo: number,
   fallbackEnd: number
-): MathRegion | null {
-  if (beginFrom === -1 || beginTo === -1) return null;
+): MathRegionScanResult {
+  if (beginFrom === -1 || beginTo === -1) return { status: "none" };
 
   const delimText = doc.sliceString(beginFrom, beginTo);
   const isBlock = delimText === "$$" || delimText === "\\[";
@@ -144,13 +177,29 @@ export function finalizeMathRegion(
   const contentTo = isClosed ? endFrom : Math.min(doc.length, fallbackEnd);
   const blockTo = isClosed ? endTo : contentTo;
 
-  if (contentTo < contentFrom || contentTo - contentFrom > MAX_MATH_BLOCK_CHARS) return null;
+  if (contentTo < contentFrom) return { status: "none" };
+  if (contentTo - contentFrom > MAX_MATH_BLOCK_CHARS) return { status: "fuse-exceeded" };
 
   const startLine = doc.lineAt(contentFrom).number;
   const endLine = doc.lineAt(contentTo).number;
-  if (endLine - startLine > MAX_MATH_BLOCK_LINES) return null;
+  if (endLine - startLine > MAX_MATH_BLOCK_LINES) return { status: "fuse-exceeded" };
 
-  return { blockFrom: beginFrom, blockTo, contentFrom, contentTo, isBlock, isClosed };
+  return {
+    status: "found",
+    region: { blockFrom: beginFrom, blockTo, contentFrom, contentTo, isBlock, isClosed },
+  };
+}
+
+export function finalizeMathRegion(
+  doc: Text,
+  beginFrom: number,
+  beginTo: number,
+  endFrom: number,
+  endTo: number,
+  fallbackEnd: number
+): MathRegion | null {
+  const result = finalizeMathRegionScan(doc, beginFrom, beginTo, endFrom, endTo, fallbackEnd);
+  return result.status === "found" ? result.region : null;
 }
 
 function isShallowerQuoteLine(doc: Text, pos: number, beginQuoteDepth: number): boolean {
@@ -176,8 +225,12 @@ function isNonMathBreakNode(
   return !isQuotePrefixNode(doc, from, to, name, beginQuoteDepth);
 }
 
-export function findTreeMathRegion(state: EditorState, pos: number): MathRegion | null {
-  if (!isPosInsideMathTree(state, pos)) return null;
+/**
+ * Scans CM6 `syntaxTree(state)` around `pos`, explicitly distinguishing a resolved math region
+ * from a char/line fuse abort so callers never confuse oversized closed blocks with unclosed ones.
+ */
+export function scanTreeMathRegion(state: EditorState, pos: number): MathRegionScanResult {
+  if (!isPosInsideMathTree(state, pos)) return { status: "none" };
 
   const doc = state.doc;
   const tree = syntaxTree(state);
@@ -245,11 +298,24 @@ export function findTreeMathRegion(state: EditorState, pos: number): MathRegion 
     },
   });
 
-  if (beginFrom !== -1 && isShallowerQuoteLine(doc, pos, beginQuoteDepth)) {
-    return null;
+  if (beginFrom === -1) {
+    return windowFrom > 0 ? { status: "fuse-exceeded" } : { status: "none" };
   }
-  const region = finalizeMathRegion(doc, beginFrom, beginTo, endFrom, endTo, abortPos);
-  return region && pos >= region.contentFrom && pos <= region.contentTo ? region : null;
+  if (isShallowerQuoteLine(doc, pos, beginQuoteDepth)) {
+    return { status: "none" };
+  }
+  if (!sawEndAfterPos && !abortedAfterPos && windowTo < doc.length) {
+    return { status: "fuse-exceeded" };
+  }
+  const finalized = finalizeMathRegionScan(doc, beginFrom, beginTo, endFrom, endTo, abortPos);
+  if (finalized.status !== "found") return finalized;
+  const { region } = finalized;
+  return pos >= region.contentFrom && pos <= region.contentTo ? finalized : { status: "none" };
+}
+
+export function findTreeMathRegion(state: EditorState, pos: number): MathRegion | null {
+  const result = scanTreeMathRegion(state, pos);
+  return result.status === "found" ? result.region : null;
 }
 
 /**

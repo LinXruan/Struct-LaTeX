@@ -38,6 +38,7 @@ export function createIsolatedRunDir(baseDir = ".tmp", pid = process.pid, now = 
 }
 
 const OBSIDIAN_TEST_STUB_SOURCE = `
+import { StateField } from "@codemirror/state";
 export const Platform = { isMacOS: false, isMobile: false, isDesktop: true };
 export function setIcon(el, icon) {
   if (el && typeof el.setAttr === "function") el.setAttr("data-icon", icon);
@@ -156,8 +157,13 @@ export function finishRenderMath() {
   const fn = globalThis.__STRUCT_LATEX_MATHJAX__?.finishRenderMath;
   return typeof fn === "function" ? fn() : Promise.resolve();
 }
-export const editorLivePreviewField = null;
+export const editorLivePreviewField = StateField.define({
+  create: () => true,
+  update: (value) => value,
+});
 export const editorInfoField = null;
+export const moment = { locale: () => "en" };
+export function getLanguage() { return "en"; }
 `;
 
 export function createObsidianTestStubPlugin() {
@@ -171,6 +177,7 @@ export function createObsidianTestStubPlugin() {
       build.onLoad({ filter: /.*/, namespace: "obsidian-stub" }, () => ({
         contents: OBSIDIAN_TEST_STUB_SOURCE,
         loader: "js",
+        resolveDir: process.cwd(),
       }));
     },
   };

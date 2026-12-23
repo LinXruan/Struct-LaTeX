@@ -2,7 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { convertSourceForMathJaxRender } from "../input/dialectConverter";
 import { InlineMathPreviewPosition } from "../input/types";
 import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
-import { findMathRegion, isInCodeOrFrontmatter } from "./mathRegion";
+import { findMathRegion, isExcludedMarkdownRegion } from "./mathRegion";
 
 export interface InlineMathPreviewTarget {
   blockFrom: number;
@@ -21,6 +21,7 @@ export interface PreviewAnchorRect {
 export interface InlinePreviewUpdateContext {
   readonly docChanged: boolean;
   readonly selectionChanged: boolean;
+  readonly syntaxTreeChanged: boolean;
   readonly relevantEffect: boolean;
   readonly prevLivePreview: boolean;
   readonly nextLivePreview: boolean;
@@ -42,6 +43,7 @@ export function classifyInlinePreviewTransition(
   if (
     !ctx.docChanged &&
     !ctx.selectionChanged &&
+    !ctx.syntaxTreeChanged &&
     !ctx.relevantEffect &&
     ctx.prevLivePreview === ctx.nextLivePreview &&
     ctx.prevVisual === ctx.nextVisual &&
@@ -125,7 +127,7 @@ export function resolveInlineMathPreviewTarget(
   if (selection.ranges.length !== 1 || !selection.main.empty) return null;
 
   const pos = selection.main.head;
-  if (isInCodeOrFrontmatter(state, pos)) return null;
+  if (isExcludedMarkdownRegion(state, pos)) return null;
 
   const region = findMathRegion(state, pos);
   if (!region || region.isBlock) return null;

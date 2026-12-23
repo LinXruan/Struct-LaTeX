@@ -11,7 +11,7 @@ import { buildMathTree } from "../parser/builder";
 import {
   AnalyzedMathBlock,
   getAnalyzedMathBlock,
-  isInCodeOrFrontmatter,
+  isExcludedMarkdownRegion,
 } from "./mathRegion";
 
 export interface MathTriggerEvaluationOptions {
@@ -49,7 +49,7 @@ function evaluateMathTriggersForState(
   if (!(options.isEnabled?.() ?? true)) return null;
   const compiled = options.getTriggerRules?.() ?? [];
   if (compiled.length === 0 || text.length === 0) return null;
-  if (isInCodeOrFrontmatter(state, pos)) return null;
+  if (isExcludedMarkdownRegion(state, pos)) return null;
 
   const parseAmbiguousBars = options.getParseAmbiguousBars?.() ?? true;
   const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
@@ -194,7 +194,7 @@ export function runPostCommitMathTriggers(
   if (!evaluated || evaluated.matches.length === 0) return false;
 
   const endPos = insertFrom + inserted.length;
-  if (endPos > state.doc.length || isInCodeOrFrontmatter(state, endPos)) return false;
+  if (endPos > state.doc.length || isExcludedMarkdownRegion(state, endPos)) return false;
 
   const postAnalyzed = getAnalyzedMathBlock(state, endPos, {
     parseAmbiguousBars: evaluated.parseAmbiguousBars,

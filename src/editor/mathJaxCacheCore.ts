@@ -146,6 +146,9 @@ export class MathJaxCacheController<
         hasError: rendered.querySelector("mjx-merror") !== null,
         flushed: false,
       };
+      if (entry.hasError) {
+        return { ok: true, entry };
+      }
       if (this.texDomCache.size >= this.maxCacheSize) {
         const oldestKey = this.texDomCache.keys().next().value;
         if (oldestKey !== undefined) {

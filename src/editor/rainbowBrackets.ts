@@ -4,6 +4,7 @@ import {
   collectRainbowBracketSpans,
   resolveEffectiveRainbowColors,
 } from "../parser/rainbowResolver";
+import { didSyntaxTreeChange } from "./editorRefresh";
 import { analyzeMathRegion, collectVisibleMathRegions } from "./mathRegion";
 
 export const refreshRainbowBracketsEffect = StateEffect.define<null>();
@@ -90,11 +91,12 @@ export function createRainbowBracketsExtension(options: RainbowBracketsOptions):
         const colorsChanged = colorsRaw !== this.lastColorsRaw;
         const settingChanged =
           enabled !== this.lastEnabled || colorsChanged || parseBars !== this.lastParseBars;
+        const treeChanged = didSyntaxTreeChange(update.startState, update.state);
         const forced = update.transactions.some((tr) =>
           tr.effects.some((effect) => effect.is(refreshRainbowBracketsEffect))
         );
 
-        if (update.docChanged || update.viewportChanged || settingChanged || forced) {
+        if (update.docChanged || update.viewportChanged || treeChanged || settingChanged || forced) {
           if (colorsChanged) {
             this.paletteMarks = buildPaletteMarks(colorsRaw);
           }

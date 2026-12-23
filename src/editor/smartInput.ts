@@ -17,7 +17,7 @@ import {
   isPosInBlockquote,
   isPosInMarkdownTable,
 } from "./blockquoteContext";
-import { AnalyzedMathBlock, getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
+import { AnalyzedMathBlock, getAnalyzedMathBlock, isExcludedMarkdownRegion } from "./mathRegion";
 import { extractComposeCommit, isComposeStateStillValid } from "./mathTriggerRunner";
 
 const CHORD_TIMEOUT_MS = 1200;
@@ -58,7 +58,7 @@ function buildContextPair(
   parseAmbiguousBars: boolean,
   extraBefore = ""
 ) {
-  const inCode = isInCodeOrFrontmatter(state, pos);
+  const inCode = isExcludedMarkdownRegion(state, pos);
   const analyzed = inCode ? null : getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
   const line = state.doc.lineAt(pos);
   const lineBefore = state.doc.sliceString(line.from, pos) + extraBefore;

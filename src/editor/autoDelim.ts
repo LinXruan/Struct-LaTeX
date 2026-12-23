@@ -7,7 +7,7 @@ import {
   AutoDelimDirection,
   resolveAutoDelimSizing,
 } from "../parser/autoDelimResolver";
-import { getAnalyzedMathBlock, isInCodeOrFrontmatter } from "./mathRegion";
+import { getAnalyzedMathBlock, isExcludedMarkdownRegion } from "./mathRegion";
 
 export const AUTO_DELIM_USER_EVENT = "struct-latex.auto-delim";
 
@@ -58,7 +58,7 @@ export function createAutoParenSizeExtension(options: AutoParenSizeOptions): Ext
 
     const { state, view } = update;
     const pos = state.selection.main.head;
-    if (isInCodeOrFrontmatter(state, pos)) return;
+    if (isExcludedMarkdownRegion(state, pos)) return;
 
     const parseAmbiguousBars = options.getParseAmbiguousBars?.() ?? true;
     const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
