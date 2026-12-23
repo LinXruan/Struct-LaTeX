@@ -13,12 +13,13 @@ import { dirname, isAbsolute, join, relative, resolve } from "path";
 import { spawn, spawnSync } from "child_process";
 import readline from "readline";
 import { fileURLToPath } from "url";
+import { acquireLockFile, DEFAULT_MAX_STALE_MS, releaseLockFile } from "./lock.mjs";
 
-const BRIDGE_VERSION = "2.8";
-const LINT_BASELINE_RULES = new Set([
-  "src/input/validation.ts|error|@typescript-eslint/no-implied-eval",
-  "src/input/validation.ts|error|obsidianmd/rule-custom-message",
-  "src/settings/settingTab.ts|warning|obsidianmd/settings-tab/prefer-setting-definitions",
+const BRIDGE_VERSION = "2.9";
+export const LINT_BASELINE_COUNTS = new Map([
+  ["src/input/validation.ts|error|@typescript-eslint/no-implied-eval", 1],
+  ["src/input/validation.ts|error|obsidianmd/rule-custom-message", 1],
+  ["src/settings/settingtab.ts|warning|obsidianmd/settings-tab/prefer-setting-definitions", 1],
 ]);
 const RESTART_EXIT_CODE = 75;
 const BRIDGE_PATH = fileURLToPath(import.meta.url);
@@ -149,35 +150,20 @@ function atomicWrite(filePath, content) {
   }
 }
 
-function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
-
 function acquireInstanceLock() {
-  if (existsSync(LOCK_PATH)) {
-    try {
-      const existing = JSON.parse(readFileSync(LOCK_PATH, "utf8"));
-      if (existing?.pid && existing.pid !== process.pid && isProcessAlive(existing.pid)) {
-        console.error(
-          `[提示] 检测到已有运行中的 Gemini Console 实例 (PID=${existing.pid}, startedAt=${existing.startedAt || "unknown"})。`
-        );
-        console.error("请勿重复启动，如需重启请先关闭旧窗口。");
-        process.exit(0);
-      }
-    } catch {
-      // Stale or corrupted lock file; overwrite below
-    }
-  }
-  atomicWrite(
+  const res = acquireLockFile(
     LOCK_PATH,
-    JSON.stringify({ pid: process.pid, version: BRIDGE_VERSION, startedAt: nowIso() }, null, 2) + "\n"
+    { version: BRIDGE_VERSION, startedAt: nowIso() },
+    { maxStaleMs: DEFAULT_MAX_STALE_MS }
   );
+  if (!res.acquired) {
+    const existing = res.owner;
+    console.error(
+      `[提示] 检测到已有运行中的 Gemini Console 实例 (PID=${existing?.pid ?? "unknown"}, startedAt=${existing?.startedAt || "unknown"})。`
+    );
+    console.error("请勿重复启动，如需重启请先关闭旧窗口。");
+    process.exit(0);
+  }
 
   process.on("exit", releaseInstanceLock);
   process.on("SIGINT", () => {
@@ -191,14 +177,7 @@ function acquireInstanceLock() {
 }
 
 function releaseInstanceLock() {
-  try {
-    if (existsSync(LOCK_PATH)) {
-      const cur = JSON.parse(readFileSync(LOCK_PATH, "utf8"));
-      if (cur?.pid === process.pid) unlinkSync(LOCK_PATH);
-    }
-  } catch {
-    // Ignore cleanup error
-  }
+  releaseLockFile(LOCK_PATH, (meta) => meta?.pid === process.pid);
 }
 
 function loadLastHandledId() {
@@ -717,48 +696,110 @@ function probeObsidianProcessRunning() {
   }
 }
 
-function evaluateLintResult(res) {
+function normalizeLintRelPath(filePath, rootDir = ROOT_DIR) {
+  const normFile = String(filePath || "").replace(/\\/g, "/");
+  const normRoot = String(rootDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normRoot && normFile.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) {
+    return normFile.slice(normRoot.length + 1).toLowerCase();
+  }
+  return relative(rootDir, String(filePath || "")).replace(/\\/g, "/").toLowerCase();
+}
+
+function parseEslintJsonOutput(rawOutput) {
+  const text = String(rawOutput || "").trim();
+  if (!text) return null;
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start === -1 || end === -1 || end < start) return null;
+  try {
+    const parsed = JSON.parse(text.slice(start, end + 1));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function runLintJson(timeoutSec) {
+  const eslintBin = join(ROOT_DIR, "node_modules", "eslint", "bin", "eslint.js");
+  if (existsSync(eslintBin)) {
+    return runProcess(process.execPath, [eslintBin, ".", "--format", "json"], {
+      shell: false,
+      timeoutSec,
+      cwd: ROOT_DIR,
+    });
+  }
+  return runShellCommand("npx eslint . --format json", timeoutSec);
+}
+
+export function evaluateLintResult(res, rootDir = ROOT_DIR, baselineCounts = LINT_BASELINE_COUNTS) {
   if (res.timedOut) {
-    return { ok: false, exitCode: 124, summary: `lint TIMEOUT (${res.durationMs}ms)` };
+    return { ok: false, exitCode: 124, summary: `lint TIMEOUT (${res.durationMs}ms)`, unexpectedDiagnostics: [] };
   }
-  if (res.exitCode === 0) {
-    return { ok: true, exitCode: 0, summary: `lint OK (0E/0W, ${res.durationMs}ms)` };
+  const report = parseEslintJsonOutput(res.output);
+  if (!report) {
+    return {
+      ok: false,
+      exitCode: res.exitCode || 1,
+      summary: `lint FAIL(${res.exitCode || 1}, unparseable JSON output, ${res.durationMs}ms)`,
+      unexpectedDiagnostics: [],
+    };
   }
-  const lines = String(res.output || "").split(/\r?\n/);
-  let currentRel = "";
+
+  const seenCounts = new Map();
+  const unexpectedDiagnostics = [];
   let errors = 0;
   let warnings = 0;
-  let unexpected = 0;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (isAbsolute(trimmed) && trimmed.startsWith(ROOT_DIR)) {
-      currentRel = relative(ROOT_DIR, trimmed).replace(/\\/g, "/");
-      continue;
-    }
-    const m = trimmed.match(/^\d+:\d+\s+(error|warning)\s+.+?\s{2,}(\S+)$/);
-    if (m && currentRel) {
-      const severity = m[1];
-      const ruleId = m[2];
+
+  for (const fileEntry of report) {
+    const relPath = normalizeLintRelPath(fileEntry?.filePath || "", rootDir);
+    const messages = Array.isArray(fileEntry?.messages) ? fileEntry.messages : [];
+    for (const msg of messages) {
+      const severity = msg?.severity === 2 ? "error" : "warning";
       if (severity === "error") errors += 1;
       else warnings += 1;
-      if (!LINT_BASELINE_RULES.has(`${currentRel}|${severity}|${ruleId}`)) {
-        unexpected += 1;
+      const ruleId = msg?.ruleId ? String(msg.ruleId) : "<parse>";
+      const key = `${relPath}|${severity}|${ruleId}`;
+      const nextCount = (seenCounts.get(key) || 0) + 1;
+      seenCounts.set(key, nextCount);
+      const allowed = baselineCounts.get(key) || 0;
+      if (nextCount > allowed) {
+        unexpectedDiagnostics.push(
+          `${relPath}:${msg?.line ?? 0}:${msg?.column ?? 0} ${severity} ${ruleId} ${msg?.message || ""}`.trim()
+        );
       }
     }
   }
-  const totalParsed = errors + warnings;
-  if (totalParsed > 0 && unexpected === 0 && totalParsed <= LINT_BASELINE_RULES.size) {
+
+  const totalMessages = errors + warnings;
+  if (unexpectedDiagnostics.length > 0) {
+    return {
+      ok: false,
+      exitCode: res.exitCode || 1,
+      summary: `lint FAIL(${res.exitCode || 1}, +${unexpectedDiagnostics.length} new, ${res.durationMs}ms)`,
+      unexpectedDiagnostics,
+    };
+  }
+  if (res.exitCode !== 0 && totalMessages === 0) {
+    return {
+      ok: false,
+      exitCode: res.exitCode,
+      summary: `lint FAIL(${res.exitCode}, no diagnostics, ${res.durationMs}ms)`,
+      unexpectedDiagnostics: [],
+    };
+  }
+  if (totalMessages === 0) {
     return {
       ok: true,
       exitCode: 0,
-      summary: `lint OK (baseline ${errors}E/${warnings}W, +0, ${res.durationMs}ms)`,
+      summary: `lint OK (0E/0W, ${res.durationMs}ms)`,
+      unexpectedDiagnostics: [],
     };
   }
   return {
-    ok: false,
-    exitCode: res.exitCode || 1,
-    summary: `lint FAIL(${res.exitCode}, +${unexpected || "?"} new, ${res.durationMs}ms)`,
+    ok: true,
+    exitCode: 0,
+    summary: `lint OK (baseline ${errors}E/${warnings}W, +0, ${res.durationMs}ms)`,
+    unexpectedDiagnostics: [],
   };
 }
 
@@ -933,15 +974,18 @@ async function runBatchStep(action, params, timeoutSec) {
     return { status: "rejected", exitCode: 1, durationMs: 0, summary: `${action} UNKNOWN`, output: `未知或不支持的 batch 步骤动作: ${action}` };
   }
 
-  const res = await runShellCommand(cmd, timeoutSec);
+  const res = action === "lint" ? await runLintJson(timeoutSec) : await runShellCommand(cmd, timeoutSec);
   if (action === "lint") {
     const lintEval = evaluateLintResult(res);
+    const formattedOutput = lintEval.unexpectedDiagnostics.length > 0
+      ? lintEval.unexpectedDiagnostics.join("\n")
+      : res.output;
     return {
       status: res.timedOut ? "timeout" : lintEval.ok ? "success" : "failed",
       exitCode: lintEval.exitCode,
       durationMs: res.durationMs,
       summary: lintEval.summary,
-      output: res.output,
+      output: formattedOutput,
       silent: lintEval.ok,
     };
   }
@@ -1232,7 +1276,7 @@ async function executeAction(req) {
     for (let i = 0; i < steps.length; i += 1) {
       const step = steps[i];
       console.log(`\n--- [verify] ${step.name}: ${step.cmd} ---`);
-      const res = await runShellCommand(step.cmd, timeoutSec);
+      const res = step.name === "lint" ? await runLintJson(timeoutSec) : await runShellCommand(step.cmd, timeoutSec);
       fullSections.push(`=== [${step.name}] exit=${res.exitCode} (${res.durationMs}ms) ===\n${res.output || "(无输出)"}`);
 
       if (step.name === "lint") {
@@ -1241,7 +1285,10 @@ async function executeAction(req) {
           if (finalCode === 0) finalCode = lintEval.exitCode;
           if (res.timedOut) timedOut = true;
           stepSummaries.push(lintEval.summary);
-          failedOutputs.push(`=== 失败步骤: lint (exit=${res.exitCode}) ===\n${res.output}`);
+          const lintDetail = lintEval.unexpectedDiagnostics.length > 0
+            ? lintEval.unexpectedDiagnostics.join("\n")
+            : res.output;
+          failedOutputs.push(`=== 失败步骤: lint (exit=${res.exitCode}) ===\n${lintDetail}`);
           if (!continueOnError) break;
         } else {
           stepSummaries.push(lintEval.summary);
@@ -1632,7 +1679,7 @@ async function executeAction(req) {
     rawOutput: `正在执行: ${cmd} ...`,
   });
 
-  const res = await runShellCommand(cmd, timeoutSec);
+  const res = action === "lint" ? await runLintJson(timeoutSec) : await runShellCommand(cmd, timeoutSec);
   let status = res.timedOut ? "timeout" : res.exitCode === 0 ? "success" : "failed";
   let exitCode = res.exitCode;
   let summary = `${action} ${status} (exit=${res.exitCode}, ${res.durationMs}ms)`;
@@ -1643,7 +1690,11 @@ async function executeAction(req) {
     status = res.timedOut ? "timeout" : lintEval.ok ? "success" : "failed";
     exitCode = lintEval.exitCode;
     summary = lintEval.summary;
-    if (lintEval.ok) displayOverride = `[lint 通过] ${lintEval.summary}`;
+    if (lintEval.ok) {
+      displayOverride = `[lint 通过] ${lintEval.summary}`;
+    } else if (lintEval.unexpectedDiagnostics.length > 0) {
+      displayOverride = lintEval.unexpectedDiagnostics.join("\n");
+    }
   } else if (status === "success") {
     if (action === "test") {
       const testInfo = parseNodeTestSummary(res.output);
@@ -1817,4 +1868,10 @@ function bootstrap() {
   checkRequestFile();
 }
 
-bootstrap();
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === resolve(BRIDGE_PATH);
+
+if (isDirectRun) {
+  bootstrap();
+}

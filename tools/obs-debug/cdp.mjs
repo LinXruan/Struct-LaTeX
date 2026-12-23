@@ -79,7 +79,8 @@ export function isObsidianProcessRunning() {
     });
     return /"Obsidian\.exe"/i.test(res.stdout || "");
   }
-  const res = spawnSync("pgrep", ["-x", "obsidian"], { encoding: "utf8" });
+  const exactName = process.platform === "darwin" ? "Obsidian" : "obsidian";
+  const res = spawnSync("pgrep", ["-x", exactName], { encoding: "utf8" });
   return res.status === 0;
 }
 
@@ -88,7 +89,8 @@ function stopObsidianProcesses() {
     spawnSync("taskkill", ["/IM", "Obsidian.exe", "/T", "/F"], { windowsHide: true });
     return;
   }
-  spawnSync("pkill", ["-f", "Obsidian"], { windowsHide: true });
+  const exactName = process.platform === "darwin" ? "Obsidian" : "obsidian";
+  spawnSync("pkill", ["-x", exactName], { windowsHide: true });
 }
 
 export async function connectObsidianCdp({

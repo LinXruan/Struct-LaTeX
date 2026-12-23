@@ -29,11 +29,16 @@ export function buildVaultGuardSnippet(allowedPath = DEFAULT_VAULT_PATH) {
   `;
 }
 
-export async function assertAllowedVault(cdp, allowedPath = DEFAULT_VAULT_PATH) {
-  return cdp.evalJs(`(() => {
+export function withVaultGuard(body, { async = false, allowedPath = DEFAULT_VAULT_PATH } = {}) {
+  const prefix = async ? "(async () => {" : "(() => {";
+  return `${prefix}
     ${buildVaultGuardSnippet(allowedPath)}
-    return { allowed: true };
-  })()`);
+    ${body}
+  })()`;
+}
+
+export async function assertAllowedVault(cdp, allowedPath = DEFAULT_VAULT_PATH) {
+  return cdp.evalJs(withVaultGuard("return { allowed: true };", { allowedPath }));
 }
 
 /**
@@ -105,8 +110,7 @@ export async function probeHealth(cdp) {
 }
 
 export async function probeReloadPlugin(cdp) {
-  return cdp.evalJs(`(async () => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     ${WAIT_PAINT_SNIPPET}
     const id = ${JSON.stringify(PLUGIN_ID)};
     const pm = window.app.plugins;
@@ -122,16 +126,13 @@ export async function probeReloadPlugin(cdp) {
       version: plugin.manifest?.version || null,
       enabledCount: pm.enabledPlugins ? pm.enabledPlugins.size : 0,
     };
-  })()`);
+  `, { async: true }));
 }
 
 export async function probeEval(cdp, expr) {
   const code = String(expr || "").trim();
   if (!code) throw new Error("eval 表达式不能为空");
-  return cdp.evalJs(`(async () => {
-    ${buildVaultGuardSnippet()}
-    return await (${code});
-  })()`);
+  return cdp.evalJs(withVaultGuard(`return await (${code});`, { async: true }));
 }
 
 export async function probeSetSandbox(
@@ -139,8 +140,7 @@ export async function probeSetSandbox(
   { text, anchor = null, head = null, mode = "live", notePath = SANDBOX_NOTE, settleMs = 220 }
 ) {
   const payload = JSON.stringify({ text, anchor, head, mode, notePath, settleMs });
-  return cdp.evalJs(`(async () => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     ${WAIT_PAINT_SNIPPET}
     const opts = ${payload};
     const app = window.app;
@@ -172,15 +172,17 @@ export async function probeSetSandbox(
     }
     app.workspace.setActiveLeaf(targetLeaf, { focus: false });
 
-    const deadline = Date.now() + 4000;
     let cm = null;
-    while (Date.now() < deadline) {
-      cm = targetLeaf.view?.editor?.cm || null;
-      if (cm && cm.state && cm.contentDOM) break;
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    if (opts.mode !== "reading" && !cm) {
-      throw new Error("沙盒编辑器 CM6 实例未就绪");
+    if (opts.mode !== "reading") {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        cm = targetLeaf.view?.editor?.cm || null;
+        if (cm && cm.state && cm.contentDOM) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (!cm) {
+        throw new Error("沙盒编辑器 CM6 实例未就绪");
+      }
     }
 
     if (cm) {
@@ -210,21 +212,23 @@ export async function probeSetSandbox(
       mode: opts.mode,
       length: cm ? cm.state.doc.length : opts.text.length,
     };
-  })()`);
+  `, { async: true }));
 }
 
 export async function probeCleanSandbox(cdp, { notePath = SANDBOX_NOTE } = {}) {
-  return cdp.evalJs(`(async () => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     const app = window.app;
     const targetPath = ${JSON.stringify(notePath)};
-    let closedLeaves = 0;
+    const leavesToClose = [];
     app.workspace.iterateAllLeaves((leaf) => {
       if (leaf.view?.file?.path === targetPath) {
-        leaf.detach();
-        closedLeaves += 1;
+        leavesToClose.push(leaf);
       }
     });
+    for (const leaf of leavesToClose) {
+      leaf.detach();
+    }
+    const closedLeaves = leavesToClose.length;
     const file = app.vault.getAbstractFileByPath(targetPath);
     let deleted = false;
     if (file) {
@@ -232,11 +236,11 @@ export async function probeCleanSandbox(cdp, { notePath = SANDBOX_NOTE } = {}) {
       deleted = true;
     }
     return { ok: true, notePath: targetPath, closedLeaves, deleted };
-  })()`);
+  `, { async: true }));
 }
 
 export async function probeInspect(cdp, { includeSyntax = true } = {}) {
-  return cdp.evalJs(`(() => {
+  return cdp.evalJs(withVaultGuard(`
     const app = window.app;
     const plugin = app?.plugins?.plugins?.[${JSON.stringify(PLUGIN_ID)}] || null;
     const activeLeaf = app?.workspace?.activeLeaf || null;
@@ -297,7 +301,8 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       }
     }
 
-    const activeWidgets = Array.from(root.querySelectorAll(".sl-visual-math")).map((el) => ({
+    const activeWidgetEls = Array.from(root.querySelectorAll(".sl-visual-math"));
+    const activeWidgets = activeWidgetEls.map((el) => ({
       kind: el.classList.contains("sl-visual-block") ? "block" : "inline",
       focused: el.classList.contains("is-focused"),
       hasSelection: el.classList.contains("has-selection"),
@@ -330,17 +335,44 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       };
     }
 
-    const nativeMathBlocks = Array.from(root.querySelectorAll(".math-block")).map((el) => ({
+    const nativeMathBlockEls = Array.from(root.querySelectorAll(".math-block"));
+    const nativeMathBlocks = nativeMathBlockEls.map((el) => ({
       visible: isVisible(el),
       rect: roundRect(el),
     }));
-    const visibleNativeBlocks = nativeMathBlocks.filter((b) => b.visible);
-    const hasVisibleVisualBlock = activeWidgets.some((w) => w.kind === "block");
-    const hasDisplayInsideInline = activeWidgets.some((w) => w.kind === "inline" && w.hasDisplayMjx);
-    const doubleRenderDetected = Boolean(
-      (hasVisibleVisualBlock && visibleNativeBlocks.length > 0) ||
-      (hasDisplayInsideInline && visibleNativeBlocks.length > 0)
-    );
+    const visibleNativeEls = nativeMathBlockEls.filter((el, idx) => nativeMathBlocks[idx].visible);
+    const isPairedDoubleRender = (widgetEl, nativeEl) => {
+      const widgetLine = widgetEl.closest?.(".cm-line") || null;
+      const nativeLine = nativeEl.closest?.(".cm-line") || null;
+      if (widgetLine && nativeLine && widgetLine === nativeLine) return true;
+      const widgetRoot = widgetEl.classList?.contains("sl-visual-block")
+        ? widgetEl
+        : (widgetLine || widgetEl);
+      const nativeRoot = nativeEl.closest?.(".cm-embed-block, .cm-preview-code-block") || nativeEl;
+      const isImmediateSibling =
+        widgetRoot.nextElementSibling === nativeRoot ||
+        widgetRoot.previousElementSibling === nativeRoot ||
+        widgetRoot.nextElementSibling === nativeEl ||
+        widgetRoot.previousElementSibling === nativeEl;
+      if (cm && typeof cm.posAtDOM === "function") {
+        try {
+          const wPos = cm.posAtDOM(widgetEl);
+          const nPos = cm.posAtDOM(nativeRoot);
+          if (typeof wPos === "number" && typeof nPos === "number") {
+            return wPos === nPos;
+          }
+        } catch {
+          // Fall back to DOM adjacency
+        }
+      }
+      return isImmediateSibling;
+    };
+    const doubleRenderDetected = activeWidgetEls.some((widgetEl, idx) => {
+      const meta = activeWidgets[idx];
+      const isBlockLike = meta.kind === "block" || (meta.kind === "inline" && meta.hasDisplayMjx);
+      if (!isBlockLike || !isVisible(widgetEl)) return false;
+      return visibleNativeEls.some((nativeEl) => isPairedDoubleRender(widgetEl, nativeEl));
+    });
 
     const visual = {
       editorActive: Boolean(root.classList?.contains("sl-visual-active") || root.querySelector(".cm-editor.sl-visual-active")),
@@ -382,12 +414,11 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       syntax,
       settings,
     };
-  })()`);
+  `));
 }
 
 export async function probeResolveRect(cdp, { selector, index = 0 }) {
-  return cdp.evalJs(`(() => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     const els = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
     const el = els[${Number(index) || 0}];
     if (!el) return null;
@@ -397,13 +428,12 @@ export async function probeResolveRect(cdp, { selector, index = 0 }) {
       cx: r.left + r.width / 2, cy: r.top + r.height / 2,
       count: els.length,
     };
-  })()`);
+  `));
 }
 
 export async function probeSettings(cdp, { patch = null, restoreSnapshot = null } = {}) {
   const payload = JSON.stringify({ patch, restoreSnapshot });
-  return cdp.evalJs(`(() => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     const plugin = window.app.plugins.plugins[${JSON.stringify(PLUGIN_ID)}];
     if (!plugin) throw new Error("struct-latex 插件未加载");
     const opts = ${payload};
@@ -418,12 +448,11 @@ export async function probeSettings(cdp, { patch = null, restoreSnapshot = null 
       current: JSON.parse(JSON.stringify(plugin.settings || {})),
       applied: Boolean(target),
     };
-  })()`);
+  `));
 }
 
 export async function probeFreezeCaret(cdp, enable) {
-  return cdp.evalJs(`(() => {
-    ${buildVaultGuardSnippet()}
+  return cdp.evalJs(withVaultGuard(`
     const id = "sl-debug-freeze-caret";
     const existing = document.getElementById(id);
     if (${JSON.stringify(Boolean(enable))}) {
@@ -437,5 +466,5 @@ export async function probeFreezeCaret(cdp, enable) {
     }
     if (existing) existing.remove();
     return { frozen: false };
-  })()`);
+  `));
 }

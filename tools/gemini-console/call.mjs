@@ -1,14 +1,16 @@
-import { closeSync, existsSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import { acquireLockFile, DEFAULT_MAX_STALE_MS, releaseLockFile } from "./lock.mjs";
 
-const CONSOLE_DIR = dirname(fileURLToPath(import.meta.url));
+const CALL_PATH = fileURLToPath(import.meta.url);
+const CONSOLE_DIR = dirname(CALL_PATH);
 const REQUEST_PATH = join(CONSOLE_DIR, "request.json");
 const STATUS_PATH = join(CONSOLE_DIR, "status.json");
 const RESPONSE_PATH = join(CONSOLE_DIR, "response.md");
 const CALL_LOCK_PATH = join(CONSOLE_DIR, "call.lock");
 const POLL_MS = 120;
-const STALE_LOCK_MS = 180_000;
+export const STALE_LOCK_MS = DEFAULT_MAX_STALE_MS;
 const TERMINAL_STATUSES = new Set([
   "success",
   "failed",
@@ -18,66 +20,20 @@ const TERMINAL_STATUSES = new Set([
 ]);
 
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
-
-function tryClearStaleLock() {
-  try {
-    if (!existsSync(CALL_LOCK_PATH)) return;
-    const raw = readJsonSafe(CALL_LOCK_PATH);
-    const st = statSync(CALL_LOCK_PATH);
-    const expired = Date.now() - st.mtimeMs > STALE_LOCK_MS;
-    const deadOwner = raw?.pid ? !isPidAlive(Number(raw.pid)) : expired;
-    if (expired || deadOwner) {
-      unlinkSync(CALL_LOCK_PATH);
-    }
-  } catch {
-    // ignore race
-  }
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
 async function acquireCallLock(requestId, deadline) {
   while (Date.now() <= deadline) {
-    try {
-      const fd = openSync(CALL_LOCK_PATH, "wx");
-      try {
-        writeFileSync(
-          fd,
-          JSON.stringify({ pid: process.pid, id: requestId, createdAt: new Date().toISOString() }) + "\n",
-          "utf8"
-        );
-      } finally {
-        closeSync(fd);
-      }
-      return true;
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      tryClearStaleLock();
-      await sleep(POLL_MS);
-    }
+    const res = acquireLockFile(CALL_LOCK_PATH, { id: requestId }, { maxStaleMs: STALE_LOCK_MS });
+    if (res.acquired) return true;
+    await sleep(POLL_MS);
   }
   return false;
 }
 
 function releaseCallLock(requestId) {
-  try {
-    const raw = readJsonSafe(CALL_LOCK_PATH);
-    if (!raw || raw.id === requestId || raw.pid === process.pid) {
-      if (existsSync(CALL_LOCK_PATH)) unlinkSync(CALL_LOCK_PATH);
-    }
-  } catch {
-    // ignore
-  }
+  releaseLockFile(CALL_LOCK_PATH, (meta) => meta?.id === requestId || meta?.pid === process.pid);
 }
 
 function makeId(action) {
@@ -115,11 +71,39 @@ function readJsonSafe(filePath) {
   }
 }
 
-function coerceValue(key, raw) {
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
-  if (key === "skip" || key === "only" || key === "args") {
+export const ACTION_PARAM_SCHEMAS = {
+  verify: { deploy: "boolean", continue_on_error: "boolean", skip: "string[]", only: "string[]" },
+  history: { limit: "number" },
+  git_diff: { file: "string", staged: "boolean" },
+  git_commit: { message: "string", message_b64: "string", all: "boolean", amend: "boolean", files: "string[]" },
+  deploy_pc: { skip_build: "boolean" },
+  obs_launch: { restart: "boolean" },
+  obs_reload: { skip_build: "boolean" },
+  obs_inspect: { no_syntax: "boolean", brief: "boolean" },
+  obs_shot: { selector: "string", full: "boolean", freeze_caret: "boolean", out: "string" },
+  obs_eval: { expr: "string" },
+  obs_run: { file: "string", scenario: "string" },
+  obs_cmd: { args: "string[]" },
+  ps: { script: "string", command: "string", cwd: "string" },
+  custom: { command: "string" },
+  batch: { stop_on_error: "boolean" },
+};
+
+export function coerceParam(action, key, raw) {
+  const type = ACTION_PARAM_SCHEMAS[action]?.[key] ?? "string";
+  if (type === "boolean") {
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    throw new Error(`参数 ${action}.${key} 需要布尔值 true/false，收到: ${raw}`);
+  }
+  if (type === "number") {
+    const n = Number(raw);
+    if (raw.trim() === "" || !Number.isFinite(n)) {
+      throw new Error(`参数 ${action}.${key} 需要数值，收到: ${raw}`);
+    }
+    return n;
+  }
+  if (type === "string[]") {
     return raw.split(",").map((s) => s.trim()).filter(Boolean);
   }
   return raw;
@@ -127,7 +111,7 @@ function coerceValue(key, raw) {
 
 const GARBLED_QUESTION_RUN_RE = /\?{4,}/;
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     console.error(
       "Usage:\n" +
@@ -199,7 +183,7 @@ function parseArgs(argv) {
           if (k === "timeout_sec") {
             timeoutSec = Number(v) || timeoutSec;
           } else if (k) {
-            params[k] = coerceValue(k, v);
+            params[k] = coerceParam(action, k, v);
           }
         }
       }
@@ -284,4 +268,10 @@ async function main() {
   }
 }
 
-main();
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === resolve(CALL_PATH);
+
+if (isDirectRun) {
+  main();
+}

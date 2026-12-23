@@ -79,7 +79,7 @@ if defined TARGET_VAULT (
   call :copy_to_vault "%TARGET_VAULT%"
   if errorlevel 1 goto fail
 ) else (
-  for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $cfg=Join-Path $env:APPDATA 'obsidian\obsidian.json'; if(Test-Path $cfg){ $j=Get-Content $cfg -Raw | ConvertFrom-Json; $j.vaults.PSObject.Properties | ForEach-Object { $p=$_.Value.path; if($p -and (Test-Path (Join-Path $p '.obsidian'))){ $p } } }"`) do (
+  for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $cfg=Join-Path $env:APPDATA 'obsidian\obsidian.json'; if(Test-Path $cfg){ $j=Get-Content $cfg -Raw -Encoding UTF8 | ConvertFrom-Json; $j.vaults.PSObject.Properties | ForEach-Object { $p=$_.Value.path; if($p -and (Test-Path (Join-Path $p '.obsidian'))){ $p } } }"`) do (
     call :copy_to_vault "%%v"
     if errorlevel 1 goto fail
   )

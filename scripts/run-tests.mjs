@@ -178,6 +178,9 @@ export function createObsidianTestStubPlugin() {
 
 export async function runTests({ testsRoot = "tests", tmpBase = ".tmp", entries = null } = {}) {
   const testEntries = entries ?? collectTestFiles(testsRoot);
+  if (!Array.isArray(testEntries) || testEntries.length === 0) {
+    throw new Error(`No test files found under "${testsRoot}"`);
+  }
   const runDir = createIsolatedRunDir(tmpBase);
   mkdirSync(runDir, { recursive: true });
 

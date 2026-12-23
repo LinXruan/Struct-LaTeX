@@ -1,5 +1,7 @@
 import { existsSync, rmSync } from "fs";
 import { spawnSync } from "child_process";
+import { resolve } from "path";
+import { fileURLToPath } from "url";
 import {
   captureScreenshot,
   dispatchClick,
@@ -45,24 +47,35 @@ function hasFlag(args, name) {
   return args.includes(name);
 }
 
-function decodeTextArg(args, positionalFallback) {
-  const b64 = getFlagValue(args, "--b64");
-  if (b64 !== undefined) return Buffer.from(b64, "base64").toString("utf8");
-  return positionalFallback ?? "";
-}
-
-function stripFlags(args, valueFlags = []) {
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
+export function parseCliArgs(args, { valueFlags = [], boolFlags = [] } = {}) {
+  const valueSet = new Set(valueFlags);
+  const boolSet = new Set(boolFlags);
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
-    if (valueFlags.includes(a)) {
+    if (a === "--") {
+      positional.push(...args.slice(i + 1));
+      break;
+    }
+    if (valueSet.has(a)) {
+      flags[a] = i + 1 < args.length ? args[i + 1] : undefined;
       i += 1;
       continue;
     }
-    if (a.startsWith("--")) continue;
-    out.push(a);
+    if (boolSet.has(a)) {
+      flags[a] = true;
+      continue;
+    }
+    positional.push(a);
   }
-  return out;
+  return { flags, positional };
+}
+
+function decodeTextArg(flags, positionalFallback) {
+  const b64 = flags["--b64"];
+  if (b64 !== undefined) return Buffer.from(b64, "base64").toString("utf8");
+  return positionalFallback ?? "";
 }
 
 function runDeploy(skipBuild) {
@@ -116,16 +129,16 @@ async function handleAct(args) {
       return dispatchKeys(cdp, rest);
     }
     if (sub === "type") {
-      const pos = stripFlags(rest, ["--b64"]);
-      const text = decodeTextArg(rest, pos.join(" "));
-      return dispatchType(cdp, text, { keyByKey: hasFlag(rest, "--key-by-key") });
+      const { flags, positional } = parseCliArgs(rest, { valueFlags: ["--b64"], boolFlags: ["--key-by-key"] });
+      const text = decodeTextArg(flags, positional.join(" "));
+      return dispatchType(cdp, text, { keyByKey: Boolean(flags["--key-by-key"]) });
     }
     if (sub === "ime") {
-      const pos = stripFlags(rest, ["--key", "--commit"]);
+      const { flags, positional } = parseCliArgs(rest, { valueFlags: ["--key", "--commit"] });
       return dispatchIme(cdp, {
-        composing: pos[0] || "",
-        key: getFlagValue(rest, "--key") ?? null,
-        commit: getFlagValue(rest, "--commit") ?? null,
+        composing: positional[0] || "",
+        key: flags["--key"] ?? null,
+        commit: flags["--commit"] ?? null,
       });
     }
     if (sub === "click") {
@@ -215,10 +228,13 @@ async function main() {
     const sub = rest[0];
     const subArgs = rest.slice(1);
     if (sub === "set") {
-      const pos = stripFlags(subArgs, ["--b64", "--mode"]);
-      const raw = decodeTextArg(subArgs, pos.join(" "));
-      const parsed = parseContentMarkers(raw, { markers: !hasFlag(subArgs, "--no-markers") });
-      const mode = getFlagValue(subArgs, "--mode") || "live";
+      const { flags, positional } = parseCliArgs(subArgs, {
+        valueFlags: ["--b64", "--mode"],
+        boolFlags: ["--no-markers"],
+      });
+      const raw = decodeTextArg(flags, positional.join(" "));
+      const parsed = parseContentMarkers(raw, { markers: !flags["--no-markers"] });
+      const mode = flags["--mode"] || "live";
       result = await withCdp((cdp) =>
         probeSetSandbox(cdp, { text: parsed.text, anchor: parsed.anchor, head: parsed.head, mode })
       );
@@ -247,8 +263,8 @@ async function main() {
     if (val !== "on" && val !== "off") throw new Error("mobile 参数必须是 on 或 off");
     result = await withCdp((cdp) => setMobileMode(cdp, val === "on"));
   } else if (cmd === "eval") {
-    const pos = stripFlags(rest, ["--b64"]);
-    const expr = decodeTextArg(rest, pos.join(" "));
+    const { flags, positional } = parseCliArgs(rest, { valueFlags: ["--b64"] });
+    const expr = decodeTextArg(flags, positional.join(" "));
     result = await withCdp((cdp) => probeEval(cdp, expr));
   } else if (cmd === "run") {
     if (hasFlag(rest, "--all")) {
@@ -280,7 +296,13 @@ async function main() {
   printJson(result);
 }
 
-main().catch((err) => {
-  printJson({ ok: false, error: err?.message || String(err) });
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  main().catch((err) => {
+    printJson({ ok: false, error: err?.message || String(err) });
+    process.exit(1);
+  });
+}

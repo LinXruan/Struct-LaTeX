@@ -20,9 +20,13 @@ import {
 import {
   assertAllowedVault,
   buildVaultGuardSnippet,
+  probeCleanSandbox,
   probeFreezeCaret,
+  probeInspect,
   probeResolveRect,
+  probeSetSandbox,
 } from "./probes.mjs";
+import { parseCliArgs } from "./cli.mjs";
 import { evaluateAssertion } from "./scenarios.mjs";
 import { listScenarioFiles } from "./suite.mjs";
 
@@ -143,6 +147,7 @@ test("all interactive actions, screenshot, and DOM probes block non-test vault b
     ["dispatchDrag", (cdp) => dispatchDrag(cdp, { fromX: 0, fromY: 0, toX: 20, toY: 20, steps: 2 })],
     ["captureScreenshot", (cdp) => captureScreenshot(cdp, { outPath: join("D:\\blocked", "shot.png") })],
     ["captureScreenshot(freeze)", (cdp) => captureScreenshot(cdp, { freezeCaret: true })],
+    ["probeInspect", (cdp) => probeInspect(cdp)],
     ["probeResolveRect", (cdp) => probeResolveRect(cdp, { selector: ".cm-editor" })],
     ["probeFreezeCaret", (cdp) => probeFreezeCaret(cdp, true)],
   ];
@@ -242,4 +247,180 @@ test("listScenarioFiles places smoke.json first and sorts the rest deterministic
   assert.equal(names[0], "smoke.json");
   const rest = names.slice(1);
   assert.deepEqual(rest, [...rest].sort((a, b) => a.localeCompare(b)));
+});
+
+test("parseCliArgs preserves YAML frontmatter --- and supports -- stop delimiter", () => {
+  const parsed = parseCliArgs(["---\ntitle: a\n---\n$x$", "--mode", "reading", "--no-markers"], {
+    valueFlags: ["--b64", "--mode"],
+    boolFlags: ["--no-markers"],
+  });
+  assert.deepEqual(parsed.positional, ["---\ntitle: a\n---\n$x$"]);
+  assert.equal(parsed.flags["--mode"], "reading");
+  assert.equal(parsed.flags["--no-markers"], true);
+
+  const withStop = parseCliArgs(["--mode", "live", "--", "--mode", "literal"], {
+    valueFlags: ["--mode"],
+  });
+  assert.equal(withStop.flags["--mode"], "live");
+  assert.deepEqual(withStop.positional, ["--mode", "literal"]);
+});
+
+test("probeCleanSandbox snapshots matching leaves before detaching so mutating leaf list never skips tabs", async () => {
+  const targetPath = "_sl_debug_sandbox.md";
+  const detached = [];
+  const leaves = [
+    { id: 1, view: { file: { path: targetPath } } },
+    { id: 2, view: { file: { path: targetPath } } },
+    { id: 3, view: { file: { path: "other.md" } } },
+    { id: 4, view: { file: { path: targetPath } } },
+  ];
+  for (const leaf of leaves) {
+    leaf.detach = () => {
+      detached.push(leaf.id);
+      const idx = leaves.indexOf(leaf);
+      if (idx !== -1) leaves.splice(idx, 1);
+    };
+  }
+  let deleted = false;
+  const cdp = {
+    async evalJs(expr) {
+      const fakeWindow = {
+        app: {
+          vault: {
+            adapter: { basePath: DEFAULT_VAULT_PATH },
+            getAbstractFileByPath: (p) => (p === targetPath ? { path: p } : null),
+            delete: async () => { deleted = true; },
+          },
+          workspace: {
+            iterateAllLeaves(cb) {
+              for (let i = 0; i < leaves.length; i += 1) cb(leaves[i]);
+            },
+          },
+        },
+      };
+      return new Function("window", `return (${expr});`)(fakeWindow);
+    },
+  };
+
+  const res = await probeCleanSandbox(cdp, { notePath: targetPath });
+  assert.equal(res.closedLeaves, 3);
+  assert.equal(res.deleted, true);
+  assert.equal(deleted, true);
+  assert.deepEqual(detached, [1, 2, 4]);
+});
+
+test("probeSetSandbox in reading mode skips CM6 wait loop", async () => {
+  const targetLeaf = {
+    view: { file: { path: "_sl_debug_sandbox.md" }, editor: null },
+    async openFile() {},
+    getViewState: () => ({ type: "markdown", state: {} }),
+    async setViewState() {},
+  };
+  const cdp = {
+    async evalJs(expr) {
+      const fakeWindow = {
+        app: {
+          vault: {
+            adapter: { basePath: DEFAULT_VAULT_PATH },
+            getAbstractFileByPath: () => ({ path: "_sl_debug_sandbox.md" }),
+            modify: async () => {},
+            create: async () => ({ path: "_sl_debug_sandbox.md" }),
+          },
+          workspace: {
+            iterateAllLeaves: (cb) => cb(targetLeaf),
+            getLeaf: () => targetLeaf,
+            setActiveLeaf() {},
+          },
+        },
+      };
+      const origRaf = globalThis.requestAnimationFrame;
+      globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+      try {
+        return await new Function("window", `return (${expr});`)(fakeWindow);
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+      }
+    },
+  };
+
+  const start = Date.now();
+  const res = await probeSetSandbox(cdp, { text: "$$a$$", mode: "reading", settleMs: 10 });
+  const elapsed = Date.now() - start;
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, "reading");
+  assert.ok(elapsed < 1500, `reading mode should not wait 4000ms for CM6 (elapsed=${elapsed}ms)`);
+});
+
+test("probeInspect doubleRenderDetected pairs visual block with same-position native math-block only", async () => {
+  const makeEl = (cls, pos, { next = null, prev = null } = {}) => ({
+    classList: { contains: (c) => cls.split(" ").includes(c) },
+    querySelector: () => null,
+    closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+    nextElementSibling: next,
+    previousElementSibling: prev,
+    __pos: pos,
+  });
+
+  const runInspect = async (widgetEl, nativeEl) => {
+    const fakeRoot = {
+      classList: { contains: () => false },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        if (sel === ".sl-visual-math") return [widgetEl];
+        if (sel === ".math-block") return [nativeEl];
+        return [];
+      },
+    };
+    const fakeCm = {
+      dom: fakeRoot,
+      contentDOM: { querySelector: () => null },
+      posAtDOM: (el) => el.__pos,
+      state: {
+        doc: {
+          toString: () => "$$a$$\n\n$$b$$",
+          lineAt: () => ({ number: 1, from: 0, text: "$$a$$" }),
+        },
+        selection: { main: { from: 2, to: 2, anchor: 2, head: 2 } },
+      },
+    };
+    const fakeWindow = {
+      app: {
+        vault: { adapter: { basePath: DEFAULT_VAULT_PATH }, getName: () => "TestObsidian" },
+        plugins: { plugins: {} },
+        workspace: {
+          activeLeaf: { view: { editor: { cm: fakeCm } }, getViewState: () => ({ type: "markdown", state: {} }) },
+          getActiveFile: () => ({ path: "_sl_debug_sandbox.md" }),
+        },
+      },
+    };
+    const fakeDocument = { activeElement: null, querySelector: () => null, querySelectorAll: () => [] };
+    const fakeGetComputedStyle = () => ({
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      getPropertyValue: () => "",
+    });
+    const cdp = {
+      async evalJs(expr) {
+        return new Function("window", "document", "getComputedStyle", `return (${expr});`)(
+          fakeWindow,
+          fakeDocument,
+          fakeGetComputedStyle
+        );
+      },
+    };
+    return probeInspect(cdp, { includeSyntax: false });
+  };
+
+  // Unpaired native block at another position ($$b$$) -> false
+  const w1 = makeEl("sl-visual-math sl-visual-block", 0);
+  const nOther = makeEl("math-block", 7);
+  const resMulti = await runInspect(w1, nOther);
+  assert.equal(resMulti.visual.doubleRenderDetected, false);
+
+  // Paired native block at same position ($$a$$) -> true
+  const nSame = makeEl("math-block", 0);
+  const resDouble = await runInspect(w1, nSame);
+  assert.equal(resDouble.visual.doubleRenderDetected, true);
 });
