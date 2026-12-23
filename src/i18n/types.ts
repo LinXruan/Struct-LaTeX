@@ -22,10 +22,14 @@ export interface I18nMessages {
   "val.regexEmptyReplace": string;
   "val.regexInvalidFlags": string;
   "val.regexSyntax": string;
+  "val.regexUnsafe": string;
   "val.jsEmptyName": string;
   "val.jsEmptyCode": string;
   "val.jsSyntax": string;
+  "val.jsSlowCircuitBreak": string;
   "val.invalidStringField": string;
+  "val.invalidBooleanField": string;
+  "val.invalidGuards": string;
   "val.fileRoot": string;
   "val.fileVersion": string;
   "val.fileRulesArray": string;

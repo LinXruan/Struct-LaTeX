@@ -3,6 +3,7 @@ import { Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
+import { InputRuleHelpers } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import { resolveStructuralDelete } from "../parser/deleteResolver";
 import { createKeybindHijackExtension } from "./keybindHijack";
@@ -24,6 +25,7 @@ export interface SmartBackspaceOptions {
   isEnabled?: () => boolean;
   getKeybind?: () => string;
   getTriggerRules?: () => readonly CompiledTriggerRule[];
+  getHelpers?: () => InputRuleHelpers | null;
   getParseAmbiguousBars?: () => boolean;
   isMac?: boolean;
   onJsError?: TriggerJsErrorReporter;

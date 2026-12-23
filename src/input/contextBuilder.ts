@@ -1,5 +1,4 @@
-import { isTextModeCommand } from "../parser/commandTable";
-import { tokenizeMath } from "../parser/tokenizer";
+import { isInsideUnclosedNonMathScope, tokenizeMath } from "../parser/tokenizer";
 import { LatexObject, MathTree, Slot } from "../parser/types";
 import { isCommandPrefix, isKnownCommand } from "./commandCatalog";
 import { InputRuleContext, InputRuleHelpers } from "./types";
@@ -95,39 +94,18 @@ function findPrevObject(list: readonly LatexObject[], relPos: number): LatexObje
   return prev;
 }
 
-function isInTextModeSlot(before: string, tree: MathTree | null, relPos: number): boolean {
+function isInNonMathSlot(before: string, tree: MathTree | null, relPos: number): boolean {
   if (tree) {
     for (const obj of tree.allObjects) {
       if (obj.kind !== "bracket") continue;
       for (const slot of obj.slots) {
-        if (slot.mode === "text" && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
+        if (slot.mode !== "math" && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
           return true;
         }
       }
     }
   }
-
-  const tokens = tokenizeMath(before);
-  const stack: boolean[] = [];
-  let expectingBrace = false;
-  for (const tok of tokens) {
-    if (expectingBrace) {
-      if (tok.kind === "whitespace") continue;
-      expectingBrace = false;
-      if (tok.kind === "brace_open") {
-        stack.push(true);
-        continue;
-      }
-    }
-    if (tok.kind === "command" && isTextModeCommand(tok.text)) {
-      expectingBrace = true;
-    } else if (tok.kind === "brace_open") {
-      stack.push(false);
-    } else if (tok.kind === "brace_close") {
-      stack.pop();
-    }
-  }
-  return stack.some(Boolean);
+  return isInsideUnclosedNonMathScope(before);
 }
 
 const UNESCAPED_CMD_TAIL_RE = /(?:^|[^\\])(?:\\\\)*\\([a-zA-Z]*)$/;
@@ -196,7 +174,7 @@ export function buildRuleContext(params: ContextBuildParams): InputRuleContext {
     inMath,
     inBlockMath,
     inCode,
-    inTextMode: inMath ? isInTextModeSlot(before, tree, relPos) : false,
+    inTextMode: inMath ? isInNonMathSlot(before, tree, relPos) : false,
     inCommandTyping: inMath ? isTypingCommand(before, key) : false,
     inEnvName: inMath ? isTypingEnvName(before) : false,
     tree,

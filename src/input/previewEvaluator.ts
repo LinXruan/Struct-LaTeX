@@ -3,16 +3,35 @@ import { buildMathTree } from "../parser/builder";
 import { MathParseOptions } from "../parser/types";
 import { buildRuleContext, expandTemplate, splitLastCodePoint } from "./contextBuilder";
 import { convertOutputDialect } from "./dialectConverter";
-import { buildRuleHelpers } from "./ruleCompiler";
-import { expandRegexReplacement } from "./ruleEngine";
-import { InputRule, InputRuleHelpers, JsRuleFn, OutputDialect, RulePreviewResult } from "./types";
-import { compileJsCallback, formatErrorMessage, sanitizeJsRuleAction, validateRule } from "./validation";
+import { buildRuleHelpers, compileValidatedRule } from "./ruleCompiler";
+import { evaluateSingleRule, expandRegexReplacement } from "./ruleEngine";
+import { InputRule, InputRuleHelpers, OutputDialect, RulePreviewResult } from "./types";
+import { validateRule } from "./validation";
+
+function fillEmptyBraces(tex: string): string {
+  let out = "";
+  let i = 0;
+  while (i < tex.length) {
+    if (tex[i] === "{" && tex[i + 1] === "}") {
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && tex[j] === "\\"; j--) backslashes++;
+      if (backslashes % 2 === 0) {
+        out += "{\\square}";
+        i += 2;
+        continue;
+      }
+    }
+    out += tex[i];
+    i++;
+  }
+  return out;
+}
 
 function formatTexForMathJax(rawTex: string): string {
   let tex = rawTex.trim();
   if (!tex) return "\\square";
 
-  tex = tex.replace(/(^|[^\\])((?:\\\\)*)\{\}/g, "$1$2{\\square}");
+  tex = fillEmptyBraces(tex);
   tex = tex.replace(/\[(\s*)\]/g, "[\\square]");
   tex = tex.replace(/_\{=\}/g, "_{\\square=}");
 
@@ -77,7 +96,6 @@ function toCanonicalLatex(
   dialect: OutputDialect
 ): string {
   if (rule.skipDialect || !inMath) return convertedText;
-  // Already normalized to canonical LaTeX when dialect is "latex"
   if (dialect === "latex") return convertedText;
   return convertOutputDialect(rawSource, rawSource.length, "latex").insert;
 }
@@ -102,7 +120,7 @@ export interface RulePreviewOptions extends MathParseOptions {
 
 /**
  * Computes the MathJax preview TeX and dialect-converted output string for any rule.
- * Used both by the Settings UI MathJax preview and automated smoke tests.
+ * Reuses `ruleEngine`'s exact guard & evaluation pipeline for regex/JS sample previews.
  */
 export function evaluateRulePreview(
   rule: InputRule,
@@ -118,7 +136,8 @@ export function evaluateRulePreview(
 
   if (typeof rule.preview === "string" && rule.preview.trim().length > 0) {
     const rawOutput = toDialectOutput(rule.preview, rule.preview.length, rule, inMath, dialect).insert;
-    return { tex: rule.preview, rawOutput };
+    const canonical = toCanonicalLatex(rule.preview, rawOutput, rule, inMath, dialect);
+    return { tex: formatTexForMathJax(canonical), rawOutput };
   }
 
   if (rule.type === "text") {
@@ -131,19 +150,9 @@ export function evaluateRulePreview(
     };
   }
 
-  if (rule.type === "regex") {
-    let rawExpanded: string;
-    if (rule.trigger.length > 0 && typeof rule.exampleInput === "string" && rule.exampleInput.length > 0) {
-      const re = new RegExp(`(?:${rule.trigger})$`, rule.flags ?? "");
-      const m = re.exec(rule.exampleInput);
-      if (!m || m[0].length === 0) {
-        return { tex: "", rawOutput: "", error: t("preview.regexMismatch", { sample: rule.exampleInput }) };
-      }
-      rawExpanded = expandRegexReplacement(rule.replacement, m).insert;
-    } else {
-      rawExpanded = expandRegexReplacement(rule.replacement, ["", "x", "n", "k"]).insert;
-    }
-
+  const sample = typeof rule.exampleInput === "string" ? rule.exampleInput : "";
+  if (rule.type === "regex" && (rule.trigger.length === 0 || sample.length === 0)) {
+    const rawExpanded = expandRegexReplacement(rule.replacement, ["", "x", "n", "k"]).insert;
     const converted = toDialectOutput(rawExpanded, rawExpanded.length, rule, inMath, dialect).insert;
     const canonical = toCanonicalLatex(rawExpanded, converted, rule, inMath, dialect);
     return {
@@ -152,45 +161,55 @@ export function evaluateRulePreview(
     };
   }
 
-  const sample = typeof rule.exampleInput === "string" ? rule.exampleInput : "";
-  if (sample.length === 0) {
+  if (rule.type === "js" && sample.length === 0) {
     return { tex: "\\text{JS}", rawOutput: t("preview.jsNoSample") };
   }
 
-  try {
-    const fn = compileJsCallback<JsRuleFn>(rule.code);
-    const isAuto = rule.triggerMode === "auto";
-    const { before, key } = isAuto ? splitLastCodePoint(sample) : { before: sample, key: "" };
-    const effectiveHelpers =
-      options?.helpers ?? (options?.allRules ? buildRuleHelpers(options.allRules) : null);
-    const tree = inMath
-      ? buildMathTree(before, { parseAmbiguousBars: options?.parseAmbiguousBars ?? true })
-      : null;
-    const ctx = buildRuleContext({
-      key,
-      before,
-      after: "",
-      inMath,
-      inBlockMath: false,
-      inCode: false,
-      tree,
-      relPos: before.length,
-      helpers: effectiveHelpers,
-    });
-    const res = sanitizeJsRuleAction(fn(ctx), ctx.text.length, ctx.after.length);
-    if (!res) {
-      return { tex: "", rawOutput: "", error: t("preview.jsReturnedNull", { sample }) };
+  const isAuto = rule.triggerMode === "auto";
+  const { before, key } = isAuto ? splitLastCodePoint(sample) : { before: sample, key: "" };
+  const effectiveHelpers =
+    options?.helpers ?? (options?.allRules ? buildRuleHelpers(options.allRules) : null);
+  const tree = inMath
+    ? buildMathTree(before, { parseAmbiguousBars: options?.parseAmbiguousBars ?? true })
+    : null;
+  const ctx = buildRuleContext({
+    key,
+    before,
+    after: "",
+    inMath,
+    inBlockMath: false,
+    inCode: false,
+    tree,
+    relPos: before.length,
+    helpers: effectiveHelpers,
+  });
+
+  let jsError: string | undefined;
+  const compiled = compileValidatedRule(rule);
+  const evaluated = evaluateSingleRule(
+    compiled,
+    ctx,
+    dialect,
+    rule.triggerMode === "hotkey",
+    (_, msg) => {
+      jsError = msg;
     }
-    const prefixKeep = sample.slice(0, Math.max(0, sample.length - res.replaceLength));
-    const finalInsert = toDialectOutput(res.insert, res.cursorOffset, rule, inMath, dialect).insert;
-    const combinedRaw = prefixKeep + res.insert;
-    const combinedFinal = prefixKeep + finalInsert;
-    const canonical = toCanonicalLatex(combinedRaw, combinedFinal, rule, inMath, dialect);
-    return {
-      tex: formatTexForMathJax(canonical),
-      rawOutput: combinedFinal,
-    };
-  } catch (err) {
-    return { tex: "", rawOutput: "", error: formatErrorMessage(err) };
+  );
+
+  if (jsError) {
+    return { tex: "", rawOutput: "", error: jsError };
   }
+  if (!evaluated) {
+    const keyName = rule.type === "regex" ? "preview.regexMismatch" : "preview.jsReturnedNull";
+    return { tex: "", rawOutput: "", error: t(keyName, { sample }) };
+  }
+
+  const prefixKeep = sample.slice(0, Math.max(0, sample.length - evaluated.rawAction.replaceLength));
+  const combinedRaw = prefixKeep + evaluated.rawAction.insert;
+  const combinedFinal = prefixKeep + evaluated.finalAction.insert;
+  const canonical = toCanonicalLatex(combinedRaw, combinedFinal, rule, inMath, dialect);
+  return {
+    tex: formatTexForMathJax(canonical),
+    rawOutput: combinedFinal,
+  };
 }

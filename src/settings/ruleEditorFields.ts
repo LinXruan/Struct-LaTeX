@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { keyboardEventToCombo } from "../input/keybindUtils";
 import { TriggerRule } from "../input/triggerTypes";
 import { InputRule, RuleGuardOptions } from "../input/types";
+import { isRecord } from "../input/validation";
 import { attachKeyRecorder } from "./ruleInlinePanels";
 
 export function renderKeybindFields(container: HTMLElement, draft: InputRule): () => void {
@@ -95,7 +96,7 @@ export function renderGuardsFields(
 ): void {
   const details = container.createEl("details", { cls: "struct-latex-guards-details" });
   details.createEl("summary", { text: t("fields.guards.summary") });
-  if (!draft.guards) draft.guards = {};
+  if (!isRecord(draft.guards)) draft.guards = {};
   const guards: RuleGuardOptions = draft.guards;
   const isMath = draft.scope === "math";
 
@@ -156,7 +157,7 @@ export function renderTriggerGuardsFields(
 ): void {
   const details = container.createEl("details", { cls: "struct-latex-guards-details" });
   details.createEl("summary", { text: t("fields.guards.summary") });
-  if (!draft.guards) draft.guards = {};
+  if (!isRecord(draft.guards)) draft.guards = {};
   const guards: RuleGuardOptions = draft.guards;
 
   new Setting(details)

@@ -9,7 +9,7 @@ import {
   OutputDialect,
   ResolvedRuleAction,
 } from "./types";
-import { formatErrorMessage, sanitizeJsRuleAction } from "./validation";
+import { runGuardedJsCallback, sanitizeJsRuleAction } from "./validation";
 
 export { evaluateRulePreview } from "./previewEvaluator";
 export type { RulePreviewOptions } from "./previewEvaluator";
@@ -143,12 +143,9 @@ function resolveRawRuleAction(
     return { replaceLength: match[0].length, deleteAfter: 0, ...expanded };
   }
 
-  try {
-    return sanitizeJsRuleAction(compiled.fn(ctx), ctx.text.length, ctx.after.length);
-  } catch (err) {
-    onJsError?.(compiled.rule, formatErrorMessage(err));
-    return null;
-  }
+  const res = runGuardedJsCallback(compiled.fn, ctx, (msg) => onJsError?.(compiled.rule, msg));
+  if (!res.ok) return null;
+  return sanitizeJsRuleAction(res.value, res.ctx.text.length, res.ctx.after.length);
 }
 
 function evaluateCompiledRule(
@@ -184,6 +181,25 @@ function finalizeDialect(
     ...action,
     insert: converted.insert,
     cursorOffset: converted.cursorOffset,
+  };
+}
+
+/**
+ * Evaluates a single compiled rule against `ctx`, returning both raw and dialect-converted actions.
+ * Shared directly by `previewEvaluator` so previews honor 100% of runtime guards.
+ */
+export function evaluateSingleRule(
+  compiled: CompiledRule,
+  ctx: InputRuleContext,
+  dialect: OutputDialect,
+  allowEmptyTrigger: boolean,
+  onJsError?: JsErrorReporter
+): { rawAction: ResolvedRuleAction; finalAction: ResolvedRuleAction } | null {
+  const rawAction = evaluateCompiledRule(compiled, ctx, allowEmptyTrigger, onJsError);
+  if (!rawAction) return null;
+  return {
+    rawAction,
+    finalAction: finalizeDialect(compiled.rule, rawAction, ctx, dialect),
   };
 }
 

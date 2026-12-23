@@ -3,13 +3,22 @@ import { JsInputRule } from "./types";
 const MATH_DELIM_CODE = `if (ctx.inCode) return null;
 if (ctx.key !== "$" && ctx.key !== "￥") return null;
 
+function hasOddBackslashesBefore(str, idx) {
+  var bs = 0;
+  for (var i = idx - 1; i >= 0 && str[i] === "\\\\"; i--) bs++;
+  return bs % 2 === 1;
+}
+
 // Ignore escaped \\$ or \\￥
-var bs = 0;
-for (var i = ctx.before.length - 1; i >= 0 && ctx.before[i] === "\\\\"; i--) bs++;
-if (bs % 2 === 1) return null;
+if (hasOddBackslashesBefore(ctx.before, ctx.before.length)) return null;
 
 // Empty inline $|$ (either recognized by syntaxTree with empty tree, or unparsed odd $) upgrades to $$...$$
-var isSingleBefore = ctx.before.endsWith("$") && !ctx.before.endsWith("$$");
+var lastIdx = ctx.before.length - 1;
+var isSingleBefore =
+  lastIdx >= 0 &&
+  ctx.before[lastIdx] === "$" &&
+  !hasOddBackslashesBefore(ctx.before, lastIdx) &&
+  !(lastIdx >= 1 && ctx.before[lastIdx - 1] === "$" && !hasOddBackslashesBefore(ctx.before, lastIdx - 1));
 var isSingleAfter = ctx.after.startsWith("$") && !ctx.after.startsWith("$$");
 if (!ctx.inBlockMath && isSingleBefore && isSingleAfter) {
   var isEmptyMathPair = ctx.inMath

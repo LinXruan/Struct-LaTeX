@@ -58,8 +58,8 @@ const REGEX_CHAIN_ARROW_RULES: RegexInputRule[] = [
     "rx-chain-leftrightarrow",
     "箭头",
     "链式双向箭头 (<->)",
-    "(?:\\\\leftarrow|←)>",
-    "\\leftrightarrow",
+    "(^|[^\\\\])((?:\\\\\\\\)*)(?:\\\\leftarrow|←)>",
+    "$1$2\\leftrightarrow",
     "\\leftarrow>",
     { excludeInCommand: false }
   ),
@@ -67,8 +67,8 @@ const REGEX_CHAIN_ARROW_RULES: RegexInputRule[] = [
     "rx-chain-iff",
     "箭头",
     "链式双向等价 (<=>)",
-    "(?:\\\\le|≤)>",
-    "\\Leftrightarrow",
+    "(^|[^\\\\])((?:\\\\\\\\)*)(?:\\\\le|≤)>",
+    "$1$2\\Leftrightarrow",
     "\\le>",
     { excludeInCommand: false }
   ),
@@ -76,8 +76,8 @@ const REGEX_CHAIN_ARROW_RULES: RegexInputRule[] = [
     "rx-chain-Leftarrow",
     "箭头",
     "链式左推出 (<==)",
-    "(?:\\\\le|≤)=",
-    "\\Leftarrow",
+    "(^|[^\\\\])((?:\\\\\\\\)*)(?:\\\\le|≤)=",
+    "$1$2\\Leftarrow",
     "\\le=",
     { excludeInCommand: false }
   ),

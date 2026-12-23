@@ -3,6 +3,7 @@ import { ChangeSpec, EditorState, Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
+import { InputRuleHelpers } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
@@ -25,6 +26,7 @@ export interface SmartJumpOptions {
   isEnabled?: () => boolean;
   getKeybind?: () => string;
   getTriggerRules?: () => readonly CompiledTriggerRule[];
+  getHelpers?: () => InputRuleHelpers | null;
   getParseAmbiguousBars?: () => boolean;
   isMac?: boolean;
   onJsError?: TriggerJsErrorReporter;

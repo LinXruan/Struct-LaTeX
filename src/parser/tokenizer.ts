@@ -550,3 +550,15 @@ export function tokenizeMath(src: string): Token[] {
 
   return tokens;
 }
+
+/**
+ * Returns true when `src` ends inside an unclosed `"text"` or `"raw"` command argument slot
+ * (such as `\text{...`, `\href{...`, `\label{...`, or `\textcolor[RGB]{...`).
+ */
+export function isInsideUnclosedNonMathScope(src: string): boolean {
+  const scope = new NonMathScopeTracker();
+  for (const tok of tokenizeMath(src)) {
+    scope.onToken(tok);
+  }
+  return scope.inNonMathScope;
+}

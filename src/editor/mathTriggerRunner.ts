@@ -7,6 +7,7 @@ import {
   TriggerJsErrorReporter,
   TriggerMatchResult,
 } from "../input/triggerTypes";
+import { InputRuleHelpers } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import {
   AnalyzedMathBlock,
@@ -17,6 +18,7 @@ import {
 export interface MathTriggerEvaluationOptions {
   isEnabled?: () => boolean;
   getTriggerRules?: () => readonly CompiledTriggerRule[];
+  getHelpers?: () => InputRuleHelpers | null;
   getParseAmbiguousBars?: () => boolean;
   onJsError?: TriggerJsErrorReporter;
 }
@@ -74,6 +76,7 @@ function evaluateMathTriggersForState(
     inCode: false,
     tree: effectiveTree,
     relPos: effectiveRelPos,
+    helpers: options.getHelpers?.() ?? null,
   });
 
   const matches = evaluateTriggerRules(compiled, ctx, options.onJsError);

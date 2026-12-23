@@ -42,7 +42,7 @@ export interface CompiledRuleSet {
   compileErrors: string[];
 }
 
-function compileValidatedRule(rule: InputRule): CompiledRule {
+export function compileValidatedRule(rule: InputRule): CompiledRule {
   if (rule.type === "text") {
     const trigger = rule.trigger;
     return {
@@ -67,7 +67,9 @@ function collectRuleHelpers(
 ): InputRuleHelpers | null {
   const harvestedCommands: string[] = [];
   for (const rule of rules) {
-    if (!rule.enabled || (rule.type !== "text" && rule.type !== "regex")) continue;
+    if (!rule.enabled || rule.scope === "text" || (rule.type !== "text" && rule.type !== "regex")) {
+      continue;
+    }
     if (!skipValidation && !validateRule(rule).valid) continue;
     for (const cmd of extractLatexCommands(rule.replacement)) {
       harvestedCommands.push(cmd);

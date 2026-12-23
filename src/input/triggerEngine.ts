@@ -13,10 +13,16 @@ import {
   TriggerMatchResult,
   TriggerRule,
 } from "./triggerTypes";
-import { InputRuleContext, ValidationResult } from "./types";
-import { compileJsCallback, formatErrorMessage, hasUniqueValidRegexFlags, isRecord } from "./validation";
-
-const VALID_TYPES = new Set(["text", "regex", "js"]);
+import { InputRuleContext, InputRuleHelpers, ValidationResult } from "./types";
+import {
+  compileJsCallback,
+  formatErrorMessage,
+  isRecord,
+  runGuardedJsCallback,
+  sanitizeGuards,
+  validateCommonRuleFields,
+  validateRegexTrigger,
+} from "./validation";
 
 function isNonNegFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -34,17 +40,18 @@ export function createDefaultTriggerFile(): TriggerFileData {
 }
 
 export function cloneTriggerRule<T extends TriggerRule>(rule: T): T {
-  return JSON.parse(JSON.stringify(rule)) as T;
+  const copy = JSON.parse(JSON.stringify(rule)) as T;
+  const cleanGuards = sanitizeGuards(copy.guards);
+  if (cleanGuards) copy.guards = cleanGuards;
+  else delete copy.guards;
+  return copy;
 }
 
 export function validateTriggerRule(raw: unknown): ValidationResult {
   const errors: string[] = [];
   if (!isRecord(raw)) return { valid: false, errors: [t("val.ruleObject")] };
 
-  if (typeof raw.id !== "string" || raw.id.trim().length === 0) errors.push(t("val.missingId"));
-  if (typeof raw.type !== "string" || !VALID_TYPES.has(raw.type)) errors.push(t("val.invalidType"));
-
-  if (raw.exampleInput !== undefined && typeof raw.exampleInput !== "string") errors.push(t("val.invalidStringField", { field: "exampleInput" }));
+  validateCommonRuleFields(raw, errors);
 
   const type = raw.type;
   if (type === "text") {
@@ -55,15 +62,7 @@ export function validateTriggerRule(raw: unknown): ValidationResult {
     const flags = raw.flags === undefined ? "" : raw.flags;
     if (trigger === null) errors.push(t("val.invalidStringField", { field: "trigger" }));
     else if (trigger.length === 0) errors.push(t("val.regexEmptyTrigger"));
-    if (typeof flags !== "string" || !hasUniqueValidRegexFlags(flags)) {
-      errors.push(t("val.regexInvalidFlags"));
-    } else if (trigger !== null) {
-      try {
-        new RegExp(`(?:${trigger})$`, flags);
-      } catch (err) {
-        errors.push(t("val.regexSyntax", { msg: formatErrorMessage(err) }));
-      }
-    }
+    validateRegexTrigger(trigger, flags, errors);
   } else if (type === "js") {
     const name = typeof raw.name === "string" ? raw.name : "";
     const code = typeof raw.code === "string" ? raw.code : "";
@@ -172,26 +171,23 @@ function resolveRawTriggerAction(
     return { replaceLength: match[0].length, deleteAfter: 0 };
   }
 
-  try {
-    const raw = compiled.fn(ctx);
-    if (raw === null || raw === undefined || raw === false) return null;
-    if (typeof raw === "number") {
-      if (!isNonNegFinite(raw)) return null;
-      return { replaceLength: Math.max(0, Math.min(Math.floor(raw), ctx.text.length)), deleteAfter: 0 };
-    }
-    if (isRecord(raw) && isNonNegFinite(raw.replaceLength)) {
-      if (raw.deleteAfter !== undefined && !isNonNegFinite(raw.deleteAfter)) return null;
-      const del = raw.deleteAfter === undefined ? 0 : Math.min(Math.floor(raw.deleteAfter), ctx.after.length);
-      return {
-        replaceLength: Math.max(0, Math.min(Math.floor(raw.replaceLength), ctx.text.length)),
-        deleteAfter: Math.max(0, del),
-      };
-    }
-    return null;
-  } catch (err) {
-    onJsError?.(compiled.rule, formatErrorMessage(err));
-    return null;
+  const res = runGuardedJsCallback(compiled.fn, ctx, (msg) => onJsError?.(compiled.rule, msg));
+  if (!res.ok) return null;
+  const raw = res.value;
+  if (raw === null || raw === undefined || raw === false) return null;
+  if (typeof raw === "number") {
+    if (!isNonNegFinite(raw)) return null;
+    return { replaceLength: Math.max(0, Math.min(Math.floor(raw), res.ctx.text.length)), deleteAfter: 0 };
   }
+  if (isRecord(raw) && isNonNegFinite(raw.replaceLength)) {
+    if (raw.deleteAfter !== undefined && !isNonNegFinite(raw.deleteAfter)) return null;
+    const del = raw.deleteAfter === undefined ? 0 : Math.min(Math.floor(raw.deleteAfter), res.ctx.after.length);
+    return {
+      replaceLength: Math.max(0, Math.min(Math.floor(raw.replaceLength), res.ctx.text.length)),
+      deleteAfter: Math.max(0, del),
+    };
+  }
+  return null;
 }
 
 function evaluateSingleTriggerRule(
@@ -227,7 +223,8 @@ export function evaluateTriggerRules(
 
 export function evaluateTriggerPreview(
   rule: TriggerRule,
-  parseAmbiguousBars = true
+  parseAmbiguousBars = true,
+  helpers: InputRuleHelpers | null = null
 ): { matched: boolean; summary: string; error?: string } {
   const val = validateTriggerRule(rule);
   if (!val.valid) return { matched: false, summary: "", error: val.errors[0] };
@@ -247,6 +244,7 @@ export function evaluateTriggerPreview(
     inCode: false,
     tree,
     relPos: before.length,
+    helpers,
   });
 
   let jsErr: string | undefined;
