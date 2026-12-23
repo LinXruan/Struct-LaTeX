@@ -115,7 +115,7 @@ function collectBracelessEdits(
       }
       for (let s = 0; s < obj.slots.length; s++) {
         const slot = obj.slots[s];
-        if (slot.textMode || slot.raw) continue;
+        if (slot.mode !== "math") continue;
         collectBracelessEdits(slot.children, source, relPos, deferUnknown, out);
       }
       continue;
@@ -212,7 +212,7 @@ function checkPosInTextOrRaw(objects: readonly LatexObject[], relPos: number): b
     for (let s = 0; s < obj.slots.length; s++) {
       const slot = obj.slots[s];
       if (relPos < slot.bodyFrom || relPos > slot.bodyTo) continue;
-      if (slot.textMode || slot.raw) return true;
+      if (slot.mode !== "math") return true;
       return checkPosInTextOrRaw(slot.children, relPos);
     }
   }

@@ -257,4 +257,16 @@ describe("Auto Delim Sizing Resolver — Auto-Shrink, Nesting & Safety Guards", 
       "\\left\n( a \\middle\n| b \\right\n)▮"
     );
   });
+
+  it("[P-06] recognizes braceless tall commands and sized delimiters in both expand and shrink", () => {
+    assert.equal(runAutoShrink("\\left(\\frac12▮\\right)"), "\\left(\\frac12▮\\right)");
+    assert.equal(runAutoShrink("\\left(\\binom nk▮\\right)"), "\\left(\\binom nk▮\\right)");
+    assert.equal(runAutoShrink("\\left(\\overset ab▮\\right)"), "\\left(\\overset ab▮\\right)");
+    assert.equal(runAutoShrink("\\left( a \\Bigm| b▮ \\right)"), "\\left( a \\Bigm| b▮ \\right)");
+    assert.equal(runAutoShrink("\\left( a \\big| b▮ \\right)"), "\\left( a \\big| b▮ \\right)");
+
+    assert.equal(runAutoParen("(\\frac12▮)"), "\\left(\\frac12▮\\right)");
+    assert.equal(runAutoParen("(\\binom nk▮)"), "\\left(\\binom nk▮\\right)");
+    assert.equal(runAutoParen("(a \\Bigm| b▮)"), "\\left(a \\Bigm| b▮\\right)");
+  });
 });

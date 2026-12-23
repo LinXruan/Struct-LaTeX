@@ -2,6 +2,7 @@ import {
   ALIGN_BREAK_RELATIONS,
   COMMAND_DELIMS,
   COMMAND_SIGNATURES,
+  CommandSignature,
   SINGLE_CHAR_DELIMS,
   SIZED_DELIM_PREFIXES,
 } from "./commandTable";
@@ -25,6 +26,7 @@ export type TokenKind =
   | "align_break"
   | "command"
   | "whitespace"
+  | "comment"
   | "atom";
 
 export interface Token {
@@ -103,6 +105,11 @@ function skipWhitespace(src: string, idx: number): number {
   return i;
 }
 
+export function codePointStep(src: string, idx: number): number {
+  const code = src.codePointAt(idx);
+  return code !== undefined && code > 0xffff ? 2 : 1;
+}
+
 function readControlSequence(src: string, start: number): { end: number; text: string } {
   const next = start + 1;
   if (next >= src.length) return { end: next, text: "\\" };
@@ -111,7 +118,11 @@ function readControlSequence(src: string, start: number): { end: number; text: s
     while (i < src.length && isAsciiLetter(src[i])) i++;
     return { end: i, text: src.slice(start, i) };
   }
-  return { end: next + 1, text: src.slice(start, next + 1) };
+  if (src[next] === "\r" && src[next + 1] === "\n") {
+    return { end: next + 2, text: src.slice(start, next + 2) };
+  }
+  const step = codePointStep(src, next);
+  return { end: next + step, text: src.slice(start, next + step) };
 }
 
 const SIZED_NEUTRAL_OPEN_DELIMS = new Set([
@@ -248,8 +259,7 @@ function tryReadNotCompound(
     return null;
   }
 
-  const code = src.codePointAt(targetStart);
-  const step = code !== undefined && code > 0xffff ? 2 : 1;
+  const step = codePointStep(src, targetStart);
   return {
     kind: "command",
     from: cmdStart,
@@ -360,8 +370,131 @@ function readBackslashToken(src: string, start: number): Token {
   return { kind: "command", from: start, to: cs.end, text: cs.text };
 }
 
+interface NonMathScopeFrame {
+  readonly kind: "brace" | "bracket";
+  readonly isNonMath: boolean;
+  readonly resumeSig?: CommandSignature;
+  readonly resumeIdx?: number;
+}
+
+/**
+ * Lightweight signature-driven tracker that detects when the lexer is inside a `text` or `raw`
+ * command slot so `%` remains an ordinary text/raw atom instead of starting a LaTeX line comment.
+ */
+class NonMathScopeTracker {
+  private readonly stack: NonMathScopeFrame[] = [];
+  private nonMathDepth = 0;
+  private pendingSig: CommandSignature | null = null;
+  private pendingIdx = 0;
+  private starConsumed = false;
+
+  get inNonMathScope(): boolean {
+    return this.nonMathDepth > 0;
+  }
+
+  onToken(tok: Token): void {
+    if (tok.kind === "whitespace" || tok.kind === "comment") return;
+
+    if (tok.kind === "command") {
+      const sig = COMMAND_SIGNATURES.get(tok.text);
+      if (sig?.hasNonMathSlot) {
+        this.pendingSig = sig;
+        this.pendingIdx = 0;
+        this.starConsumed = false;
+      } else {
+        this.pendingSig = null;
+      }
+      return;
+    }
+
+    if (this.pendingSig?.allowStar && !this.starConsumed && tok.kind === "atom" && tok.text === "*") {
+      this.starConsumed = true;
+      return;
+    }
+
+    if (tok.kind === "bracket_open") {
+      const param = this.pendingSig?.params[this.pendingIdx];
+      if (this.pendingSig && param?.kind === "bracket") {
+        const isNonMath = param.mode !== "math";
+        const nextIdx = this.pendingIdx + 1;
+        const hasMore = nextIdx < this.pendingSig.params.length;
+        this.stack.push({
+          kind: "bracket",
+          isNonMath,
+          resumeSig: hasMore ? this.pendingSig : undefined,
+          resumeIdx: hasMore ? nextIdx : undefined,
+        });
+        if (isNonMath) this.nonMathDepth++;
+        this.pendingSig = null;
+        return;
+      }
+      this.pendingSig = null;
+      return;
+    }
+
+    if (tok.kind === "bracket_close") {
+      this.pendingSig = null;
+      const top = this.stack[this.stack.length - 1];
+      if (top?.kind === "bracket") {
+        this.stack.pop();
+        if (top.isNonMath) this.nonMathDepth--;
+        this.pendingSig = top.resumeSig ?? null;
+        this.pendingIdx = top.resumeIdx ?? 0;
+        this.starConsumed = true;
+      }
+      return;
+    }
+
+    if (tok.kind === "brace_open") {
+      while (
+        this.pendingSig &&
+        this.pendingIdx < this.pendingSig.params.length &&
+        this.pendingSig.params[this.pendingIdx].optional &&
+        this.pendingSig.params[this.pendingIdx].kind === "bracket"
+      ) {
+        this.pendingIdx++;
+      }
+      const param = this.pendingSig?.params[this.pendingIdx];
+      if (this.pendingSig && param?.kind === "brace") {
+        const isNonMath = param.mode !== "math";
+        const nextIdx = this.pendingIdx + 1;
+        const hasMore = nextIdx < this.pendingSig.params.length;
+        this.stack.push({
+          kind: "brace",
+          isNonMath,
+          resumeSig: hasMore ? this.pendingSig : undefined,
+          resumeIdx: hasMore ? nextIdx : undefined,
+        });
+        if (isNonMath) this.nonMathDepth++;
+      } else {
+        this.stack.push({ kind: "brace", isNonMath: false });
+      }
+      this.pendingSig = null;
+      return;
+    }
+
+    if (tok.kind === "brace_close") {
+      this.pendingSig = null;
+      while (this.stack.length > 0) {
+        const top = this.stack.pop()!;
+        if (top.isNonMath) this.nonMathDepth--;
+        if (top.kind === "brace") {
+          this.pendingSig = top.resumeSig ?? null;
+          this.pendingIdx = top.resumeIdx ?? 0;
+          this.starConsumed = true;
+          break;
+        }
+      }
+      return;
+    }
+
+    this.pendingSig = null;
+  }
+}
+
 export function tokenizeMath(src: string): Token[] {
   const tokens: Token[] = [];
+  const scope = new NonMathScopeTracker();
   let i = 0;
 
   while (i < src.length) {
@@ -369,7 +502,16 @@ export function tokenizeMath(src: string): Token[] {
 
     if (isWhitespace(ch)) {
       const end = skipWhitespace(src, i);
-      tokens.push({ kind: "whitespace", from: i, to: end, text: src.slice(i, end) });
+      const tok: Token = { kind: "whitespace", from: i, to: end, text: src.slice(i, end) };
+      tokens.push(tok);
+      i = end;
+      continue;
+    }
+
+    if (ch === "%" && !scope.inNonMathScope) {
+      let end = i + 1;
+      while (end < src.length && src[end] !== "\n" && src[end] !== "\r") end++;
+      tokens.push({ kind: "comment", from: i, to: end, text: src.slice(i, end) });
       i = end;
       continue;
     }
@@ -377,13 +519,16 @@ export function tokenizeMath(src: string): Token[] {
     if (ch === "\\") {
       const tok = readBackslashToken(src, i);
       tokens.push(tok);
+      scope.onToken(tok);
       i = tok.to;
       continue;
     }
 
     const simpleKind = SINGLE_CHAR_TOKEN_KINDS.get(ch);
     if (simpleKind) {
-      tokens.push({ kind: simpleKind, from: i, to: i + 1, text: ch });
+      const tok: Token = { kind: simpleKind, from: i, to: i + 1, text: ch };
+      tokens.push(tok);
+      scope.onToken(tok);
       i++;
       continue;
     }
@@ -391,13 +536,15 @@ export function tokenizeMath(src: string): Token[] {
     const delim = classifyDelimiter(ch, i, i + 1);
     if (delim) {
       tokens.push(delim);
+      scope.onToken(delim);
       i++;
       continue;
     }
 
-    const code = src.codePointAt(i);
-    const step = code !== undefined && code > 0xffff ? 2 : 1;
-    tokens.push({ kind: "atom", from: i, to: i + step, text: src.slice(i, i + step) });
+    const step = codePointStep(src, i);
+    const tok: Token = { kind: "atom", from: i, to: i + step, text: src.slice(i, i + step) };
+    tokens.push(tok);
+    scope.onToken(tok);
     i += step;
   }
 

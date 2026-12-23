@@ -41,44 +41,61 @@ const PREVIEW_WRAPPERS: ReadonlyArray<readonly [string, string]> = [
   ["x_{", "}"],
 ];
 
-function walkObjects(
-  objects: readonly LatexObject[],
-  depth: number,
-  out: RainbowBracketSpan[]
-): void {
-  for (const obj of objects) {
+type RainbowTask =
+  | { kind: "list"; objects: readonly LatexObject[]; idx: number; depth: number }
+  | { kind: "span"; from: number; to: number; depth: number };
+
+/**
+ * Collects strictly ascending, non-overlapping rainbow bracket delimiter spans
+ * from `tree` in O(N) iterative time (zero recursion). Environments are transparent
+ * to nesting depth, and unmatched delimiters (already degraded to atoms) are omitted.
+ */
+export function collectRainbowBracketSpans(tree: MathTree): RainbowBracketSpan[] {
+  const spans: RainbowBracketSpan[] = [];
+  const stack: RainbowTask[] = [{ kind: "list", objects: tree.roots, idx: 0, depth: 0 }];
+
+  while (stack.length > 0) {
+    const task = stack[stack.length - 1];
+
+    if (task.kind === "span") {
+      stack.pop();
+      spans.push({ from: task.from, to: task.to, depth: task.depth });
+      continue;
+    }
+
+    if (task.idx >= task.objects.length) {
+      stack.pop();
+      continue;
+    }
+
+    const obj = task.objects[task.idx++];
     if (obj.kind !== "bracket") continue;
 
     // Environments do not receive rainbow coloring and do not increment nesting depth
     if (obj.subtype === "env") {
-      for (const slot of obj.slots) {
-        walkObjects(slot.children, depth, out);
+      for (let s = obj.slots.length - 1; s >= 0; s--) {
+        const slot = obj.slots[s];
+        if (slot.children.length > 0) {
+          stack.push({ kind: "list", objects: slot.children, idx: 0, depth: task.depth });
+        }
       }
       continue;
     }
 
-    for (const slot of obj.slots) {
-      if (slot.openCoreTo > slot.openFrom) {
-        out.push({ from: slot.openFrom, to: slot.openCoreTo, depth });
-      }
-      if (!slot.raw) {
-        walkObjects(slot.children, depth + 1, out);
-      }
+    for (let s = obj.slots.length - 1; s >= 0; s--) {
+      const slot = obj.slots[s];
       if (slot.closeTo > slot.bodyTo) {
-        out.push({ from: slot.bodyTo, to: slot.closeTo, depth });
+        stack.push({ kind: "span", from: slot.bodyTo, to: slot.closeTo, depth: task.depth });
+      }
+      if (slot.mode !== "raw" && slot.children.length > 0) {
+        stack.push({ kind: "list", objects: slot.children, idx: 0, depth: task.depth + 1 });
+      }
+      if (slot.openCoreTo > slot.openFrom) {
+        stack.push({ kind: "span", from: slot.openFrom, to: slot.openCoreTo, depth: task.depth });
       }
     }
   }
-}
 
-/**
- * Collects strictly ascending, non-overlapping rainbow bracket delimiter spans
- * from `tree` in O(N) time. Environments are transparent to nesting depth, and
- * unmatched delimiters (already degraded to atoms) are omitted automatically.
- */
-export function collectRainbowBracketSpans(tree: MathTree): RainbowBracketSpan[] {
-  const spans: RainbowBracketSpan[] = [];
-  walkObjects(tree.roots, 0, spans);
   return spans;
 }
 

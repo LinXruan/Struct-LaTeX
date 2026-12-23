@@ -11,21 +11,38 @@ import {
   resolveEnvHeader,
   skipWhitespaceTokens,
 } from "./objectFactory";
-import { BracketObject, BracketSubtype, LatexObject, Slot, SlotMode, TriggerRange } from "./types";
+import {
+  BracketObject,
+  BracketSubtype,
+  LatexObject,
+  resolveChildSlotMode,
+  Slot,
+  SlotMode,
+  TriggerRange,
+} from "./types";
 
-export type RangeBuilderFn = (
-  ctx: BuildContext,
-  startIdx: number,
-  endIdx: number,
-  parent: BracketObject | undefined,
-  textMode: boolean
-) => LatexObject[];
+export interface PendingSlotBuild {
+  slot: Slot;
+  bodyStartIdx: number;
+  closeIdx: number;
+  parent: BracketObject;
+}
+
+export interface BracketShellResult {
+  node: BracketObject;
+  pendingSlots: PendingSlotBuild[];
+}
+
+export interface CommandOrScriptShellResult {
+  node: LatexObject;
+  nextIdx: number;
+  pendingSlots: PendingSlotBuild[];
+}
 
 interface SlotDraft {
   slot: Slot;
   bodyStartIdx: number;
   closeIdx: number;
-  textMode: boolean;
 }
 
 function createSlotDraft(
@@ -37,11 +54,10 @@ function createSlotDraft(
   mode: SlotMode
 ): SlotDraft {
   const closeTok = ctx.tokens[closeIdx];
-  const textMode = mode === "text";
-  const raw = mode === "raw";
-  const bodyStartIdx = mode !== "math"
-    ? bodyCandidateIdx
-    : skipWhitespaceTokens(ctx.tokens, bodyCandidateIdx, closeIdx);
+  const bodyStartIdx =
+    mode !== "math"
+      ? bodyCandidateIdx
+      : skipWhitespaceTokens(ctx.tokens, bodyCandidateIdx, closeIdx);
   const bodyFrom =
     bodyStartIdx > bodyCandidateIdx ? ctx.tokens[bodyStartIdx - 1].to : openCoreTo;
 
@@ -53,12 +69,10 @@ function createSlotDraft(
       bodyTo: closeTok.from,
       closeTo: closeTok.to,
       children: [],
-      textMode,
-      ...(raw ? { raw: true } : {}),
+      mode,
     },
     bodyStartIdx,
     closeIdx,
-    textMode,
   };
 }
 
@@ -96,13 +110,27 @@ function makeBracketNode(
   return node;
 }
 
-export function buildEnvBracket(
+function draftsToPending(node: BracketObject, drafts: readonly SlotDraft[]): PendingSlotBuild[] {
+  const pending: PendingSlotBuild[] = [];
+  for (const draft of drafts) {
+    if (draft.slot.mode === "raw") continue;
+    pending.push({
+      slot: draft.slot,
+      bodyStartIdx: draft.bodyStartIdx,
+      closeIdx: draft.closeIdx,
+      parent: node,
+    });
+  }
+  return pending;
+}
+
+export function createEnvBracketShell(
   ctx: BuildContext,
   openIdx: number,
   closeIdx: number,
-  buildRange: RangeBuilderFn,
+  parentMode: SlotMode,
   parent?: BracketObject
-): BracketObject {
+): BracketShellResult {
   const openTok = ctx.tokens[openIdx];
   const closeTok = ctx.tokens[closeIdx];
   const envName = openTok.envName ?? "";
@@ -115,52 +143,46 @@ export function buildEnvBracket(
   );
 
   const openCoreTo = headerEndIdx > openIdx + 1 ? ctx.tokens[headerEndIdx - 1].to : openTok.to;
-  const draft = createSlotDraft(ctx, openTok.from, openCoreTo, headerEndIdx, closeIdx, "math");
+  const slotMode = resolveChildSlotMode(parentMode, "math");
+  const draft = createSlotDraft(ctx, openTok.from, openCoreTo, headerEndIdx, closeIdx, slotMode);
   const node = makeBracketNode(ctx, "env", openTok.from, closeTok.to, [draft.slot], parent, {
     name: envName,
     extraOpenTriggers: gapTriggers.length > 0 ? gapTriggers : undefined,
   });
 
-  draft.slot.children = buildRange(ctx, draft.bodyStartIdx, closeIdx, node, false);
-  return node;
+  return { node, pendingSlots: draftsToPending(node, [draft]) };
 }
 
-export function buildPairedBracket(
+export function createPairedBracketShell(
   ctx: BuildContext,
   openIdx: number,
   closeIdx: number,
   subtype: BracketSubtype,
-  buildRange: RangeBuilderFn,
-  parent?: BracketObject,
-  textMode = false
-): BracketObject {
+  parentMode: SlotMode,
+  parent?: BracketObject
+): BracketShellResult {
   const openTok = ctx.tokens[openIdx];
   const closeTok = ctx.tokens[closeIdx];
-  const draft = createSlotDraft(
-    ctx,
-    openTok.from,
-    openTok.to,
-    openIdx + 1,
-    closeIdx,
-    textMode ? "text" : "math"
-  );
+  const slotMode = resolveChildSlotMode(parentMode, "math");
+  const draft = createSlotDraft(ctx, openTok.from, openTok.to, openIdx + 1, closeIdx, slotMode);
   const node = makeBracketNode(ctx, subtype, openTok.from, closeTok.to, [draft.slot], parent);
 
-  draft.slot.children = buildRange(ctx, draft.bodyStartIdx, closeIdx, node, textMode);
-  return node;
+  return { node, pendingSlots: draftsToPending(node, [draft]) };
 }
 
-export function tryBuildCommandBracket(
+export function tryCreateCommandBracketShell(
   ctx: BuildContext,
   cmdIdx: number,
   endIdx: number,
-  buildRange: RangeBuilderFn,
+  parentMode: SlotMode,
   parent?: BracketObject
-): { node: BracketObject; nextIdx: number } | null {
+): { node: BracketObject; nextIdx: number; pendingSlots: PendingSlotBuild[] } | null {
   const cmdTok = ctx.tokens[cmdIdx];
   const sig = COMMAND_SIGNATURES.get(cmdTok.text);
   let slotRanges: MatchedCommandSlot[];
   let cursor: number;
+  let headTo = cmdTok.to;
+  let name = cmdTok.text;
 
   if (sig) {
     const matched = matchCommandSignatureSlots(
@@ -174,6 +196,8 @@ export function tryBuildCommandBracket(
     if (!matched || matched.slots.length === 0) return null;
     slotRanges = matched.slots;
     cursor = matched.nextIdx;
+    headTo = matched.headTo;
+    if (matched.starred) name = `${cmdTok.text}*`;
   } else {
     // Unknown command: only absorb an immediately adjacent `{...}` (never `[...]`)
     cursor = cmdIdx + 1;
@@ -194,7 +218,8 @@ export function tryBuildCommandBracket(
   const lastCloseTok = ctx.tokens[slotRanges[slotRanges.length - 1].closeIdx];
   const drafts = slotRanges.map((r) => {
     const openTok = ctx.tokens[r.openIdx];
-    return createSlotDraft(ctx, openTok.from, openTok.to, r.openIdx + 1, r.closeIdx, r.mode);
+    const resolvedMode = resolveChildSlotMode(parentMode, r.mode);
+    return createSlotDraft(ctx, openTok.from, openTok.to, r.openIdx + 1, r.closeIdx, resolvedMode);
   });
 
   const node = makeBracketNode(
@@ -204,23 +229,19 @@ export function tryBuildCommandBracket(
     lastCloseTok.to,
     drafts.map((d) => d.slot),
     parent,
-    { name: cmdTok.text, headTo: cmdTok.to }
+    { name, headTo }
   );
 
-  for (const draft of drafts) {
-    if (draft.slot.raw) continue;
-    draft.slot.children = buildRange(ctx, draft.bodyStartIdx, draft.closeIdx, node, draft.textMode);
-  }
-  return { node, nextIdx: cursor };
+  return { node, nextIdx: cursor, pendingSlots: draftsToPending(node, drafts) };
 }
 
-export function tryBuildScript(
+export function tryCreateScriptShell(
   ctx: BuildContext,
   opIdx: number,
   endIdx: number,
-  buildRange: RangeBuilderFn,
+  parentMode: SlotMode,
   parent?: BracketObject
-): { node: LatexObject; nextIdx: number } | null {
+): CommandOrScriptShellResult | null {
   const opTok = ctx.tokens[opIdx];
   const argIdx = skipWhitespaceTokens(ctx.tokens, opIdx + 1, endIdx);
   if (argIdx >= endIdx) return null;
@@ -231,20 +252,20 @@ export function tryBuildScript(
     const closeIdx = ctx.matches.get(argIdx);
     if (closeIdx === undefined || closeIdx >= endIdx) return null;
     const closeTok = ctx.tokens[closeIdx];
-    const draft = createSlotDraft(ctx, argTok.from, argTok.to, argIdx + 1, closeIdx, "math");
+    const slotMode = resolveChildSlotMode(parentMode, "math");
+    const draft = createSlotDraft(ctx, argTok.from, argTok.to, argIdx + 1, closeIdx, slotMode);
     const node = makeBracketNode(ctx, "script", opTok.from, closeTok.to, [draft.slot], parent, {
       name: opTok.text,
       headTo: opTok.to,
     });
-    draft.slot.children = buildRange(ctx, draft.bodyStartIdx, closeIdx, node, false);
-    return { node, nextIdx: closeIdx + 1 };
+    return { node, nextIdx: closeIdx + 1, pendingSlots: draftsToPending(node, [draft]) };
   }
 
   // Brace-less command bracket script (`a_\mathbb{R}`, `e^\frac{1}{2}`, `a_\sqrt{2}`)
   if (argTok.kind === "command" && !POSTFIX_MODIFIER_COMMANDS.has(argTok.text)) {
     const sig = COMMAND_SIGNATURES.get(argTok.text);
     if (sig && sig.mandatory > 0) {
-      const cmdBuilt = tryBuildCommandBracket(ctx, argIdx, endIdx, buildRange, undefined);
+      const cmdBuilt = tryCreateCommandBracketShell(ctx, argIdx, endIdx, parentMode, undefined);
       if (cmdBuilt) {
         const slot: Slot = {
           openFrom: opTok.to,
@@ -253,14 +274,14 @@ export function tryBuildScript(
           bodyTo: cmdBuilt.node.coreTo,
           closeTo: cmdBuilt.node.coreTo,
           children: [cmdBuilt.node],
-          textMode: false,
+          mode: resolveChildSlotMode(parentMode, "math"),
         };
         const node = makeBracketNode(ctx, "script", opTok.from, cmdBuilt.node.coreTo, [slot], parent, {
           name: opTok.text,
           headTo: opTok.to,
         });
         cmdBuilt.node.parent = node;
-        return { node, nextIdx: cmdBuilt.nextIdx };
+        return { node, nextIdx: cmdBuilt.nextIdx, pendingSlots: cmdBuilt.pendingSlots };
       }
     }
   }
@@ -278,7 +299,7 @@ export function tryBuildScript(
       ctx.source.slice(opTok.from, argTok.to),
       parent
     );
-    return { node: word, nextIdx: argIdx + 1 };
+    return { node: word, nextIdx: argIdx + 1, pendingSlots: [] };
   }
 
   return null;

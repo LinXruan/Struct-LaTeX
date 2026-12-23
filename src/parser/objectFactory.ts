@@ -3,7 +3,7 @@ import {
   ENV_MANDATORY_HEADER_ARGS,
   ENV_OPTIONAL_HEADER_ARGS,
 } from "./commandTable";
-import { Token } from "./tokenizer";
+import { codePointStep, Token } from "./tokenizer";
 import {
   AtomObject,
   BracketObject,
@@ -38,10 +38,13 @@ export interface MatchedCommandSlot {
 export interface CommandSlotMatch {
   slots: MatchedCommandSlot[];
   nextIdx: number;
+  headTo: number;
+  starred: boolean;
 }
 
 /**
  * Matches ordered parameter slots declared by `sig` starting immediately after `cmdIdx`.
+ * - Absorbs an optional `*` variant immediately after `cmdIdx` when `sig.allowStar` is true.
  * - When `strictMandatory` is true, returns `null` if any mandatory parameter is missing.
  * - When `strictMandatory` is false, stops at the first missing mandatory parameter and
  *   returns all matched slots so far.
@@ -56,6 +59,17 @@ export function matchCommandSignatureSlots(
 ): CommandSlotMatch | null {
   const slots: MatchedCommandSlot[] = [];
   let cursor = cmdIdx + 1;
+  let headTo = tokens[cmdIdx].to;
+  let starred = false;
+
+  if (sig.allowStar) {
+    const starPeek = skipWhitespaceTokens(tokens, cursor, endIdx);
+    if (starPeek < endIdx && tokens[starPeek].kind === "atom" && tokens[starPeek].text === "*") {
+      starred = true;
+      headTo = tokens[starPeek].to;
+      cursor = starPeek + 1;
+    }
+  }
 
   for (let p = 0; p < sig.params.length; p++) {
     const param = sig.params[p];
@@ -81,7 +95,7 @@ export function matchCommandSignatureSlots(
     break;
   }
 
-  return { slots, nextIdx: cursor };
+  return { slots, nextIdx: cursor, headTo, starred };
 }
 
 export interface EnvHeaderInfo {
@@ -189,8 +203,7 @@ export function emitDegradedAtoms(
   let last: LatexObject | undefined;
   let i = from;
   while (i < to) {
-    const code = ctx.source.codePointAt(i);
-    const step = code !== undefined && code > 0xffff ? 2 : 1;
+    const step = codePointStep(ctx.source, i);
     const atom = createAtom(ctx, i, i + step, ctx.source.slice(i, i + step), parent);
     out.push(atom);
     last = atom;

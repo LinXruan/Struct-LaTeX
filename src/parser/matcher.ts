@@ -3,17 +3,16 @@ import { matchCommandSignatureSlots, resolveEnvHeaderEndIdx } from "./objectFact
 import { Token } from "./tokenizer";
 import { MathParseOptions, TextSpan } from "./types";
 
-interface StrongFrame {
-  openIdx: number;
-  kind: "root" | "env" | "left" | "brace";
-  envName?: string;
-  weakStack: WeakEntry[];
-}
-
 interface WeakEntry {
   openIdx: number;
-  family: "paren_bracket" | "delim" | "sym";
-  pairKey?: string;
+  key: string;
+}
+
+interface StrongFrame {
+  openIdx: number;
+  key: string;
+  weakStack: WeakEntry[];
+  weakCounts: Map<string, number>;
 }
 
 export interface DelimiterMatchResult {
@@ -22,6 +21,16 @@ export interface DelimiterMatchResult {
 }
 
 const AMBIGUOUS_BAR_KEYS = new Set(["pipe", "unicode_norm"]);
+
+function incrementCount(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+function decrementCount(counts: Map<string, number>, key: string): void {
+  const next = (counts.get(key) ?? 0) - 1;
+  if (next <= 0) counts.delete(key);
+  else counts.set(key, next);
+}
 
 function resolvePass2AmbiguousBars(
   tokens: readonly Token[],
@@ -43,7 +52,12 @@ function resolvePass2AmbiguousBars(
     }
   };
 
-  const scanLevel = (startIdx: number, endIdx: number): void => {
+  const workStack: Array<{ startIdx: number; endIdx: number }> = [
+    { startIdx: 0, endIdx: tokens.length },
+  ];
+
+  while (workStack.length > 0) {
+    const { startIdx, endIdx } = workStack.pop()!;
     const pipeIndices: number[] = [];
     const normIndices: number[] = [];
     let i = startIdx;
@@ -57,7 +71,7 @@ function resolvePass2AmbiguousBars(
           tok.kind === "env_begin"
             ? resolveEnvHeaderEndIdx(source, tokens, matches, i, matchedClose)
             : i + 1;
-        scanLevel(innerStart, matchedClose);
+        workStack.push({ startIdx: innerStart, endIdx: matchedClose });
         i = matchedClose + 1;
         continue;
       }
@@ -75,7 +89,7 @@ function resolvePass2AmbiguousBars(
           if (matched) {
             for (const slot of matched.slots) {
               if (slot.mode === "math") {
-                scanLevel(slot.openIdx + 1, slot.closeIdx);
+                workStack.push({ startIdx: slot.openIdx + 1, endIdx: slot.closeIdx });
               }
             }
             i = matched.nextIdx;
@@ -94,20 +108,19 @@ function resolvePass2AmbiguousBars(
 
     applyEvenOrRecordOdd(pipeIndices);
     applyEvenOrRecordOdd(normIndices);
-  };
+  }
 
-  scanLevel(0, tokens.length);
   oddBarSpans.sort((a, b) => a.from - b.from);
   return oddBarSpans;
 }
 
 /**
- * Computes matching delimiter pairs (`openTokenIndex -> closeTokenIndex`) in O(N).
+ * Computes matching delimiter pairs (`openTokenIndex -> closeTokenIndex`) in guaranteed O(N).
  * - Strong scopes (`\begin...\end`, `\left...\right`, `{...}`) isolate weak delimiters.
+ * - Per-scope open-key count maps make unmatched closers O(1) skips (no quadratic stack rescan).
  * - Mixed `(...)` / `[...]` / `[...)` / `(...]` are allowed within the same strong scope.
- * - When `parseAmbiguousBars` is enabled, Pass 2 evaluates `|` and `∥` per closed bracket level:
- *   even occurrences pair sequentially without nesting, while odd occurrences stay plain atoms
- *   and are returned in `oddBarSpans`.
+ * - When `parseAmbiguousBars` is enabled, Pass 2 evaluates `|` and `∥` per closed bracket level
+ *   using an explicit work stack (zero recursion).
  */
 export function matchDelimiters(
   tokens: readonly Token[],
@@ -116,36 +129,44 @@ export function matchDelimiters(
 ): DelimiterMatchResult {
   const parseAmbiguousBars = options?.parseAmbiguousBars ?? true;
   const matches = new Map<number, number>();
-  const strongStack: StrongFrame[] = [{ openIdx: -1, kind: "root", weakStack: [] }];
+  const strongCounts = new Map<string, number>();
+  const strongStack: StrongFrame[] = [
+    { openIdx: -1, key: "root", weakStack: [], weakCounts: new Map() },
+  ];
 
   const topFrame = (): StrongFrame => strongStack[strongStack.length - 1];
 
-  const closeStrong = (
-    closeIdx: number,
-    expectedKind: "env" | "left" | "brace",
-    envName?: string
-  ): void => {
-    for (let s = strongStack.length - 1; s >= 1; s--) {
-      const frame = strongStack[s];
-      if (frame.kind === expectedKind && (expectedKind !== "env" || frame.envName === envName)) {
+  const pushStrong = (openIdx: number, key: string): void => {
+    strongStack.push({ openIdx, key, weakStack: [], weakCounts: new Map() });
+    incrementCount(strongCounts, key);
+  };
+
+  const closeStrong = (closeIdx: number, key: string): void => {
+    if ((strongCounts.get(key) ?? 0) === 0) return;
+    while (strongStack.length > 1) {
+      const frame = strongStack.pop()!;
+      decrementCount(strongCounts, frame.key);
+      if (frame.key === key) {
         matches.set(frame.openIdx, closeIdx);
-        strongStack.length = s;
         return;
       }
     }
   };
 
-  const closeWeak = (
-    closeIdx: number,
-    family: "paren_bracket" | "delim" | "sym",
-    pairKey?: string
-  ): boolean => {
-    const stack = topFrame().weakStack;
-    for (let w = stack.length - 1; w >= 0; w--) {
-      const entry = stack[w];
-      if (entry.family === family && entry.pairKey === pairKey) {
+  const pushWeak = (openIdx: number, key: string): void => {
+    const frame = topFrame();
+    frame.weakStack.push({ openIdx, key });
+    incrementCount(frame.weakCounts, key);
+  };
+
+  const closeWeak = (closeIdx: number, key: string): boolean => {
+    const frame = topFrame();
+    if ((frame.weakCounts.get(key) ?? 0) === 0) return false;
+    while (frame.weakStack.length > 0) {
+      const entry = frame.weakStack.pop()!;
+      decrementCount(frame.weakCounts, entry.key);
+      if (entry.key === key) {
         matches.set(entry.openIdx, closeIdx);
-        stack.length = w;
         return true;
       }
     }
@@ -156,42 +177,43 @@ export function matchDelimiters(
     const tok = tokens[i];
     switch (tok.kind) {
       case "env_begin":
-        strongStack.push({ openIdx: i, kind: "env", envName: tok.envName, weakStack: [] });
+        pushStrong(i, `env:${tok.envName ?? ""}`);
         break;
       case "env_end":
-        closeStrong(i, "env", tok.envName);
+        closeStrong(i, `env:${tok.envName ?? ""}`);
         break;
       case "left_delim":
-        strongStack.push({ openIdx: i, kind: "left", weakStack: [] });
+        pushStrong(i, "left");
         break;
       case "right_delim":
         closeStrong(i, "left");
         break;
       case "brace_open":
-        strongStack.push({ openIdx: i, kind: "brace", weakStack: [] });
+        pushStrong(i, "brace");
         break;
       case "brace_close":
         closeStrong(i, "brace");
         break;
       case "paren_open":
       case "bracket_open":
-        topFrame().weakStack.push({ openIdx: i, family: "paren_bracket" });
+        pushWeak(i, "paren_bracket");
         break;
       case "paren_close":
       case "bracket_close":
         closeWeak(i, "paren_bracket");
         break;
       case "delim_open":
-        topFrame().weakStack.push({ openIdx: i, family: "delim", pairKey: tok.pairKey });
+        pushWeak(i, `delim:${tok.pairKey ?? ""}`);
         break;
       case "delim_close":
-        closeWeak(i, "delim", tok.pairKey);
+        closeWeak(i, `delim:${tok.pairKey ?? ""}`);
         break;
       case "sym_delim": {
         const deferToPass2 = parseAmbiguousBars && AMBIGUOUS_BAR_KEYS.has(tok.pairKey ?? "");
         const disabledPipe = !parseAmbiguousBars && tok.pairKey === "pipe";
-        if (!deferToPass2 && !disabledPipe && !closeWeak(i, "sym", tok.pairKey)) {
-          topFrame().weakStack.push({ openIdx: i, family: "sym", pairKey: tok.pairKey });
+        const key = `sym:${tok.pairKey ?? ""}`;
+        if (!deferToPass2 && !disabledPipe && !closeWeak(i, key)) {
+          pushWeak(i, key);
         }
         break;
       }

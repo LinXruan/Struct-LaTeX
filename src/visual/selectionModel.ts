@@ -145,7 +145,7 @@ export class VisualSelectionModel {
   private makeSlotContainer(bracket: BracketObject, slotIdx: number): ContainerInfo {
     const slot = bracket.slots[slotIdx];
     const inEnv = bracket.subtype === "env";
-    const textMode = Boolean(slot.textMode);
+    const textMode = slot.mode === "text";
     return {
       slotKey: `${bracket.id}:${slotIdx}`,
       bodyFrom: slot.bodyFrom,
@@ -170,7 +170,7 @@ export class VisualSelectionModel {
 
         for (let s = 0; s < bracket.slots.length; s++) {
           const slot = bracket.slots[s];
-          if (slot.raw) continue;
+          if (slot.mode === "raw") continue;
           if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
             const next = this.makeSlotContainer(bracket, s);
             path.push({ container: next, viaUnitIdx: i });

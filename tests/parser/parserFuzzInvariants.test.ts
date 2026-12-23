@@ -298,4 +298,30 @@ describe("Parser Fuzz Invariants (PLAN 72)", () => {
       }
     }
   });
+
+  it("[P-01/P-04] handles 4999-deep nesting without stack overflow and 5000 unmatched closers in linear time", () => {
+    const deep = "(".repeat(4999) + ")".repeat(4999);
+    const deepTree = buildMathTree(deep);
+    assert.equal(deepTree.roots.length, 1);
+    const segs = collectJumpSegments(deepTree);
+    assert.equal(segs.length, 4999 * 2);
+    const rainbow = collectRainbowBracketSpans(deepTree);
+    assert.equal(rainbow.length, 4999 * 2);
+    assert.equal(resolveStructuralDelete(deepTree, deep.length)?.from, 0);
+    assert.equal(resolveForwardStructuralDelete(deepTree, 4999).kind, "block");
+    assert.ok(Array.isArray(resolveAutoDelimSizing(deepTree, 4999, "both")));
+
+    const mismatchWeak = "(".repeat(5000) + "⟩".repeat(5000);
+    const t0 = performance.now();
+    const mwTree = buildMathTree(mismatchWeak);
+    const dtWeak = performance.now() - t0;
+    assert.equal(mwTree.roots.length, 10000);
+    assert.ok(dtWeak < 500, `Expected linear time for unmatched weak closers, got ${dtWeak.toFixed(1)}ms`);
+
+    const mismatchStrong = "{".repeat(1200) + "\\right)".repeat(1200);
+    const t1 = performance.now();
+    buildMathTree(mismatchStrong);
+    const dtStrong = performance.now() - t1;
+    assert.ok(dtStrong < 500, `Expected linear time for unmatched strong closers, got ${dtStrong.toFixed(1)}ms`);
+  });
 });

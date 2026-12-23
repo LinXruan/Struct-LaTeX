@@ -140,7 +140,7 @@ function findUnsafeInList(objects: readonly LatexObject[]): string | null {
       }
       for (let s = 0; s < obj.slots.length; s++) {
         const slot = obj.slots[s];
-        if (slot.textMode || slot.raw) continue;
+        if (slot.mode !== "math") continue;
         const found = findUnsafeInList(slot.children);
         if (found !== null) return found;
       }
@@ -207,7 +207,7 @@ export class AnnotatedTexRenderer {
   }
 
   private renderSlot(slot: Slot, slotKey: string, inEnv: boolean): string {
-    return slot.textMode
+    return slot.mode === "text"
       ? this.renderTextSlotBody(slot, slotKey)
       : this.renderSlotBody(slot, slotKey, inEnv);
   }
@@ -256,7 +256,7 @@ export class AnnotatedTexRenderer {
       const isBracketSlot = this.source[slot.openFrom] === "[";
       const openCh = isBracketSlot ? "[" : "{";
       const closeCh = isBracketSlot ? "]" : "}";
-      if (slot.raw) {
+      if (slot.mode === "raw") {
         renderedSlots += `${openCh}${this.source.slice(slot.bodyFrom, slot.bodyTo)}${closeCh}`;
         continue;
       }

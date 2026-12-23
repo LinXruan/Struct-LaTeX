@@ -250,7 +250,7 @@ describe("Batch 1 [1.11] — Text-Mode Command Declarations & `isTextModeCommand
       const node = tree.roots[0];
       assert.equal(node.kind, "bracket");
       if (node.kind === "bracket") {
-        assert.equal(node.slots[0].textMode, true, `Expected textMode slot for ${cmd}`);
+        assert.equal(node.slots[0].mode, "text", `Expected text slot mode for ${cmd}`);
         const firstAtom = node.slots[0].children[0];
         assert.equal(firstAtom.to, firstAtom.coreTo, `Space should not merge into 'a' in ${cmd}`);
       }
@@ -284,7 +284,7 @@ describe("Batch 1 [1.4] — Ordered Command Signatures (`\\enclose`, `\\raisebox
         assert.equal(node.name, tc.name);
         assert.equal(node.slots.length, tc.modes.length);
         for (let i = 0; i < tc.modes.length; i++) {
-          assert.equal(Boolean(node.slots[i].raw), tc.modes[i] === "raw", `${tc.src} slot ${i}`);
+          assert.equal(node.slots[i].mode, tc.modes[i], `${tc.src} slot ${i}`);
         }
       }
       assert.deepEqual(deleteAtCaret(`${tc.src}▮`), { result: "▮", intercepted: true });
@@ -341,5 +341,127 @@ describe("Batch 1 [1.4] — Ordered Command Signatures (`\\enclose`, `\\raisebox
     assert.deepEqual(partial.oddBarSpans, []);
     const partialNorm = partial.roots[partial.roots.length - 1];
     assert.equal(partialNorm.kind, "bracket");
+  });
+});
+
+describe("BUG 2 — Lexer, Star Commands, Env Headers & SlotMode Inheritance (P-02/P-03/P-05/P-07/P-08/P-09)", () => {
+  it("[P-02] preserves UTF-16 surrogate pairs and CRLF in readControlSequence", () => {
+    const bbA = "\uD835\uDD38";
+    const t1 = tokenizeMath(`\\${bbA}`);
+    assert.equal(t1.length, 1);
+    assert.equal(t1[0].kind, "command");
+    assert.equal(t1[0].text, `\\${bbA}`);
+    assert.equal(t1[0].to, 3);
+
+    const t2 = tokenizeMath(`\\not\\${bbA}`);
+    assert.equal(t2.length, 1);
+    assert.equal(t2[0].kind, "command");
+    assert.equal(t2[0].text, `\\not\\${bbA}`);
+
+    const t3 = tokenizeMath("\\\r\na");
+    assert.equal(t3.length, 2);
+    assert.equal(t3[0].kind, "command");
+    assert.equal(t3[0].text, "\\\r\n");
+    assert.equal(t3[1].text, "a");
+  });
+
+  it("[P-03] treats unescaped % in math mode as non-pairing comment trivia while preserving \\% and text/raw %", () => {
+    const pipeTree = buildMathTree("a % |\n+ |b|");
+    assert.deepEqual(pipeTree.oddBarSpans, []);
+    const lastRoot = pipeTree.roots[pipeTree.roots.length - 1];
+    assert.equal(lastRoot.kind, "bracket");
+    assert.equal(pipeTree.roots[0].to <= 2, true, "preceding object must not absorb across comment");
+
+    const envSrc = "\\begin{aligned}\na &= b % \\end{aligned}\n\\\\ c &= d\n\\end{aligned}";
+    const envTree = buildMathTree(envSrc);
+    assert.equal(envTree.roots.length, 1);
+    assert.equal(envTree.roots[0].kind, "bracket");
+    assert.equal(envTree.roots[0].to, envSrc.length);
+
+    const delimSrc = "\\left( x % \\right)\n+ y \\right)";
+    const delimTree = buildMathTree(delimSrc);
+    assert.equal(delimTree.roots.length, 1);
+    assert.equal(delimTree.roots[0].kind, "bracket");
+    assert.equal(delimTree.roots[0].to, delimSrc.length);
+
+    const escaped = tokenizeMath("a \\% |b|");
+    assert.equal(escaped.some((t) => t.kind === "comment"), false);
+    assert.equal(buildMathTree("a \\% |b|").roots.some((o) => o.kind === "bracket"), true);
+
+    const textPct = buildMathTree("\\text{100% ok}");
+    assert.equal(textPct.roots.length, 1);
+    assert.equal(textPct.roots[0].kind, "bracket");
+    const hrefPct = buildMathTree("\\href{https://example.com/a%20b}{link}");
+    assert.equal(hrefPct.roots.length, 1);
+    assert.equal(hrefPct.roots[0].kind, "bracket");
+  });
+
+  it("[P-05] inherits text mode into nested command slots while keeping raw slots raw", () => {
+    const tree = buildMathTree("\\text{\\textcolor{red}{a b}}");
+    assert.equal(tree.roots.length, 1);
+    const outer = tree.roots[0];
+    assert.equal(outer.kind, "bracket");
+    if (outer.kind === "bracket") {
+      assert.equal(outer.slots[0].mode, "text");
+      const inner = outer.slots[0].children[0];
+      assert.equal(inner.kind, "bracket");
+      if (inner.kind === "bracket") {
+        assert.equal(inner.slots[0].mode, "raw");
+        assert.equal(inner.slots[1].mode, "text");
+        const firstAtom = inner.slots[1].children[0];
+        assert.equal(firstAtom.to, firstAtom.coreTo, "space must not merge into atom in inherited text slot");
+      }
+    }
+    assert.equal(deleteAtCaret("\\text{\\textcolor{red}{a ▮b}}").intercepted, false);
+    assert.equal(deleteAtCaret("\\text{\\underline{a ▮b}}").intercepted, false);
+    assert.equal(deleteAtCaret("\\text{\\emph{a ▮b}}").intercepted, false);
+  });
+
+  it("[P-07/P-09] calibrates ENV_OPTIONAL_HEADER_ARGS and ENV_MANDATORY_HEADER_ARGS", () => {
+    const bmat = buildMathTree("\\begin{bmatrix}[t] & 1 \\\\ 2 & 3 \\end{bmatrix}");
+    assert.equal(bmat.roots.length, 1);
+    if (bmat.roots[0].kind === "bracket") {
+      const body = bmat.source.slice(bmat.roots[0].slots[0].bodyFrom, bmat.roots[0].slots[0].bodyTo);
+      assert.equal(body.startsWith("[t]"), true);
+    }
+    const casesTree = buildMathTree("\\begin{cases}[c] & x \\end{cases}");
+    if (casesTree.roots[0].kind === "bracket") {
+      const body = casesTree.source.slice(casesTree.roots[0].slots[0].bodyFrom, casesTree.roots[0].slots[0].bodyTo);
+      assert.equal(body.startsWith("[c]"), true);
+    }
+
+    const alignedat = buildMathTree("\\begin{alignedat}[t]{2}a &= b\\end{alignedat}");
+    if (alignedat.roots[0].kind === "bracket") {
+      const body = alignedat.source.slice(alignedat.roots[0].slots[0].bodyFrom, alignedat.roots[0].slots[0].bodyTo);
+      assert.equal(body.startsWith("a"), true);
+    }
+
+    const subarray = buildMathTree("\\begin{subarray}{c|c} a \\\\ b \\end{subarray}");
+    assert.deepEqual(subarray.oddBarSpans, []);
+  });
+
+  it("[P-08] parses starred commands \\operatorname*, \\hspace*, \\vspace* as BracketObject(cmd)", () => {
+    const opTree = buildMathTree("\\operatorname*{argmax}");
+    assert.equal(opTree.roots.length, 1);
+    const opNode = opTree.roots[0];
+    assert.equal(opNode.kind, "bracket");
+    if (opNode.kind === "bracket") {
+      assert.equal(opNode.subtype, "cmd");
+      assert.equal(opNode.name, "\\operatorname*");
+      assert.equal(opNode.slots[0].mode, "math");
+    }
+    assert.deepEqual(deleteAtCaret("\\operatorname*{argmax}▮"), { result: "▮", intercepted: true });
+
+    for (const cmd of ["\\hspace*{1em}", "\\vspace*{1em}"]) {
+      const tree = buildMathTree(cmd);
+      assert.equal(tree.roots.length, 1);
+      const node = tree.roots[0];
+      assert.equal(node.kind, "bracket");
+      if (node.kind === "bracket") {
+        assert.equal(node.subtype, "cmd");
+        assert.equal(node.slots[0].mode, "raw");
+      }
+      assert.deepEqual(deleteAtCaret(`${cmd}▮`), { result: "▮", intercepted: true });
+    }
   });
 });

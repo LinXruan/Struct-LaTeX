@@ -13,6 +13,8 @@ export interface CommandSignature {
   readonly mandatory: number;
   /** True when any parameter slot uses `"raw"` or `"text"` mode */
   readonly hasNonMathSlot?: boolean;
+  /** True when the command accepts an optional `*` variant immediately after its name */
+  readonly allowStar?: boolean;
 }
 
 const BRACE_MATH: CommandParam = { kind: "brace", mode: "math" };
@@ -33,10 +35,16 @@ function sig(...params: CommandParam[]): CommandSignature {
     : { params, mandatory };
 }
 
+function sigStar(...params: CommandParam[]): CommandSignature {
+  return { ...sig(...params), allowStar: true };
+}
+
 const MATH1 = sig(BRACE_MATH);
+const MATH1_STAR = sigStar(BRACE_MATH);
 const MATH2 = sig(BRACE_MATH, BRACE_MATH);
 const OPT_MATH_MATH1 = sig(OPT_BRACKET_MATH, BRACE_MATH);
 const RAW1 = sig(BRACE_RAW);
+const RAW1_STAR = sigStar(BRACE_RAW);
 const OPT_RAW_RAW1 = sig(OPT_BRACKET_RAW, BRACE_RAW);
 const OPT_RAW_RAW2 = sig(OPT_BRACKET_RAW, BRACE_RAW, BRACE_RAW);
 const OPT_RAW_MATH1 = sig(OPT_BRACKET_RAW, BRACE_MATH);
@@ -77,7 +85,7 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\mathit", MATH1],
   ["\\boldsymbol", MATH1],
   ["\\bm", MATH1],
-  ["\\operatorname", MATH1],
+  ["\\operatorname", MATH1_STAR],
   ["\\overline", MATH1],
   ["\\underline", MATH1],
   ["\\overbrace", MATH1],
@@ -100,8 +108,8 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\colorbox", OPT_RAW_RAW_MATH],
   ["\\fcolorbox", OPT_RAW_RAW2_MATH],
   ["\\color", OPT_RAW_RAW1],
-  ["\\hspace", RAW1],
-  ["\\vspace", RAW1],
+  ["\\hspace", RAW1_STAR],
+  ["\\vspace", RAW1_STAR],
   ["\\rule", OPT_RAW_RAW2],
   ["\\raisebox", RAISEBOX_SIG],
   ["\\smash", OPT_RAW_MATH1],
@@ -189,20 +197,15 @@ export const ENV_MANDATORY_HEADER_ARGS = new Set([
   "alignat",
   "alignat*",
   "alignedat",
+  "subarray",
 ]);
 
 /** Environments that may take an optional `[t]` / `[b]` / `[c]` header argument */
 export const ENV_OPTIONAL_HEADER_ARGS = new Set([
   "aligned",
   "gathered",
+  "alignedat",
   "array",
-  "matrix",
-  "pmatrix",
-  "bmatrix",
-  "Bmatrix",
-  "vmatrix",
-  "Vmatrix",
-  "cases",
 ]);
 
 /** Commands that attach as unidirectional postfix modifiers onto the preceding host */

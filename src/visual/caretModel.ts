@@ -137,9 +137,9 @@ export class CaretStopCollector {
 
     for (let s = 0; s < node.slots.length; s++) {
       const slot = node.slots[s];
-      if (slot.raw) continue;
+      if (slot.mode === "raw") continue;
       const slotKey = `${node.id}:${s}`;
-      if (slot.textMode) {
+      if (slot.mode === "text") {
         this.collectTextSlot(slot, slotKey);
       } else {
         this.collectList(slot.children, slotKey, slot.bodyFrom, inEnv);

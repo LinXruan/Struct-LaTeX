@@ -314,3 +314,21 @@ test("[3.7] findUnsafeVisualCommand skips text and raw slots while still rejecti
     assert.equal(buildAnnotatedRenderTex(tree).ok, false, `Expected fallback render for ${unsafe}`);
   }
 });
+
+test("[P-08/VM-09] renders starred commands (\\operatorname*, \\hspace*) natively without mjx-sl-raw", () => {
+  const opRendered = buildAnnotatedRenderTex(buildMathTree("\\operatorname*{argmax}"));
+  assert.equal(opRendered.ok, true);
+  assert.equal(opRendered.tex.includes("mjx-sl-raw"), false);
+  assert.equal(opRendered.tex.includes("\\operatorname*{"), true);
+
+  const hsRendered = buildAnnotatedRenderTex(buildMathTree("\\hspace*{1em}"));
+  assert.equal(hsRendered.ok, true);
+  assert.equal(hsRendered.tex.includes("mjx-sl-raw"), false);
+  assert.equal(hsRendered.tex.includes("\\hspace*{1em}"), true);
+});
+
+test("[P-03] omits math-mode % comments from single-line annotated TeX output", () => {
+  const rendered = buildAnnotatedRenderTex(buildMathTree("a % |\\n+ |b|"));
+  assert.equal(rendered.ok, true);
+  assert.equal(rendered.tex.includes("%"), false);
+});

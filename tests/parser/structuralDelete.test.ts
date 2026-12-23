@@ -425,7 +425,7 @@ describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Trig
     const hrefTree = buildMathTree("\\href{https://a.com/(x)}{y}");
     assert.equal(hrefTree.roots.length, 1);
     if (hrefTree.roots[0].kind === "bracket") {
-      assert.equal(hrefTree.roots[0].slots[0].raw, true);
+      assert.equal(hrefTree.roots[0].slots[0].mode, "raw");
       assert.deepEqual(hrefTree.roots[0].slots[0].children, []);
       assert.equal(hrefTree.roots[0].slots[1].children.length, 1);
     }
@@ -499,5 +499,13 @@ describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Trig
     expectNative("\\begin{array} [▮t] {cc}a&b\\end{array}");
     expectNative("\\begin{array} [t▮] {cc}a&b\\end{array}");
     expectNative("\\begin{array} [t] {c▮c}a&b\\end{array}");
+  });
+
+  it("[P-05] preserves text-mode forward delete inside nested text style commands", () => {
+    const src = "\\text{\\textcolor{red}{a b}}";
+    const spacePos = src.indexOf(" b");
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree(src), spacePos), {
+      kind: "fallback",
+    });
   });
 });

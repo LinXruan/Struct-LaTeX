@@ -16,8 +16,25 @@ export interface Slot {
   bodyTo: number;
   closeTo: number;
   children: LatexObject[];
-  textMode?: boolean;
-  raw?: boolean;
+  mode: SlotMode;
+}
+
+export function isMathSlot(slot: Slot): boolean {
+  return slot.mode === "math";
+}
+
+export function isTextSlot(slot: Slot): boolean {
+  return slot.mode === "text";
+}
+
+export function isRawSlot(slot: Slot): boolean {
+  return slot.mode === "raw";
+}
+
+export function resolveChildSlotMode(parentMode: SlotMode, declaredMode: SlotMode): SlotMode {
+  if (declaredMode === "raw") return "raw";
+  if (parentMode === "text" || declaredMode === "text") return "text";
+  return "math";
 }
 
 export interface TextSpan {

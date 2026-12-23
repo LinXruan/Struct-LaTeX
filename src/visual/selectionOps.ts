@@ -112,7 +112,7 @@ function collectObjectTreeMarkers(
     const childInEnv = obj.subtype === "env";
     for (let s = 0; s < obj.slots.length; s++) {
       const slot = obj.slots[s];
-      if (slot.raw) continue;
+      if (slot.mode === "raw") continue;
       collectSlotTreeMarkers(slot, `${obj.id}:${s}`, childInEnv, source, out);
     }
     return;
@@ -133,7 +133,7 @@ function collectSlotTreeMarkers(
   source: string,
   out: string[]
 ): void {
-  if (slot.textMode) {
+  if (slot.mode === "text") {
     if (slot.bodyFrom === slot.bodyTo) {
       out.push(placeholderMarker(slotKey));
       return;
@@ -201,7 +201,7 @@ function collectSlotBreakableGroups(
   source: string,
   outGroups: string[][]
 ): void {
-  if (slot.textMode) {
+  if (slot.mode === "text") {
     if (slot.bodyFrom === slot.bodyTo) {
       outGroups.push([placeholderMarker(slotKey)]);
       return;

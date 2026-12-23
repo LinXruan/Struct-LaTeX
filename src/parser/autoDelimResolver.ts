@@ -1,3 +1,4 @@
+import { SIZED_DELIM_PREFIXES } from "./commandTable";
 import { AtomObject, BracketObject, LatexObject, MathTree, WordObject } from "./types";
 
 export type AutoDelimDirection = "expand" | "shrink" | "both";
@@ -83,8 +84,22 @@ function isMiddleWord(obj: WordObject | AtomObject): boolean {
   return obj.text.startsWith("\\middle") && !/[a-zA-Z]/.test(obj.text[7]);
 }
 
+function isSizedDelimWord(obj: WordObject | AtomObject): boolean {
+  if (obj.kind !== "word" || !obj.text.startsWith("\\")) return false;
+  let end = 1;
+  while (end < obj.text.length && /[a-zA-Z]/.test(obj.text[end])) end++;
+  return end > 1 && end < obj.text.length && SIZED_DELIM_PREFIXES.has(obj.text.slice(0, end));
+}
+
 function isTallLeaf(obj: WordObject | AtomObject): boolean {
-  if (TALL_WORD_COMMANDS.has(obj.text) || isMiddleWord(obj)) return true;
+  if (
+    TALL_WORD_COMMANDS.has(obj.text) ||
+    TALL_CMD_BRACKETS.has(obj.text) ||
+    isMiddleWord(obj) ||
+    isSizedDelimWord(obj)
+  ) {
+    return true;
+  }
   return obj.dependents.some((dep) => dep.kind === "word" && dep.text === "\\limits");
 }
 
@@ -93,14 +108,10 @@ function stripDelimPrefix(raw: string, prefix: "\\left" | "\\right"): string | n
   return raw.slice(prefix.length).replace(/^\s+/, "");
 }
 
-function matchAutoDelim(
-  obj: BracketObject,
-  source: string,
-  inTextMode: boolean
-): MatchedAutoDelim | null {
-  if (inTextMode || obj.subtype !== "delim" || obj.slots.length !== 1) return null;
+function matchAutoDelim(obj: BracketObject, source: string): MatchedAutoDelim | null {
+  if (obj.subtype !== "delim" || obj.slots.length !== 1) return null;
   const slot = obj.slots[0];
-  if (slot.textMode) return null;
+  if (slot.mode !== "math") return null;
 
   const openText = source.slice(slot.openFrom, slot.openCoreTo);
   const closeText = source.slice(slot.bodyTo, slot.closeTo);
@@ -129,78 +140,38 @@ function matchAutoDelim(
 }
 
 /**
- * Checks whether a list of sibling objects inside a delimiter contains any tall operator/structure
- * or nested visible delimiter, bridging transparently through non-tall commands (`\mathbb`, `\sqrt`),
- * bare groups (`{...}`), and scripts (`_{...}`, `^{...}`) while skipping `textMode` slots.
+ * Checks iteratively whether a list of sibling objects inside a delimiter contains any tall
+ * operator/structure (including brace-less tall commands and sized delimiters) or nested visible
+ * delimiter, bridging transparently through non-tall commands, bare groups, and scripts while
+ * skipping non-math (`text`/`raw`) slots.
  */
 export function hasTallOrNestedContent(children: readonly LatexObject[]): boolean {
-  for (const child of children) {
-    if (child.kind === "word" || child.kind === "atom") {
-      if (isTallLeaf(child)) return true;
-      continue;
-    }
+  const stack: Array<readonly LatexObject[]> = [children];
 
-    if (child.subtype === "delim" || child.subtype === "env") {
-      return true;
-    }
+  while (stack.length > 0) {
+    const list = stack.pop()!;
+    for (const child of list) {
+      if (child.kind === "word" || child.kind === "atom") {
+        if (isTallLeaf(child)) return true;
+        continue;
+      }
 
-    if (child.subtype === "cmd" && TALL_CMD_BRACKETS.has(child.name ?? "")) {
-      return true;
-    }
+      if (child.subtype === "delim" || child.subtype === "env") {
+        return true;
+      }
 
-    for (const slot of child.slots) {
-      if (slot.textMode || slot.raw) continue;
-      if (hasTallOrNestedContent(slot.children)) return true;
-    }
-  }
-  return false;
-}
+      if (child.subtype === "cmd" && TALL_CMD_BRACKETS.has(child.name ?? "")) {
+        return true;
+      }
 
-function collectSizingEditsInList(
-  list: readonly LatexObject[],
-  relPos: number,
-  source: string,
-  inTextMode: boolean,
-  forceSubtree: boolean,
-  direction: AutoDelimDirection,
-  out: AutoDelimEdit[]
-): void {
-  const allowExpand = direction === "expand" || direction === "both";
-  const allowShrink = direction === "shrink" || direction === "both";
-
-  for (let i = 0; i < list.length; i++) {
-    const obj = list[i];
-    if (obj.kind !== "bracket") continue;
-
-    const coversCursor = obj.coreFrom < relPos && relPos <= obj.coreTo;
-    if (!forceSubtree && !coversCursor) continue;
-
-    const matched = matchAutoDelim(obj, source, inTextMode);
-    if (matched) {
-      const slot = obj.slots[0];
-      if (matched.state === "plain" && allowExpand) {
-        if (hasTallOrNestedContent(slot.children)) {
-          out.push({ from: slot.openFrom, to: slot.openCoreTo, insert: `\\left${matched.pair.leftDelim}` });
-          out.push({ from: slot.bodyTo, to: slot.closeTo, insert: `\\right${matched.pair.rightDelim}` });
-        }
-      } else if (matched.state === "sized" && allowShrink && coversCursor) {
-        const cursorInsideDelim =
-          (relPos > slot.openFrom && relPos < slot.openCoreTo) ||
-          (relPos > slot.bodyTo && relPos < slot.closeTo);
-        if (!cursorInsideDelim && !hasTallOrNestedContent(slot.children)) {
-          out.push({ from: slot.openFrom, to: slot.openCoreTo, insert: matched.pair.plainOpen });
-          out.push({ from: slot.bodyTo, to: slot.closeTo, insert: matched.pair.plainClose });
-        }
+      for (const slot of child.slots) {
+        if (slot.mode !== "math" || slot.children.length === 0) continue;
+        stack.push(slot.children);
       }
     }
-
-    const nextForce = forceSubtree || (allowExpand && matched !== null && coversCursor);
-    for (const slot of obj.slots) {
-      const slotTextMode = inTextMode || Boolean(slot.textMode);
-      if (slotTextMode || slot.raw) continue;
-      collectSizingEditsInList(slot.children, relPos, source, slotTextMode, nextForce, direction, out);
-    }
   }
+
+  return false;
 }
 
 /**
@@ -214,10 +185,52 @@ export function resolveAutoDelimSizing(
 ): AutoDelimEdit[] {
   if (relPos <= 0 || relPos > tree.source.length) return [];
 
+  const allowExpand = direction === "expand" || direction === "both";
+  const allowShrink = direction === "shrink" || direction === "both";
   const edits: AutoDelimEdit[] = [];
-  collectSizingEditsInList(tree.roots, relPos, tree.source, false, false, direction, edits);
-  if (edits.length === 0) return [];
+  const stack: Array<{ list: readonly LatexObject[]; forceSubtree: boolean }> = [
+    { list: tree.roots, forceSubtree: false },
+  ];
 
+  while (stack.length > 0) {
+    const { list, forceSubtree } = stack.pop()!;
+
+    for (let i = 0; i < list.length; i++) {
+      const obj = list[i];
+      if (obj.kind !== "bracket") continue;
+
+      const coversCursor = obj.coreFrom < relPos && relPos <= obj.coreTo;
+      if (!forceSubtree && !coversCursor) continue;
+
+      const matched = matchAutoDelim(obj, tree.source);
+      if (matched) {
+        const slot = obj.slots[0];
+        if (matched.state === "plain" && allowExpand) {
+          if (hasTallOrNestedContent(slot.children)) {
+            edits.push({ from: slot.openFrom, to: slot.openCoreTo, insert: `\\left${matched.pair.leftDelim}` });
+            edits.push({ from: slot.bodyTo, to: slot.closeTo, insert: `\\right${matched.pair.rightDelim}` });
+          }
+        } else if (matched.state === "sized" && allowShrink && coversCursor) {
+          const cursorInsideDelim =
+            (relPos > slot.openFrom && relPos < slot.openCoreTo) ||
+            (relPos > slot.bodyTo && relPos < slot.closeTo);
+          if (!cursorInsideDelim && !hasTallOrNestedContent(slot.children)) {
+            edits.push({ from: slot.openFrom, to: slot.openCoreTo, insert: matched.pair.plainOpen });
+            edits.push({ from: slot.bodyTo, to: slot.closeTo, insert: matched.pair.plainClose });
+          }
+        }
+      }
+
+      const nextForce = forceSubtree || (allowExpand && matched !== null && coversCursor);
+      for (let s = obj.slots.length - 1; s >= 0; s--) {
+        const slot = obj.slots[s];
+        if (slot.mode !== "math" || slot.children.length === 0) continue;
+        stack.push({ list: slot.children, forceSubtree: nextForce });
+      }
+    }
+  }
+
+  if (edits.length === 0) return [];
   edits.sort((a, b) => a.from - b.from);
   return edits;
 }

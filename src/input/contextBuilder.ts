@@ -58,17 +58,29 @@ const DEFAULT_HELPERS: InputRuleHelpers = {
 };
 
 function findDeepestSlot(objects: readonly LatexObject[], relPos: number): Slot | null {
-  for (const obj of objects) {
-    if (obj.kind !== "bracket") continue;
-    if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
+  let list = objects;
+  let deepest: Slot | null = null;
 
-    for (const slot of obj.slots) {
-      if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
-        return findDeepestSlot(slot.children, relPos) ?? slot;
+  while (true) {
+    let descended = false;
+    for (const obj of list) {
+      if (obj.kind !== "bracket") continue;
+      if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
+
+      for (const slot of obj.slots) {
+        if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
+          deepest = slot;
+          list = slot.children;
+          descended = true;
+          break;
+        }
       }
+      if (descended) break;
     }
+    if (!descended) break;
   }
-  return null;
+
+  return deepest;
 }
 
 function findPrevObject(list: readonly LatexObject[], relPos: number): LatexObject | null {
@@ -88,7 +100,7 @@ function isInTextModeSlot(before: string, tree: MathTree | null, relPos: number)
     for (const obj of tree.allObjects) {
       if (obj.kind !== "bracket") continue;
       for (const slot of obj.slots) {
-        if (slot.textMode && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
+        if (slot.mode === "text" && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
           return true;
         }
       }

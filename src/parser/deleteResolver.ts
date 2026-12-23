@@ -22,14 +22,29 @@ function matchesTrigger(obj: LatexObject, pos: number): boolean {
   return false;
 }
 
-function getDepth(obj: LatexObject): number {
-  let depth = 0;
-  let cur = obj.parent;
+function getDepthCached(obj: LatexObject, cache: Map<number, number>): number {
+  const existing = cache.get(obj.id);
+  if (existing !== undefined) return existing;
+
+  const chain: LatexObject[] = [];
+  let cur: LatexObject | undefined = obj;
+  let baseDepth = 0;
+
   while (cur) {
-    depth++;
+    const cached = cache.get(cur.id);
+    if (cached !== undefined) {
+      baseDepth = cached;
+      break;
+    }
+    chain.push(cur);
     cur = cur.parent;
   }
-  return depth;
+
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const depth = cur ? baseDepth + (chain.length - i) : chain.length - 1 - i;
+    cache.set(chain[i].id, depth);
+  }
+  return cache.get(obj.id)!;
 }
 
 /**
@@ -40,10 +55,12 @@ export function findTriggeredObject(tree: MathTree, relPos: number): LatexObject
   let best: LatexObject | null = null;
   let bestDepth = -1;
   let bestWidth = Infinity;
+  let depthCache: Map<number, number> | undefined;
 
   for (const obj of tree.allObjects) {
     if (!matchesTrigger(obj, relPos)) continue;
-    const depth = getDepth(obj);
+    depthCache ??= new Map();
+    const depth = getDepthCached(obj, depthCache);
     const width = obj.to - obj.from;
     if (depth > bestDepth || (depth === bestDepth && width < bestWidth)) {
       best = obj;
@@ -153,39 +170,8 @@ export type ForwardStructuralDeleteResult =
   | { kind: "block" }
   | { kind: "fallback" };
 
-function resolveForwardInList(
-  tree: MathTree,
-  objects: readonly LatexObject[],
-  relPos: number,
-  textMode: boolean
-): ForwardStructuralDeleteResult {
-  for (const obj of objects) {
-    if (relPos < obj.coreFrom) {
-      return textMode ? { kind: "fallback" } : { kind: "block" };
-    }
-    if (relPos === obj.coreFrom) {
-      const target =
-        obj.parent && isBracelessScriptBracket(obj.parent) ? obj.parent : obj;
-      const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
-      return { kind: "delete", span };
-    }
-    if (relPos < obj.coreTo && obj.kind === "bracket") {
-      for (const slot of obj.slots) {
-        if (relPos >= slot.bodyFrom && relPos < slot.bodyTo) {
-          return resolveForwardInList(tree, slot.children, relPos, Boolean(slot.textMode));
-        }
-        if (relPos === slot.bodyTo || (relPos >= slot.openFrom && relPos < slot.bodyFrom)) {
-          return { kind: "block" };
-        }
-      }
-      return { kind: "block" };
-    }
-  }
-  return textMode ? { kind: "fallback" } : { kind: "block" };
-}
-
 /**
- * Resolves a forward `Delete` at `relPos` inside a visual math block:
+ * Resolves a forward `Delete` at `relPos` inside a visual math block iteratively:
  * - Returns `"delete"` with the atomic transitive closure span when positioned at an object start;
  * - Returns `"block"` when positioned before a closing/inter-slot delimiter or trailing block newline;
  * - Returns `"fallback"` inside text-mode spaces for single-code-point forward delete.
@@ -197,5 +183,42 @@ export function resolveForwardStructuralDelete(
   if (relPos < 0 || relPos >= tree.source.length) {
     return { kind: "block" };
   }
-  return resolveForwardInList(tree, tree.roots, relPos, false);
+
+  let objects: readonly LatexObject[] = tree.roots;
+  let textMode = false;
+
+  while (true) {
+    let descended = false;
+
+    for (const obj of objects) {
+      if (relPos < obj.coreFrom) {
+        return textMode ? { kind: "fallback" } : { kind: "block" };
+      }
+      if (relPos === obj.coreFrom) {
+        const target =
+          obj.parent && isBracelessScriptBracket(obj.parent) ? obj.parent : obj;
+        const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
+        return { kind: "delete", span };
+      }
+      if (relPos < obj.coreTo && obj.kind === "bracket") {
+        for (const slot of obj.slots) {
+          if (relPos >= slot.bodyFrom && relPos < slot.bodyTo) {
+            objects = slot.children;
+            textMode = slot.mode === "text";
+            descended = true;
+            break;
+          }
+          if (relPos === slot.bodyTo || (relPos >= slot.openFrom && relPos < slot.bodyFrom)) {
+            return { kind: "block" };
+          }
+        }
+        if (descended) break;
+        return { kind: "block" };
+      }
+    }
+
+    if (!descended) {
+      return textMode ? { kind: "fallback" } : { kind: "block" };
+    }
+  }
 }
