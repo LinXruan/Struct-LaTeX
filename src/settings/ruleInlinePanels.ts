@@ -2,7 +2,16 @@ import { Notice } from "obsidian";
 import { t } from "../i18n";
 import { InputRule, OutputDialect } from "../input/types";
 import { validateRule } from "../input/validation";
-import { renderMathPreviewNow } from "./mathPreview";
+import { invalidateMathPreview, renderMathPreviewNow } from "./mathPreview";
+
+let activeRecorderStop: (() => void) | null = null;
+
+/**
+ * Stops whichever key recorder is currently active across the settings UI.
+ */
+export function cancelActiveKeyRecorder(): void {
+  activeRecorderStop?.();
+}
 
 export function buildPreviewPanel(
   parentEl: HTMLElement,
@@ -20,6 +29,7 @@ export function buildPreviewPanel(
     if (res.error) {
       rawEl.setText(t("modals.previewError", { err: res.error }));
       rawEl.addClass("struct-latex-preview-error");
+      invalidateMathPreview(mathEl);
       mathEl.empty();
       return;
     }
@@ -48,7 +58,12 @@ export function attachKeyRecorder(
   let cleanup: (() => void) | null = null;
   const idleLabel = () => idleText ?? (twoStep ? t("fields.recordChord") : t("fields.recordKey"));
 
+  const cancelSelf = () => stop(idleLabel());
+
   const stop = (label: string) => {
+    if (activeRecorderStop === cancelSelf) {
+      activeRecorderStop = null;
+    }
     recording = false;
     step1 = null;
     btnEl.setText(label);
@@ -59,11 +74,13 @@ export function attachKeyRecorder(
 
   btnEl.addEventListener("click", () => {
     if (recording) {
-      stop(idleLabel());
+      cancelSelf();
       return;
     }
+    activeRecorderStop?.();
     recording = true;
     step1 = null;
+    activeRecorderStop = cancelSelf;
     btnEl.addClass("mod-cta");
     btnEl.setText(twoStep ? t("modals.rec.pressChord") : t("modals.rec.pressKey"));
 
@@ -71,7 +88,7 @@ export function attachKeyRecorder(
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.key === "Escape") {
-        stop(idleLabel());
+        cancelSelf();
         return;
       }
       const combo = comboConverter(ev, isMac);
@@ -83,18 +100,22 @@ export function attachKeyRecorder(
         return;
       }
       const finalHotkey = step1 ? `${step1} ${combo}` : combo;
-      stop(idleLabel());
+      cancelSelf();
       onCaptured(finalHotkey);
     };
 
     const win = btnEl.ownerDocument.defaultView ?? window;
     win.addEventListener("keydown", onKey, true);
-    cleanup = () => win.removeEventListener("keydown", onKey, true);
+    win.addEventListener("blur", cancelSelf);
+    cleanup = () => {
+      win.removeEventListener("keydown", onKey, true);
+      win.removeEventListener("blur", cancelSelf);
+    };
   });
 
   return () => {
     if (recording) {
-      stop(idleLabel());
+      cancelSelf();
     } else {
       cleanup?.();
       cleanup = null;

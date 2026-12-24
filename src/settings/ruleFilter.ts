@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { InputRule, RuleType } from "../input/types";
+import { createUniqueDraftId } from "./storeUtils";
 
 export interface FilterState {
   searchQuery: string;
@@ -22,7 +23,7 @@ export function createDefaultFilterState(): FilterState {
  * Builds a blank draft input rule of the requested type.
  */
 export function createDraftRule(type: RuleType): InputRule {
-  const id = `user-${type}-${Date.now().toString(36)}`;
+  const id = createUniqueDraftId(`user-${type}`);
   if (type === "text") {
     return {
       id,

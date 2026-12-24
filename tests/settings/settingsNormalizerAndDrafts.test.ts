@@ -252,7 +252,7 @@ describe("Inline Draft Blur-Save vs Delete Race [6.3]", () => {
 
     assert.equal(committedB, false);
     assert.equal(domCommittedCalled, false);
-    assert.deepEqual(deleteResultB, { wasPending: false, removedFromStore: true });
+    assert.deepEqual(deleteResultB, { wasPending: true, removedFromStore: true });
     assert.equal(coordinator.pendingDraft, null);
     assert.equal(evictedIds.includes(draftB.id), true);
     assert.deepEqual(

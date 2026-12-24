@@ -2,6 +2,7 @@ import { Setting } from "obsidian";
 import { t } from "../i18n";
 import { cloneTriggerRule, evaluateTriggerPreview, validateTriggerRule } from "../input/triggerEngine";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
+import { createAsyncActionRunner } from "./ruleActionModals";
 import { renderTriggerGuardsFields } from "./ruleEditorFields";
 
 export interface TriggerEditorViewOptions {
@@ -135,21 +136,22 @@ export function renderTriggerRuleEditorView(
 
   const footer = view.createDiv({ cls: "struct-latex-editor-footer" });
   footer.createEl("button", { text: t("modal.cancel") }).addEventListener("click", options.onCancel);
-  footer.createEl("button", { cls: "mod-cta", text: t("modal.save") }).addEventListener("click", () => {
-    void (async () => {
-      const check = validateTriggerRule(draft);
-      if (!check.valid) {
-        errorEl.removeClass("struct-latex-hidden");
-        errorEl.setText(check.errors.join("; "));
-        return;
-      }
-      try {
-        await options.onSave(draft);
-      } catch (err) {
-        errorEl.removeClass("struct-latex-hidden");
-        errorEl.setText((err as Error).message);
-      }
-    })();
+  const saveBtn = footer.createEl("button", { cls: "mod-cta", text: t("modal.save") });
+  const runSave = createAsyncActionRunner({
+    button: saveBtn,
+    errEl: errorEl,
+    action: () => options.onSave(draft),
+    onSuccess: () => {},
+  });
+  saveBtn.addEventListener("click", () => {
+    if (saveBtn.disabled) return;
+    const check = validateTriggerRule(draft);
+    if (!check.valid) {
+      errorEl.removeClass("struct-latex-hidden");
+      errorEl.setText(check.errors.join("; "));
+      return;
+    }
+    void runSave();
   });
 
   return () => {};

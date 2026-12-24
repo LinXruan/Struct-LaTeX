@@ -3,7 +3,9 @@ import { Locale, t } from "../i18n";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { InputRule, PluginSettings } from "../input/types";
 import { DesktopSettingsNavigator } from "./desktopSettingsNavigator";
+import { cancelActiveDragSort } from "./ruleDragSort";
 import { renderRuleEditorView } from "./ruleEditorView";
+import { cancelActiveKeyRecorder } from "./ruleInlinePanels";
 import { RuleStore } from "./ruleStore";
 import { renderAboutPage, renderSpecialSettingsPage } from "./settingAboutAndSpecial";
 import { renderVisualMathSettingsPage } from "./settingVisualMathPage";
@@ -88,12 +90,16 @@ export class StructLatexSettingTab extends PluginSettingTab {
   }
 
   private clearSubPageState(): void {
+    cancelActiveDragSort();
+    cancelActiveKeyRecorder();
     this.disposeSubPage?.();
     this.disposeSubPage = null;
     this.inputPage.destroy();
   }
 
   private resetTransientState(): void {
+    cancelActiveDragSort();
+    cancelActiveKeyRecorder();
     this.desktopNav.popScope();
     this.mobileStack.closeAll();
     this.clearSubPageState();

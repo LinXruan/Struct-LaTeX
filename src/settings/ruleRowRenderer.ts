@@ -1,4 +1,4 @@
-import { setIcon, ToggleComponent } from "obsidian";
+import { Notice, setIcon, ToggleComponent } from "obsidian";
 import { t } from "../i18n";
 import { formatTriggerBadge } from "../input/keybindUtils";
 import { evaluateRulePreview } from "../input/ruleEngine";
@@ -115,10 +115,19 @@ export function renderRuleRow(
       }
     };
 
+    const runBlurCommit = () => {
+      void commitIfValid().catch((err) => {
+        const msg = err instanceof Error ? err.message || String(err) : String(err);
+        row.addClass("struct-latex-rule-invalid");
+        row.setAttr("title", msg);
+        new Notice(msg);
+      });
+    };
+
     trigInput.addEventListener("input", onInputChange);
     repInput.addEventListener("input", onInputChange);
-    trigInput.addEventListener("blur", () => void commitIfValid());
-    repInput.addEventListener("blur", () => void commitIfValid());
+    trigInput.addEventListener("blur", runBlurCommit);
+    repInput.addEventListener("blur", runBlurCommit);
 
     const handleEnter = (ev: KeyboardEvent) => {
       if (ev.key === "Enter") {

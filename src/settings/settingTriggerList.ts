@@ -2,7 +2,7 @@ import { App } from "obsidian";
 import { getLocale, t } from "../i18n";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { openConfirmResetModal, openExportJsonModal, openImportJsonModal } from "./ruleActionModals";
-import { reorderItemsById } from "./ruleDragSort";
+import { cancelActiveDragSort, reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, FilterState } from "./ruleFilter";
 import { renderRuleSectionToolbar, ToolbarHandle } from "./settingToolbar";
 import { ListDraftCoordinator } from "./storeUtils";
@@ -57,6 +57,7 @@ export class TriggerListController {
       parent.createDiv({ cls: "struct-latex-modal-error", text: loadErr });
     }
 
+    this.toolbarHandle?.destroy();
     this.toolbarHandle = renderRuleSectionToolbar(parent, {
       title: t("trigger.addRule.name"),
       subtitle: t("trigger.addRule.desc"),
@@ -64,7 +65,16 @@ export class TriggerListController {
       filter: this.filter,
       onFilterChanged: () => this.render(),
       onAddText: () => {
-        this.drafts.startDraft(createDraftTriggerRule("text", category));
+        if (this.drafts.ensureDraft(() => createDraftTriggerRule("text", category))) {
+          this.render();
+          return;
+        }
+        const existingInput = this.listEl?.querySelector<HTMLInputElement>(".struct-latex-rule-draft input");
+        if (existingInput) {
+          existingInput.scrollIntoView?.({ block: "nearest" });
+          existingInput.focus();
+          return;
+        }
         this.render();
       },
       onAddRegex: () => this.openEditorForType("regex"),
@@ -102,6 +112,8 @@ export class TriggerListController {
   }
 
   destroy(): void {
+    cancelActiveDragSort();
+    this.toolbarHandle?.destroy();
     this.drafts.destroy();
     this.rowCache.clear();
     this.toolbarHandle = null;
@@ -179,6 +191,7 @@ export class TriggerListController {
   render(): void {
     const listEl = this.listEl;
     if (!listEl) return;
+    cancelActiveDragSort();
 
     const filtered = filterTriggerRules(
       this.options.triggerStore.getRules(this.options.category),

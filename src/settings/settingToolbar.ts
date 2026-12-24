@@ -8,6 +8,7 @@ export { createDefaultFilterState, createDraftRule, filterRules, type FilterStat
 
 export interface ToolbarHandle {
   syncRulesMeta: (rules: readonly { group: string }[]) => void;
+  destroy: () => void;
 }
 
 export interface RuleSectionToolbarOptions {
@@ -197,5 +198,12 @@ export function renderRuleSectionToolbar(
     });
   }
 
-  return { syncRulesMeta };
+  const destroy = () => {
+    if (searchTimer !== null) {
+      win.clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+  };
+
+  return { syncRulesMeta, destroy };
 }

@@ -1,7 +1,8 @@
 import { getLocale, t } from "../i18n";
+import { evaluateRulePreview } from "../input/ruleEngine";
 import { InputRule, InputRuleHelpers, OutputDialect } from "../input/types";
 import { LazyMathPreviewManager } from "./mathPreview";
-import { reorderItemsById } from "./ruleDragSort";
+import { cancelActiveDragSort, reorderItemsById } from "./ruleDragSort";
 import { createDefaultFilterState, createDraftRule, filterRules, FilterState } from "./ruleFilter";
 import { renderRuleRow, RuleRowCallbacks } from "./ruleRowRenderer";
 import { RuleStore } from "./ruleStore";
@@ -27,7 +28,7 @@ export class RuleListController {
   private readonly drafts: ListDraftCoordinator<InputRule>;
   private previewManager: LazyMathPreviewManager | null = null;
   private container: HTMLElement | null = null;
-  private readonly rowCache = new Map<string, { sig: string; el: HTMLElement }>();
+  private readonly rowCache = new Map<string, { sig: string; el: HTMLElement; previewEl: HTMLElement | null }>();
   private previewsPaused = false;
   private renderToken = 0;
   private chunkRafId: number | null = null;
@@ -81,6 +82,7 @@ export class RuleListController {
   }
 
   destroy(): void {
+    cancelActiveDragSort();
     this.drafts.destroy();
     this.previewsPaused = false;
     this.clearCache();
@@ -88,7 +90,16 @@ export class RuleListController {
   }
 
   startNewTextDraft(): void {
-    this.drafts.startDraft(createDraftRule("text"));
+    if (this.drafts.ensureDraft(() => createDraftRule("text"))) {
+      this.render();
+      return;
+    }
+    const existingInput = this.container?.querySelector<HTMLInputElement>(".struct-latex-rule-draft input");
+    if (existingInput) {
+      existingInput.scrollIntoView?.({ block: "nearest" });
+      existingInput.focus();
+      return;
+    }
     this.render();
   }
 
@@ -166,9 +177,18 @@ export class RuleListController {
       const cached = this.rowCache.get(item.rule.id);
       if (cached && cached.sig === sig) {
         fragment.appendChild(cached.el);
+        if (cached.previewEl) {
+          callbacks.previewManager.observe(cached.previewEl, () =>
+            evaluateRulePreview(item.rule, callbacks.getDialect(), {
+              parseAmbiguousBars: callbacks.getParseAmbiguousBars?.() ?? true,
+              helpers: callbacks.getHelpers?.(),
+            })
+          );
+        }
       } else {
         const rowEl = renderRuleRow(scratch, item.rule, item.isDraft, callbacks);
-        this.rowCache.set(item.rule.id, { sig, el: rowEl });
+        const previewEl = rowEl.querySelector<HTMLElement>(".struct-latex-rule-preview");
+        this.rowCache.set(item.rule.id, { sig, el: rowEl, previewEl });
         fragment.appendChild(rowEl);
       }
     }
@@ -211,6 +231,7 @@ export class RuleListController {
     const container = this.container;
     if (!container) return;
 
+    cancelActiveDragSort();
     this.cancelPendingChunks();
 
     if (!this.previewManager) {

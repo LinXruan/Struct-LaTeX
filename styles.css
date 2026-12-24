@@ -1285,10 +1285,24 @@ body.struct-latex-is-dragging * {
     width: 100%;
   }
   .struct-latex-rule-row {
-    grid-template-columns: 16px 1fr auto;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "handle left actions"
+      ". preview preview";
+  }
+  .struct-latex-drag-handle {
+    grid-area: handle;
+  }
+  .struct-latex-rule-left {
+    grid-area: left;
+    min-width: 0;
+  }
+  .struct-latex-rule-actions {
+    grid-area: actions;
   }
   .struct-latex-rule-preview {
-    grid-column: 2 / 4;
+    grid-area: preview;
+    min-width: 0;
     justify-content: flex-start;
   }
   .struct-latex-edit-btn {

@@ -2,6 +2,8 @@ import { Notice, setIcon } from "obsidian";
 import { t } from "../i18n";
 import { clamp01, hexToHsv, hsvToHex } from "./colorMath";
 
+import { bindSinglePointerDrag, SinglePointerDragHandle } from "./pointerDrag";
+
 async function copyHexToClipboard(
   hex: string,
   fallbackInput: HTMLInputElement
@@ -23,31 +25,32 @@ function bindPointerDrag(
   el: HTMLElement,
   onMove: (clientX: number, clientY: number) => void
 ): void {
-  let dragging = false;
+  let activeDrag: SinglePointerDragHandle | null = null;
 
   el.addEventListener("pointerdown", (ev) => {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    if (activeDrag) return;
     ev.preventDefault();
-    dragging = true;
-    el.setPointerCapture(ev.pointerId);
+    const win = el.ownerDocument.defaultView ?? window;
     onMove(ev.clientX, ev.clientY);
+    activeDrag = bindSinglePointerDrag(
+      win,
+      ev,
+      {
+        onMove: (moveEv) => {
+          moveEv.preventDefault();
+          onMove(moveEv.clientX, moveEv.clientY);
+        },
+        onEnd: () => {
+          activeDrag = null;
+        },
+        onCancel: () => {
+          activeDrag = null;
+        },
+      },
+      el
+    );
   });
-
-  el.addEventListener("pointermove", (ev) => {
-    if (!dragging) return;
-    ev.preventDefault();
-    onMove(ev.clientX, ev.clientY);
-  });
-
-  const endDrag = (ev: PointerEvent): void => {
-    if (!dragging) return;
-    dragging = false;
-    if (el.hasPointerCapture(ev.pointerId)) {
-      el.releasePointerCapture(ev.pointerId);
-    }
-  };
-  el.addEventListener("pointerup", endDrag);
-  el.addEventListener("pointercancel", endDrag);
 }
 
 /**

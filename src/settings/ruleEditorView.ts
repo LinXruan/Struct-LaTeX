@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { evaluateRulePreview } from "../input/ruleEngine";
 import { InputRule, InputRuleHelpers, OutputDialect, RuleScope, TriggerMode } from "../input/types";
 import { cloneRule } from "../input/validation";
+import { createAsyncActionRunner } from "./ruleActionModals";
 import { renderGuardsFields, renderKeybindFields } from "./ruleEditorFields";
 import { buildPreviewPanel, renderJsReferenceBlock, showValidationFailure } from "./ruleInlinePanels";
 
@@ -214,17 +215,16 @@ export function renderRuleEditorView(
   const footer = view.createDiv({ cls: "struct-latex-editor-footer" });
   footer.createEl("button", { text: t("modal.cancel") }).addEventListener("click", handleCancel);
   const saveBtn = footer.createEl("button", { cls: "mod-cta", text: t("modal.save") });
+  const runSave = createAsyncActionRunner({
+    button: saveBtn,
+    errEl: errorEl,
+    action: () => options.onSave(draft),
+    onSuccess: () => disposeAll(),
+  });
   saveBtn.addEventListener("click", () => {
-    void (async () => {
-      if (!showValidationFailure(errorEl, draft)) return;
-      try {
-        await options.onSave(draft);
-        disposeAll();
-      } catch (err) {
-        errorEl.removeClass("struct-latex-hidden");
-        errorEl.setText((err as Error).message);
-      }
-    })();
+    if (saveBtn.disabled) return;
+    if (!showValidationFailure(errorEl, draft)) return;
+    void runSave();
   });
 
   return disposeAll;

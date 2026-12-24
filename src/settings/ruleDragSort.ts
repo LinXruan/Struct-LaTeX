@@ -26,7 +26,17 @@ export function reorderItemsById<T extends { id: string }>(
   return next;
 }
 
-let cancelActiveDrag: (() => void) | null = null;
+import { bindSinglePointerDrag, SinglePointerDragHandle } from "./pointerDrag";
+
+let activeDragHandle: SinglePointerDragHandle | null = null;
+
+/**
+ * Cancels any in-flight rule/trigger drag sort, removing window listeners,
+ * ghost element, drop placeholder, and `body.struct-latex-is-dragging`.
+ */
+export function cancelActiveDragSort(): void {
+  activeDragHandle?.cancel();
+}
 
 function findScrollContainer(el: HTMLElement): HTMLElement | null {
   const win = el.ownerDocument.defaultView ?? window;
@@ -143,8 +153,7 @@ export function attachPointerDragSort(
   onReorder: ReorderCallback
 ): void {
   handle.addEventListener("pointerdown", (downEv) => {
-    if (downEv.button !== 0) return;
-    cancelActiveDrag?.();
+    if (downEv.button !== 0 || activeDragHandle !== null) return;
     const listEl = row.parentElement;
     if (!listEl) return;
 
@@ -237,12 +246,10 @@ export function attachPointerDragSort(
       updatePlacement();
     };
 
-    const cleanup = (commit: boolean) => {
-      cancelActiveDrag = null;
-      win.removeEventListener("pointermove", onMove, true);
-      win.removeEventListener("pointerup", onUp, true);
-      win.removeEventListener("pointercancel", onCancel, true);
-      win.removeEventListener("blur", onCancel);
+    const finish = (commit: boolean) => {
+      if (activeDragHandle === dragHandle) {
+        activeDragHandle = null;
+      }
       if (scrollRaf !== null) {
         win.cancelAnimationFrame(scrollRaf);
         scrollRaf = null;
@@ -272,13 +279,11 @@ export function attachPointerDragSort(
       }
     };
 
-    const onUp = () => cleanup(true);
-    const onCancel = () => cleanup(false);
-    cancelActiveDrag = onCancel;
-
-    win.addEventListener("pointermove", onMove, true);
-    win.addEventListener("pointerup", onUp, true);
-    win.addEventListener("pointercancel", onCancel, true);
-    win.addEventListener("blur", onCancel);
+    const dragHandle = bindSinglePointerDrag(win, downEv, {
+      onMove,
+      onEnd: () => finish(true),
+      onCancel: () => finish(false),
+    });
+    activeDragHandle = dragHandle;
   });
 }

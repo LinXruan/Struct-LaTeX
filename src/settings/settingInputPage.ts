@@ -51,6 +51,7 @@ export class SmartInputPageController {
   }
 
   destroy(): void {
+    this.toolbarHandle?.destroy();
     this.ruleList.destroy();
     this.toolbarHandle = null;
   }
@@ -69,6 +70,7 @@ export class SmartInputPageController {
       });
     }
 
+    this.toolbarHandle?.destroy();
     this.toolbarHandle = renderRuleSectionToolbar(container, {
       title: t("settings.addRule.name"),
       rules: this.host.ruleStore.getRules(),

@@ -53,12 +53,28 @@ function renderUncachedMath(el: HTMLElement, tex: string): boolean {
   return false;
 }
 
+const previewEpochs = new WeakMap<HTMLElement, number>();
+
+function nextPreviewEpoch(el: HTMLElement): number {
+  const next = (previewEpochs.get(el) ?? 0) + 1;
+  previewEpochs.set(el, next);
+  return next;
+}
+
+/**
+ * Invalidates any in-flight async preview render targeting `el`.
+ */
+export function invalidateMathPreview(el: HTMLElement): void {
+  nextPreviewEpoch(el);
+}
+
 export function renderMathPreviewNow(el: HTMLElement, preview: RulePreviewResult): void {
+  const epoch = nextPreviewEpoch(el);
   if (applyPreviewErrorOrCache(el, preview)) return;
 
   void ensureMathJax()
     .then(() => {
-      if (!el.isConnected) return;
+      if (!el.isConnected || previewEpochs.get(el) !== epoch) return;
       if (applyPreviewErrorOrCache(el, preview)) return;
       if (renderUncachedMath(el, preview.tex)) {
         scheduleFinishRenderMath();
@@ -70,6 +86,7 @@ export function renderMathPreviewNow(el: HTMLElement, preview: RulePreviewResult
 export class LazyMathPreviewManager {
   private observer: IntersectionObserver | null = null;
   private readonly pending = new WeakMap<HTMLElement, () => RulePreviewResult>();
+  private readonly rendered = new WeakSet<HTMLElement>();
   private readonly queuedSet = new Set<HTMLElement>();
   private readonly queue: HTMLElement[] = [];
   private readonly win: Window;
@@ -163,6 +180,7 @@ export class LazyMathPreviewManager {
       if (!getter) continue;
 
       const preview = getter();
+      nextPreviewEpoch(target);
       totalCount++;
       if (!applyPreviewErrorOrCache(target, preview)) {
         if (renderUncachedMath(target, preview.tex)) {
@@ -170,6 +188,7 @@ export class LazyMathPreviewManager {
         }
         uncachedCount++;
       }
+      this.rendered.add(target);
     }
 
     if (needsFinish) {
@@ -181,9 +200,10 @@ export class LazyMathPreviewManager {
   }
 
   observe(el: HTMLElement, getPreview: () => RulePreviewResult): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.rendered.has(el)) return;
     if (!this.observer) {
       renderMathPreviewNow(el, getPreview());
+      this.rendered.add(el);
       return;
     }
     this.pending.set(el, getPreview);
@@ -193,6 +213,7 @@ export class LazyMathPreviewManager {
   refresh(el: HTMLElement, preview: RulePreviewResult): void {
     this.releaseTarget(el);
     renderMathPreviewNow(el, preview);
+    this.rendered.add(el);
   }
 
   destroy(): void {

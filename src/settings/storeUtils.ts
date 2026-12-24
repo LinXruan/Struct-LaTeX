@@ -12,6 +12,16 @@ export interface RuleStoreAppLike {
   };
 }
 
+let draftIdSeq = 0;
+
+/**
+ * Generates a collision-free draft ID using base-36 timestamp plus monotonic sequence.
+ */
+export function createUniqueDraftId(prefix: string): string {
+  draftIdSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${draftIdSeq.toString(36)}`;
+}
+
 export function normalizeVaultPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
 }
@@ -157,6 +167,16 @@ export class ListDraftCoordinator<T extends { id: string; enabled: boolean }> {
     this.pendingDraft = draft;
   }
 
+  /**
+   * Creates a new pending draft only when none exists; preserves an existing
+   * unsaved draft and returns `false` so callers can focus it instead of overwriting.
+   */
+  ensureDraft(createDraft: () => T): boolean {
+    if (this.pendingDraft) return false;
+    this.pendingDraft = createDraft();
+    return true;
+  }
+
   isPendingDraft(id: string): boolean {
     return this.pendingDraft?.id === id;
   }
@@ -166,11 +186,11 @@ export class ListDraftCoordinator<T extends { id: string; enabled: boolean }> {
   }
 
   async upsertAndSave(item: T, isNew: boolean): Promise<boolean> {
-    const pending = this.hooks.mutate((items) => upsertItemInList(items, item, isNew));
-    if (this.pendingDraft?.id === item.id && this.hooks.getItems().some((r) => r.id === item.id)) {
+    const saved = await this.hooks.mutate((items) => upsertItemInList(items, item, isNew));
+    if (saved && this.pendingDraft?.id === item.id) {
       this.pendingDraft = null;
     }
-    return await pending;
+    return saved;
   }
 
   async toggleEnabled(id: string, enabled: boolean): Promise<T | null> {

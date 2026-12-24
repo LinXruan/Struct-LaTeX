@@ -1,11 +1,11 @@
-import { setIcon, ToggleComponent } from "obsidian";
+import { Notice, setIcon, ToggleComponent } from "obsidian";
 import { t } from "../i18n";
 import { cloneTriggerRule, validateTriggerRule } from "../input/triggerEngine";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { RuleType } from "../input/types";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
 import { FilterState } from "./ruleFilter";
-import { InlineDraftRowGuard } from "./storeUtils";
+import { createUniqueDraftId, InlineDraftRowGuard } from "./storeUtils";
 
 export interface TriggerRowCallbacks {
   category: TriggerCategory;
@@ -17,7 +17,7 @@ export interface TriggerRowCallbacks {
 }
 
 export function createDraftTriggerRule(type: RuleType, category: TriggerCategory): TriggerRule {
-  const id = `trig-${category}-${type}-${Date.now().toString(36)}`;
+  const id = createUniqueDraftId(`trig-${category}-${type}`);
   if (type === "text") {
     return { id, name: t("draft.textName"), group: t("draft.group"), type: "text", enabled: true, trigger: "" };
   }
@@ -119,7 +119,14 @@ export function renderTriggerRuleRow(
       }
       syncInlineValidity();
     });
-    trigInput.addEventListener("blur", () => void commitIfValid());
+    trigInput.addEventListener("blur", () => {
+      void commitIfValid().catch((err) => {
+        const msg = err instanceof Error ? err.message || String(err) : String(err);
+        row.addClass("struct-latex-rule-invalid");
+        row.setAttr("title", msg);
+        new Notice(msg);
+      });
+    });
     trigInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") trigInput.blur();
     });
