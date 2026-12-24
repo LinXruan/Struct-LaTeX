@@ -183,6 +183,32 @@ export function isRegionCoveredBySourceRange(
 }
 
 /**
+ * Returns true when any range in `selection` intersects the strict interior `(range.from, range.to)`
+ * (a collapsed caret strictly inside, or a non-empty selection overlapping the span).
+ */
+export function doesSelectionOverlapRange(
+  selection: EditorSelection,
+  range: VisualSourceRange
+): boolean {
+  return selection.ranges.some((r) => r.from < range.to && r.to > range.from);
+}
+
+/**
+ * Resolves the closed visual-eligible `MathRegion` whose outer delimiter span matches `range`
+ * (`blockFrom === range.from && blockTo === range.to`), or `null` if no longer intact.
+ */
+export function findVisualRegionAtRange(
+  state: EditorState,
+  range: VisualSourceRange
+): MathRegion | null {
+  if (range.from < 0 || range.to > state.doc.length || range.from >= range.to) return null;
+  const region = findAdjacentClosedMathRegion(state, range.from, 1);
+  return region && region.blockFrom === range.from && region.blockTo === range.to
+    ? region
+    : null;
+}
+
+/**
  * Resolves the initial caret offset when opening a math block in temporary source mode,
  * skipping a leading newline inside multiline `$$\n...\n$$` blocks.
  */

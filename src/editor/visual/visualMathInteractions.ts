@@ -13,11 +13,12 @@ import {
   isVisualProxyFocusedInEditor,
   VisualViewFocusBridge,
 } from "./visualEditorFocusBridge";
-import type {
-  VisualFieldValue,
+import type { VisualFieldValue } from "./visualMathField";
+import {
+  PointerExitHoldTracker,
   VisualMathExtensionOptions,
   VisualMathRuntime,
-} from "./visualMathField";
+} from "./visualMathRuntime";
 import { PendingClickCoords } from "./visualMathWidget";
 import {
   isRegionCoveredBySourceRange,
@@ -28,12 +29,13 @@ import {
 
 /**
  * Handles click-to-enter capture over rendered Obsidian math, visual active CSS classes,
- * silent `contentDOM` focus handoff, active-session proxy convergence, and generation-guarded
- * braceless-script normalization while inside visual math editing.
+ * silent `contentDOM` focus handoff, pointer-exit passive hold tracking, active-session
+ * proxy convergence, and generation-guarded braceless-script normalization.
  */
 export class VisualMathInteractionPlugin {
   private readonly focusBridge: VisualViewFocusBridge;
   private readonly normalizer: VisualNormalizationScheduler;
+  private readonly pointerExitHold: PointerExitHoldTracker;
   private readonly onMouseDownCapture: (event: MouseEvent) => void;
   private readonly onClickCapture: (event: MouseEvent) => void;
   private readonly onContentFocus: () => void;
@@ -56,9 +58,17 @@ export class VisualMathInteractionPlugin {
         return val?.active ? val.region : null;
       },
     });
+    this.pointerExitHold = new PointerExitHoldTracker(view, {
+      isEnabled: () => this.options.isEnabled(),
+      isVisualActive: () => Boolean(this.view.state.field(this.visualField, false)?.active),
+      hasPassiveHold: () =>
+        Boolean(this.view.state.field(this.visualField, false)?.passiveHoldRange),
+      isViewDestroyed: () => this.runtime.isViewDestroyed(this.view),
+    });
     this.runtime.attachView(view, {
       scheduleFocusSync: () => this.focusBridge.scheduleFocusSync(),
       focusContentDom: () => this.focusContentDomSilently(),
+      isPointerExitHeld: () => this.pointerExitHold.isHeld(),
     });
     void ensureMathJax().catch(() => {});
     this.syncClasses(view);
@@ -90,6 +100,7 @@ export class VisualMathInteractionPlugin {
 
   destroy(): void {
     this.normalizer.destroy();
+    this.pointerExitHold.destroy();
     this.runtime.markViewDestroyed(this.view);
     this.runtime.detachView(this.view);
     this.focusBridge.detach();

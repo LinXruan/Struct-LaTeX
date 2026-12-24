@@ -3,56 +3,53 @@ import {
   Extension,
   Prec,
   Range,
-  StateEffect,
   StateField,
   Transaction,
 } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
-import { convertSourceForMathJaxRender } from "../../input/dialectConverter";
 import { buildMathTree } from "../../parser/builder";
 import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
-import { canRenderVisualTree } from "../../visual/renderTexBuilder";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { didSyntaxTreeChange } from "../editorRefresh";
-import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import {
-  isVisualProxyFocusedInEditor,
-} from "./visualEditorFocusBridge";
-import { PassiveMathWidget } from "./passiveMathWidget";
-import { VisualBridgeConfig } from "./visualEditSession";
+  BuiltWidgetDecoration,
+  collectPassiveShieldDecorations,
+  PassiveHoldTransitionInput,
+  resolveNextPassiveHoldRange,
+} from "./passiveMathWidget";
 import {
   createBoundaryArrowExtension,
   resolveVisualRenderTex,
 } from "./visualBoundaryEntry";
 import { createVisualInteractionPlugin } from "./visualMathInteractions";
 import {
-  PendingClickCoords,
-  VisualActiveSessionHandle,
-  VisualMathWidget,
-  VisualWidgetRuntime,
-} from "./visualMathWidget";
+  AttachedViewHooks,
+  enterVisualSourceModeEffect,
+  refreshVisualMathEffect,
+  releasePassiveHoldEffect,
+  VisualMathExtensionOptions,
+  VisualMathRuntime,
+} from "./visualMathRuntime";
+import { VisualMathWidget } from "./visualMathWidget";
 import { isStandaloneBlockMath } from "./visualNavigation";
 import {
   findActiveVisualRegion,
-  findAdjacentClosedMathRegion,
   isSelectionInsideSourceRange,
-  isVisualMathActive,
   mapVisualSourceRange,
   visualMathActiveFacet,
   VisualSourceRange,
 } from "./visualRegionLocator";
 
-export const refreshVisualMathEffect = StateEffect.define<null>();
-export const enterVisualSourceModeEffect = StateEffect.define<VisualSourceRange>();
-
-export interface VisualMathExtensionOptions {
-  isEnabled: () => boolean;
-  isArrowEntryEnabled?: () => boolean;
-  bridgeConfig: VisualBridgeConfig;
-  onProxyFocusChanged?: (focused: boolean, ownerDoc?: Document) => void;
-}
+export {
+  enterVisualSourceModeEffect,
+  refreshVisualMathEffect,
+  releasePassiveHoldEffect,
+  resolveNextPassiveHoldRange,
+  VisualMathRuntime,
+};
+export type { AttachedViewHooks, PassiveHoldTransitionInput, VisualMathExtensionOptions };
 
 export interface VisualFieldValue {
   decorations: DecorationSet;
@@ -60,6 +57,7 @@ export interface VisualFieldValue {
   hasBlockWidget: boolean;
   region: MathRegion | null;
   sourceRange: VisualSourceRange | null;
+  passiveHoldRange: VisualSourceRange | null;
 }
 
 const EMPTY_FIELD_VALUE: VisualFieldValue = {
@@ -68,211 +66,16 @@ const EMPTY_FIELD_VALUE: VisualFieldValue = {
   hasBlockWidget: false,
   region: null,
   sourceRange: null,
+  passiveHoldRange: null,
 };
 
-export interface AttachedViewHooks {
-  scheduleFocusSync: () => void;
-  focusContentDom: () => void;
-}
-
-/**
- * Per-extension runtime coordinator shared between the visual StateField, interaction plugin,
- * and mounted `VisualMathWidget` sessions.
- */
-export class VisualMathRuntime implements VisualWidgetRuntime {
-  readonly bridgeConfig: VisualBridgeConfig;
-  private readonly pendingClicks = new WeakMap<EditorView, PendingClickCoords>();
-  private readonly wantsFocusMap = new WeakMap<EditorView, boolean>();
-  private readonly activeSessions = new WeakMap<EditorView, VisualActiveSessionHandle>();
-  private readonly attachedViews = new Map<EditorView, AttachedViewHooks>();
-  private readonly destroyedViews = new WeakSet<EditorView>();
-
-  constructor(private readonly options: VisualMathExtensionOptions) {
-    this.bridgeConfig = options.bridgeConfig;
-  }
-
-  attachView(view: EditorView, hooks: AttachedViewHooks): void {
-    this.attachedViews.set(view, hooks);
-  }
-
-  detachView(view: EditorView): void {
-    this.attachedViews.delete(view);
-    this.activeSessions.delete(view);
-  }
-
-  registerSession(view: EditorView, session: VisualActiveSessionHandle): void {
-    this.activeSessions.set(view, session);
-  }
-
-  unregisterSession(view: EditorView, session: VisualActiveSessionHandle): void {
-    if (this.activeSessions.get(view) === session) {
-      this.activeSessions.delete(view);
-    }
-  }
-
-  focusActiveProxy(view: EditorView): boolean {
-    const session = this.activeSessions.get(view);
-    return session ? session.focusProxy() : false;
-  }
-
-  scheduleViewFocusSync(view: EditorView): void {
-    this.attachedViews.get(view)?.scheduleFocusSync();
-  }
-
-  focusContentDom(view: EditorView): void {
-    const hooks = this.attachedViews.get(view);
-    if (hooks) {
-      hooks.focusContentDom();
-      return;
-    }
-    if (
-      view.dom.isConnected &&
-      !view.state.readOnly &&
-      view.dom.ownerDocument.activeElement !== view.contentDOM
-    ) {
-      view.contentDOM.focus({ preventScroll: true });
-    }
-  }
-
-  isProxyFocusedForState(state: EditorState): boolean {
-    for (const view of this.attachedViews.keys()) {
-      if (view.state === state) {
-        return isVisualProxyFocusedInEditor(view.dom);
-      }
-    }
-    return false;
-  }
-
-  setPendingClick(view: EditorView, coords: PendingClickCoords): void {
-    this.pendingClicks.set(view, coords);
-  }
-
-  getPendingClick(view: EditorView): PendingClickCoords | null {
-    return this.pendingClicks.get(view) ?? null;
-  }
-
-  clearPendingClick(view: EditorView): void {
-    this.pendingClicks.delete(view);
-  }
-
-  setWantsFocus(view: EditorView, wants: boolean): void {
-    this.wantsFocusMap.set(view, wants);
-  }
-
-  getWantsFocus(view: EditorView): boolean {
-    return this.wantsFocusMap.get(view) ?? false;
-  }
-
-  enterSourceMode(view: EditorView, region: MathRegion, anchorPos?: number): void {
-    this.clearPendingClick(view);
-    this.setWantsFocus(view, false);
-    this.focusContentDom(view);
-    const selection = anchorPos !== undefined ? { anchor: anchorPos } : view.state.selection;
-    view.dispatch({
-      selection,
-      effects: enterVisualSourceModeEffect.of({ from: region.blockFrom, to: region.blockTo }),
-      scrollIntoView: anchorPos !== undefined,
-      annotations: [Transaction.addToHistory.of(false)],
-      userEvent: "select.struct-latex",
-    });
-  }
-
-  isVisualActive(view: EditorView): boolean {
-    return isVisualMathActive(view.state);
-  }
-
-  markViewDestroyed(view: EditorView): void {
-    this.destroyedViews.add(view);
-  }
-
-  clearViewDestroyed(view: EditorView): void {
-    this.destroyedViews.delete(view);
-  }
-
-  isViewDestroyed(view: EditorView): boolean {
-    return this.destroyedViews.has(view);
-  }
-
-  onProxyFocusChanged(focused: boolean, ownerDoc?: Document): void {
-    this.options.onProxyFocusChanged?.(focused, ownerDoc);
-  }
-}
-
-function buildPassiveBoundaryFieldValue(
+function buildActiveRegionDecoration(
   state: EditorState,
-  pos: number,
-  options: VisualMathExtensionOptions
-): VisualFieldValue {
-  const candidates: MathRegion[] = [];
-  const seen = new Set<number>();
-  for (const r of [
-    findAdjacentClosedMathRegion(state, pos, -1),
-    findAdjacentClosedMathRegion(state, pos, 1),
-  ]) {
-    if (!r || seen.has(r.blockFrom)) continue;
-    seen.add(r.blockFrom);
-    candidates.push(r);
-  }
-  if (candidates.length === 0) return EMPTY_FIELD_VALUE;
-
-  candidates.sort((a, b) => a.blockFrom - b.blockFrom);
-  const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
-  const decos: Range<Decoration>[] = [];
-  let hasBlockWidget = false;
-
-  for (const region of candidates) {
-    const raw = state.doc.sliceString(region.contentFrom, region.contentTo);
-    if (raw.trim().length === 0) continue;
-
-    const tree = analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
-    if (!canRenderVisualTree(tree)) continue;
-
-    const tex = convertSourceForMathJaxRender(raw.trim());
-    if (isMathJaxLoaded() && !canRenderMathJaxTex(tex, region.isBlock)) continue;
-
-    const isBlockWidget = isStandaloneBlockMath(state.doc, region);
-    if (isBlockWidget) hasBlockWidget = true;
-    const widget = new PassiveMathWidget(tex, region.isBlock, isBlockWidget);
-    decos.push(
-      Decoration.replace({ widget, block: isBlockWidget }).range(region.blockFrom, region.blockTo)
-    );
-  }
-
-  if (decos.length === 0) return EMPTY_FIELD_VALUE;
-
-  return {
-    decorations: Decoration.set(decos),
-    active: false,
-    hasBlockWidget,
-    region: null,
-    sourceRange: null,
-  };
-}
-
-function computeVisualFieldValue(
-  state: EditorState,
+  region: MathRegion,
   options: VisualMathExtensionOptions,
-  runtime: VisualMathRuntime,
-  sourceRange: VisualSourceRange | null
-): VisualFieldValue {
-  if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
-  if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_VALUE;
-  if (sourceRange && isSelectionInsideSourceRange(state.selection, sourceRange)) {
-    return { ...EMPTY_FIELD_VALUE, sourceRange };
-  }
-  if (state.selection.ranges.length !== 1) return EMPTY_FIELD_VALUE;
-
+  runtime: VisualMathRuntime
+): BuiltWidgetDecoration | null {
   const sel = state.selection.main;
-  const region = findActiveVisualRegion(state, sel.from);
-  if (!region) {
-    return sel.empty
-      ? buildPassiveBoundaryFieldValue(state, sel.head, options)
-      : EMPTY_FIELD_VALUE;
-  }
-  if (!sel.empty && (sel.from < region.contentFrom || sel.to > region.contentTo)) {
-    return EMPTY_FIELD_VALUE;
-  }
-
   const source = state.doc.sliceString(region.contentFrom, region.contentTo);
   const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
   const tree =
@@ -281,12 +84,7 @@ function computeVisualFieldValue(
       : analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
 
   const annotatedTex = resolveVisualRenderTex(tree, region.isBlock);
-  if (annotatedTex === null) {
-    return {
-      ...EMPTY_FIELD_VALUE,
-      sourceRange: { from: region.blockFrom, to: region.blockTo },
-    };
-  }
+  if (annotatedTex === null) return null;
 
   const stops = collectCaretStops(tree);
   const caretStopIdx = findCaretStopIndex(stops, sel.head - region.contentFrom);
@@ -314,13 +112,75 @@ function computeVisualFieldValue(
   });
 
   return {
-    decorations: Decoration.set([
-      Decoration.replace({ widget, block: isBlockWidget }).range(region.blockFrom, region.blockTo),
-    ]),
-    active: true,
-    hasBlockWidget: isBlockWidget,
-    region,
-    sourceRange: null,
+    deco: Decoration.replace({ widget, block: isBlockWidget }).range(
+      region.blockFrom,
+      region.blockTo
+    ),
+    isBlockWidget,
+  };
+}
+
+function computeVisualFieldValue(
+  state: EditorState,
+  options: VisualMathExtensionOptions,
+  runtime: VisualMathRuntime,
+  sourceRange: VisualSourceRange | null,
+  passiveHoldRange: VisualSourceRange | null
+): VisualFieldValue {
+  if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
+  if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_VALUE;
+  if (sourceRange && isSelectionInsideSourceRange(state.selection, sourceRange)) {
+    return { ...EMPTY_FIELD_VALUE, sourceRange };
+  }
+
+  const singleSel = state.selection.ranges.length === 1 ? state.selection.main : null;
+  let activeRegion: MathRegion | null = null;
+  let nextSourceRange: VisualSourceRange | null = null;
+  const decos: Range<Decoration>[] = [];
+  let hasBlockWidget = false;
+
+  if (singleSel) {
+    const candidate = findActiveVisualRegion(state, singleSel.from);
+    if (
+      candidate &&
+      (singleSel.empty ||
+        (singleSel.from >= candidate.contentFrom && singleSel.to <= candidate.contentTo))
+    ) {
+      const built = buildActiveRegionDecoration(state, candidate, options, runtime);
+      if (built) {
+        activeRegion = candidate;
+        decos.push(built.deco);
+        if (built.isBlockWidget) hasBlockWidget = true;
+      } else {
+        nextSourceRange = { from: candidate.blockFrom, to: candidate.blockTo };
+      }
+    }
+  }
+
+  const passive = collectPassiveShieldDecorations(
+    state,
+    activeRegion,
+    nextSourceRange,
+    passiveHoldRange,
+    options.bridgeConfig.getParseAmbiguousBars()
+  );
+  decos.push(...passive.decos);
+  if (passive.hasBlockWidget) hasBlockWidget = true;
+
+  if (decos.length === 0) {
+    return nextSourceRange
+      ? { ...EMPTY_FIELD_VALUE, sourceRange: nextSourceRange }
+      : EMPTY_FIELD_VALUE;
+  }
+
+  decos.sort((a, b) => a.from - b.from);
+  return {
+    decorations: Decoration.set(decos),
+    active: activeRegion !== null,
+    hasBlockWidget,
+    region: activeRegion,
+    sourceRange: nextSourceRange,
+    passiveHoldRange: passive.effectiveHoldRange,
   };
 }
 
@@ -333,7 +193,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const visualField = StateField.define<VisualFieldValue>({
     create(state) {
-      return computeVisualFieldValue(state, options, runtime, null);
+      return computeVisualFieldValue(state, options, runtime, null, null);
     },
     update(prev, tr) {
       let sourceRange = prev.sourceRange;
@@ -341,14 +201,20 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         sourceRange = mapVisualSourceRange(sourceRange, tr.changes);
       }
       let forceRefresh = false;
+      let clearHold = false;
 
       for (const effect of tr.effects) {
         if (effect.is(refreshVisualMathEffect)) {
           forceRefresh = true;
           sourceRange = null;
+          clearHold = true;
         } else if (effect.is(enterVisualSourceModeEffect)) {
           sourceRange = effect.value;
           forceRefresh = true;
+          clearHold = true;
+        } else if (effect.is(releasePassiveHoldEffect)) {
+          clearHold = true;
+          if (prev.passiveHoldRange !== null) forceRefresh = true;
         }
       }
 
@@ -367,7 +233,17 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         return prev;
       }
 
-      return computeVisualFieldValue(tr.state, options, runtime, sourceRange);
+      const nextHold = resolveNextPassiveHoldRange({
+        prevActive: prev.active,
+        prevRegion: prev.region,
+        prevPassiveHoldRange: prev.passiveHoldRange,
+        tr,
+        pointerExitHeld: runtime.isPointerExitHeldForState(tr.startState),
+        sourceRange,
+        clearHold,
+      });
+
+      return computeVisualFieldValue(tr.state, options, runtime, sourceRange, nextHold);
     },
     provide: (f) => [
       Prec.highest(EditorView.decorations.from(f, (v) => v.decorations)),
