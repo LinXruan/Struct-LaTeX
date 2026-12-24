@@ -27,6 +27,7 @@ import { createVisualInteractionPlugin } from "./visualMathInteractions";
 import {
   AttachedViewHooks,
   enterVisualSourceModeEffect,
+  isVisualProxyComposing,
   refreshVisualMathEffect,
   releasePassiveHoldEffect,
   VisualMathExtensionOptions,
@@ -44,6 +45,7 @@ import {
 
 export {
   enterVisualSourceModeEffect,
+  isVisualProxyComposing,
   refreshVisualMathEffect,
   releasePassiveHoldEffect,
   resolveNextPassiveHoldRange,

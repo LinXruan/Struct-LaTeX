@@ -146,7 +146,10 @@ describe("BUG 7 — single-source focus state machine (VE-01, VE-03, VE-04)", ()
         returnFocusToEditor: () => undefined,
       });
 
-      const oldSession = { focusProxy: () => adapter.focus() };
+      const oldSession = {
+        focusProxy: () => adapter.focus(),
+        isProxyComposing: () => adapter.isComposing(),
+      };
       runtime.registerSession(view as unknown as EditorView, oldSession);
 
       // Teardown sequence matching VisualWidgetSession.destroy() during widget replacement
@@ -177,6 +180,7 @@ describe("BUG 7 — single-source focus state machine (VE-01, VE-03, VE-04)", ()
           newFocused = true;
           return true;
         },
+        isProxyComposing: () => false,
       };
       runtime.registerSession(view as unknown as EditorView, newSession);
       runtime.unregisterSession(view as unknown as EditorView, oldSession);

@@ -502,25 +502,26 @@ describe("attachVisualViewFocusBridge — single-source EditorView focus model",
       emit("blur", { relatedTarget: contentDOM });
       assert.equal(syncCalls, 0);
 
-      // 1. IME compositionstart -> external blur WITHOUT compositionend -> schedules sync & resets composing
+      // 1. IME compositionstart -> external blur WITHOUT compositionend -> commits pending text, schedules sync & resets composing
       emit("compositionstart");
       mockTextarea.value = `${PROXY_SENTINEL}ni`;
       emit("blur", { relatedTarget: null });
       assert.equal(mockTextarea.value, PROXY_SENTINEL);
       assert.equal(syncCalls, 1);
+      assert.equal(state.doc.toString(), "$xni$");
 
-      // A late compositionend after blur sees only sentinel and inserts nothing
+      // A late compositionend after blur sees only sentinel and does not double-commit
       emit("compositionend");
-      assert.equal(state.doc.toString(), "$x$");
+      assert.equal(state.doc.toString(), "$xni$");
 
       // Focus back onto proxy schedules focus sync (for returning from another pane/window)
       emit("focus");
       assert.equal(syncCalls, 2);
       mockTextarea.value = `${PROXY_SENTINEL}a`;
       emit("input", { inputType: "insertText" });
-      assert.equal(state.doc.toString(), "$xa$");
+      assert.equal(state.doc.toString(), "$xnia$");
 
-      // 2. IME compositionstart -> blur to .mobile-toolbar resets composing without triggering external focus sync
+      // 2. IME compositionstart -> blur to .mobile-toolbar commits pending text & resets composing without external focus sync
       emit("compositionstart");
       mockTextarea.value = `${PROXY_SENTINEL}hao`;
       emit("blur", {
@@ -528,11 +529,12 @@ describe("attachVisualViewFocusBridge — single-source EditorView focus model",
       });
       assert.equal(mockTextarea.value, PROXY_SENTINEL);
       assert.equal(syncCalls, 2);
+      assert.equal(state.doc.toString(), "$xniahao$");
       emit("focus");
       assert.equal(syncCalls, 3);
       mockTextarea.value = `${PROXY_SENTINEL}b`;
       emit("input", { inputType: "insertText" });
-      assert.equal(state.doc.toString(), "$xab$");
+      assert.equal(state.doc.toString(), "$xniahaob$");
 
       // 3. Pending chord started on this view is cleared when proxy blurs outside owned targets
       const makeChordKey = (key: string) =>
@@ -554,7 +556,7 @@ describe("attachVisualViewFocusBridge — single-source EditorView focus model",
       // 4. Input event with insertFromPaste forwards isPaste=true (inserts literal '$' instead of exiting)
       mockTextarea.value = `${PROXY_SENTINEL}$`;
       emit("input", { inputType: "insertFromPaste" });
-      assert.equal(state.doc.toString(), "$xab$$");
+      assert.equal(state.doc.toString(), "$xniahaob$$");
     } finally {
       g.createEl = prevCreateEl;
     }

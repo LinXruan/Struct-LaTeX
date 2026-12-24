@@ -312,4 +312,6 @@ Return value:
   "visual.action.paste": "Paste",
   "visual.action.selectAll": "Select",
   "visual.action.source": "Source",
+  "notice.clipboardCopyFailed": "Failed to copy to clipboard",
+  "notice.clipboardCutFailed": "Failed to cut to clipboard; selection kept",
 };

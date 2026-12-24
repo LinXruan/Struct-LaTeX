@@ -1,6 +1,8 @@
 import { isolateHistory, selectAll } from "@codemirror/commands";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { Notice } from "obsidian";
+import { t } from "../../i18n";
 import { resolveForwardStructuralDelete } from "../../parser/deleteResolver";
 import { MathTree } from "../../parser/types";
 import {
@@ -14,7 +16,12 @@ import {
   resolveSelectionDeleteSpan,
   resolveSelectionReplaceSpan,
 } from "../../visual/selectionOps";
-import { analyzeMathRegion, findMathRegion, MathRegion } from "../mathRegion";
+import {
+  analyzeMathRegion,
+  findEmptyMathBlockDeleteSpan,
+  findMathRegion,
+  MathRegion,
+} from "../mathRegion";
 import {
   executeSmartBackspace,
   SmartBackspaceOptions,
@@ -22,6 +29,8 @@ import {
 } from "../smartBackspace";
 import { SmartInputProvider, tryExecuteSmartInputText } from "../smartInput";
 import { SmartJumpOptions, tryExecuteSmartJumpTrigger } from "../smartJump";
+import { canCommitAsyncVisualCut, writeClipboardText } from "./proxyInputProtocol";
+import { isVisualProxyComposing } from "./visualMathRuntime";
 
 export interface VisualActiveContext {
   region: MathRegion;
@@ -34,6 +43,7 @@ export interface VisualBridgeConfig {
   isMac?: boolean;
   isMobile?: boolean;
   isSmartJumpTriggerDisabled?: () => boolean;
+  writeClipboardText?: (text: string) => Promise<boolean>;
   smartInput: SmartInputProvider;
   smartJumps: readonly SmartJumpOptions[];
   smartBackspace: SmartBackspaceOptions;
@@ -155,10 +165,19 @@ export function executeVisualDeleteSelection(
  */
 export function executeVisualDeleteSelectionIfInsideMath(
   view: EditorView,
-  parseAmbiguousBars: boolean
+  parseAmbiguousBars: boolean,
+  proxyComposing = false
 ): boolean {
   const { state } = view;
-  if (state.readOnly || state.selection.ranges.length !== 1) return false;
+  if (
+    state.readOnly ||
+    view.composing ||
+    proxyComposing ||
+    isVisualProxyComposing(view) ||
+    state.selection.ranges.length !== 1
+  ) {
+    return false;
+  }
   const sel = state.selection.main;
   if (sel.empty) return false;
   const region = findMathRegion(state, sel.from);
@@ -255,11 +274,45 @@ export class VisualEditSession {
     return extractSelectionLatex(tree, relSel.from, relSel.to);
   }
 
-  cutSelection(): string | null {
+  copyOrCutSelectionAsync(
+    mode: "copy" | "cut",
+    options?: {
+      isDestroyed?: () => boolean;
+      isViewDestroyed?: () => boolean;
+      onAfterDelete?: () => void;
+    }
+  ): Promise<boolean> {
     const copied = this.getCopyText();
-    if (copied === null) return null;
-    this.deleteSelection();
-    return copied;
+    if (copied === null) return Promise.resolve(false);
+    const expectedDoc = this.view.state.doc;
+    const expectedSelection = this.view.state.selection;
+    const writeFn = this.config.writeClipboardText ?? writeClipboardText;
+
+    return writeFn(copied).then((ok) => {
+      if (!ok) {
+        new Notice(
+          t(mode === "cut" ? "notice.clipboardCutFailed" : "notice.clipboardCopyFailed")
+        );
+        return false;
+      }
+      if (mode === "copy") return true;
+      if (
+        !canCommitAsyncVisualCut({
+          destroyed: Boolean(options?.isDestroyed?.()),
+          readOnly: this.view.state.readOnly,
+          doc: this.view.state.doc,
+          expectedDoc,
+          selection: this.view.state.selection,
+          expectedSelection,
+          viewDestroyed: Boolean(options?.isViewDestroyed?.()),
+        })
+      ) {
+        return false;
+      }
+      const deleted = this.deleteSelection();
+      if (deleted) options?.onAfterDelete?.();
+      return deleted;
+    });
   }
 
   selectAll(returnFocus: () => void): void {
@@ -307,7 +360,27 @@ export class VisualEditSession {
     this.dispatchPlainInsert(sel.head, insert);
   }
 
+  private deleteEmptyRegionIfApplicable(): boolean {
+    const { state } = this.view;
+    const { region } = this.active;
+    if (!region.isClosed) return false;
+    const emptySpan =
+      region.contentFrom === region.contentTo
+        ? { from: region.blockFrom, to: region.blockTo }
+        : findEmptyMathBlockDeleteSpan(state, state.selection.main.head);
+    if (!emptySpan) return false;
+    this.view.dispatch({
+      changes: { from: emptySpan.from, to: emptySpan.to, insert: "" },
+      selection: { anchor: emptySpan.from },
+      scrollIntoView: true,
+      annotations: [isolateHistory.of("full")],
+      userEvent: "delete.struct-latex",
+    });
+    return true;
+  }
+
   deleteBackwardFallback(): void {
+    if (this.deleteEmptyRegionIfApplicable()) return;
     const { state } = this.view;
     const head = state.selection.main.head;
     const minPos = this.active.region.contentFrom;
@@ -323,6 +396,7 @@ export class VisualEditSession {
   }
 
   deleteForwardFallback(): void {
+    if (this.deleteEmptyRegionIfApplicable()) return;
     const { state } = this.view;
     const head = state.selection.main.head;
     const { region } = this.active;

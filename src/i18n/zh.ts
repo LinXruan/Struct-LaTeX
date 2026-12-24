@@ -312,4 +312,6 @@ export const ZH_MESSAGES: I18nMessages = {
   "visual.action.paste": "粘贴",
   "visual.action.selectAll": "选择",
   "visual.action.source": "源码",
+  "notice.clipboardCopyFailed": "复制到剪贴板失败",
+  "notice.clipboardCutFailed": "剪切到剪贴板失败，已保留原选区",
 };

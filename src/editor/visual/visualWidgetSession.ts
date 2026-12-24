@@ -164,6 +164,10 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
     return this.proxy.focus();
   }
 
+  isProxyComposing(): boolean {
+    return !this.destroyed && this.proxy.isComposing();
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;

@@ -19,6 +19,19 @@ const PASTE_OR_DROP_INPUT_TYPES = new Set([
   "insertFromYank",
 ]);
 
+const COMPOSITION_INPUT_TYPES = new Set([
+  "insertCompositionText",
+  "deleteCompositionText",
+]);
+
+const IGNORED_PROXY_INPUT_TYPES = new Set([
+  "deleteContentForward",
+  "deleteByCut",
+  "deleteByDrag",
+  "historyUndo",
+  "historyRedo",
+]);
+
 export interface AsyncPasteElementLike {
   readonly classList?: { contains: (cls: string) => boolean };
   closest?: (selector: string) => AsyncPasteElementLike | null;
@@ -47,6 +60,29 @@ export interface AsyncVisualPasteGuardContext<
   isInsideEditor: (el: TElement) => boolean;
   proxyIsActiveElement: boolean;
   wantsFocus: boolean;
+}
+
+export interface AsyncVisualCutGuardContext<
+  TSelection extends { eq(other: TSelection): boolean },
+> {
+  destroyed: boolean;
+  readOnly: boolean;
+  doc: unknown;
+  expectedDoc: unknown;
+  selection: TSelection;
+  expectedSelection: TSelection;
+  viewDestroyed?: boolean;
+}
+
+/**
+ * Verifies that an async clipboard cut is still safe to delete after `writeClipboardText()`
+ * succeeds, preventing stale deletions when document, selection, or session state changed.
+ */
+export function canCommitAsyncVisualCut<
+  TSelection extends { eq(other: TSelection): boolean },
+>(ctx: AsyncVisualCutGuardContext<TSelection>): boolean {
+  if (ctx.destroyed || ctx.readOnly || ctx.viewDestroyed) return false;
+  return ctx.doc === ctx.expectedDoc && ctx.selection.eq(ctx.expectedSelection);
 }
 
 /**
@@ -130,6 +166,14 @@ export function stripProxySentinel(raw: string): string {
 }
 
 /**
+ * Returns true when an `input` / `beforeinput` event signals IME composition even if
+ * the host omitted a paired `compositionstart` event (e.g. Samsung / Android keyboards).
+ */
+export function isProxyCompositionInput(inputType: string, isEventComposing: boolean): boolean {
+  return isEventComposing || COMPOSITION_INPUT_TYPES.has(inputType);
+}
+
+/**
  * Decides whether a proxy `beforeinput` event should be handled immediately.
  * Only cancelable events are handled here; non-cancelable events (common on Android IME)
  * defer to the ensuing `input` event to prevent double-backspace / double-enter.
@@ -139,7 +183,9 @@ export function classifyProxyBeforeInput(
   cancelable: boolean,
   composing: boolean
 ): ProxyBeforeInputDecision {
-  if (composing || !cancelable) return { kind: "none" };
+  if (composing || COMPOSITION_INPUT_TYPES.has(inputType) || !cancelable) {
+    return { kind: "none" };
+  }
   if (inputType === "deleteContentBackward") {
     return { kind: "handle", action: "backspace", suppressInput: "backspace" };
   }
@@ -150,19 +196,25 @@ export function classifyProxyBeforeInput(
 }
 
 /**
- * Classifies a proxy `input` event after sentinel stripping, deduplicating against
- * any action already executed during the corresponding `beforeinput` event.
+ * Classifies a proxy `input` event using an explicit `inputType` whitelist, deduplicating
+ * against any action already executed during the corresponding `beforeinput` event.
  */
 export function classifyProxyInput(
   rawValue: string,
   inputType: string,
   composing: boolean,
-  suppressedKind: ProxyActionKind | null
+  suppressedKind: ProxyActionKind | null,
+  isEventComposing = false
 ): ProxyInputDecision {
-  if (composing) return { kind: "ignore" };
+  if (composing || isProxyCompositionInput(inputType, isEventComposing)) {
+    return { kind: "ignore" };
+  }
+  if (IGNORED_PROXY_INPUT_TYPES.has(inputType)) {
+    return { kind: "ignore" };
+  }
 
   const isPaste = PASTE_OR_DROP_INPUT_TYPES.has(inputType);
-  if (inputType === "deleteContentBackward" || (rawValue.length === 0 && !isPaste)) {
+  if (inputType === "deleteContentBackward" || (inputType === "" && rawValue.length === 0)) {
     return suppressedKind === "backspace" ? { kind: "ignore" } : { kind: "backspace" };
   }
 

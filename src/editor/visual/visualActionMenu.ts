@@ -2,11 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { Menu } from "obsidian";
 import { t } from "../../i18n";
 import { MathRegion } from "../mathRegion";
-import {
-  canCommitAsyncVisualPaste,
-  readClipboardText,
-  writeClipboardText,
-} from "./proxyInputProtocol";
+import { canCommitAsyncVisualPaste, readClipboardText } from "./proxyInputProtocol";
 import { VisualActionCallbacks } from "./visualActionPill";
 import { VisualEditSession } from "./visualEditSession";
 import type { VisualWidgetRuntime } from "./visualMathWidget";
@@ -35,15 +31,22 @@ export function createVisualActionCallbacks(
   return {
     onCut: () => {
       if (host.isDestroyed()) return;
-      const cutText = host.createEditSession().cutSelection();
-      if (cutText !== null) void writeClipboardText(cutText);
-      host.hideTransientUi();
-      host.focusProxy();
+      const curView = host.getView();
+      const curRuntime = host.getRuntime();
+      void host.createEditSession().copyOrCutSelectionAsync("cut", {
+        isDestroyed: () => host.isDestroyed(),
+        isViewDestroyed: () => curRuntime.isViewDestroyed(curView),
+        onAfterDelete: () => {
+          host.hideTransientUi();
+          host.focusProxy();
+        },
+      });
     },
     onCopy: () => {
       if (host.isDestroyed()) return;
-      const copied = host.createEditSession().getCopyText();
-      if (copied !== null) void writeClipboardText(copied);
+      void host.createEditSession().copyOrCutSelectionAsync("copy", {
+        isDestroyed: () => host.isDestroyed(),
+      });
       host.focusProxy();
     },
     onPaste: () => {

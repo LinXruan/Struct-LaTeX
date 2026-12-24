@@ -27,6 +27,15 @@ export interface AttachedViewHooks {
   isPointerExitHeld?: () => boolean;
 }
 
+const runtimeByView = new WeakMap<EditorView, VisualMathRuntime>();
+
+/**
+ * Returns true when the active visual math proxy for `view` is currently in IME composition.
+ */
+export function isVisualProxyComposing(view: EditorView): boolean {
+  return runtimeByView.get(view)?.isActiveProxyComposing(view) ?? false;
+}
+
 /**
  * Per-extension runtime coordinator shared between the visual StateField, interaction plugin,
  * and mounted `VisualMathWidget` sessions.
@@ -45,15 +54,20 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 
   attachView(view: EditorView, hooks: AttachedViewHooks): void {
     this.attachedViews.set(view, hooks);
+    runtimeByView.set(view, this);
   }
 
   detachView(view: EditorView): void {
     this.attachedViews.delete(view);
     this.activeSessions.delete(view);
+    if (runtimeByView.get(view) === this) {
+      runtimeByView.delete(view);
+    }
   }
 
   registerSession(view: EditorView, session: VisualActiveSessionHandle): void {
     this.activeSessions.set(view, session);
+    runtimeByView.set(view, this);
   }
 
   unregisterSession(view: EditorView, session: VisualActiveSessionHandle): void {
@@ -65,6 +79,10 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   focusActiveProxy(view: EditorView): boolean {
     const session = this.activeSessions.get(view);
     return session ? session.focusProxy() : false;
+  }
+
+  isActiveProxyComposing(view: EditorView): boolean {
+    return this.activeSessions.get(view)?.isProxyComposing() ?? false;
   }
 
   scheduleViewFocusSync(view: EditorView): void {

@@ -1,9 +1,11 @@
 import { EditorView } from "@codemirror/view";
+import { isImeComposingEvent } from "../editorRefresh";
 import { clearPendingChord } from "../smartInput";
 import { CaretRect, MeasuredGeometry } from "./geometryMap";
 import {
   classifyProxyBeforeInput,
   classifyProxyInput,
+  isProxyCompositionInput,
   ProxyActionKind,
   resetProxyTextarea,
   stripProxySentinel,
@@ -93,6 +95,10 @@ export class VisualProxyAdapter {
     return this.element.ownerDocument.activeElement === this.element;
   }
 
+  isComposing(): boolean {
+    return this.composing;
+  }
+
   private createEditSession(): VisualEditSession {
     return new VisualEditSession(
       this.host.getView(),
@@ -116,7 +122,11 @@ export class VisualProxyAdapter {
       if (this.destroyed) return;
       if (this.composing) {
         this.composing = false;
+        const pending = stripProxySentinel(el.value);
         resetProxyTextarea(el);
+        if (pending) {
+          this.createEditSession().commitTextInput(pending, false);
+        }
       }
       this.suppressNextInputKind = null;
       const next = event.relatedTarget as
@@ -134,6 +144,13 @@ export class VisualProxyAdapter {
 
     el.addEventListener("keydown", (event) => {
       if (this.destroyed) return;
+      const view = this.host.getView();
+      if (isImeComposingEvent(event, view, this.composing)) {
+        if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+        }
+        return;
+      }
       if (
         event.key !== "Shift" &&
         event.key !== "Control" &&
@@ -143,12 +160,13 @@ export class VisualProxyAdapter {
         this.host.hideTransientUi();
       }
       new VisualKeyboardController(
-        this.host.getView(),
+        view,
         this.host.getActiveContext(),
         this.host.getGeometry(),
         this.host.getBridgeConfig(),
-        () => this.host.returnFocusToEditor()
-      ).handleKeydown(event);
+        () => this.host.returnFocusToEditor(),
+        () => this.destroyed
+      ).handleKeydown(event, this.composing);
     });
 
     el.addEventListener("compositionstart", () => {
@@ -169,10 +187,11 @@ export class VisualProxyAdapter {
 
     el.addEventListener("beforeinput", (event) => {
       if (this.destroyed) return;
+      const isEventComposing = "isComposing" in event && Boolean(event.isComposing);
       const decision = classifyProxyBeforeInput(
         event.inputType ?? "",
         event.cancelable,
-        this.composing
+        this.composing || isEventComposing
       );
       if (decision.kind !== "handle") return;
 
@@ -194,16 +213,20 @@ export class VisualProxyAdapter {
       if (this.destroyed) return;
       const inputType =
         "inputType" in event && typeof event.inputType === "string" ? event.inputType : "";
+      const isEventComposing = "isComposing" in event && Boolean(event.isComposing);
       const decision = classifyProxyInput(
         el.value,
         inputType,
         this.composing,
-        this.suppressNextInputKind
+        this.suppressNextInputKind,
+        isEventComposing
       );
       this.suppressNextInputKind = null;
 
       if (decision.kind === "ignore") {
-        if (!this.composing) resetProxyTextarea(el);
+        if (!this.composing && !isProxyCompositionInput(inputType, isEventComposing)) {
+          resetProxyTextarea(el);
+        }
         return;
       }
 
@@ -224,11 +247,13 @@ export class VisualProxyAdapter {
     });
 
     el.addEventListener("cut", (event) => {
-      if (this.destroyed) return;
-      const cutText = this.createEditSession().cutSelection();
+      if (this.destroyed || !event.clipboardData) return;
+      const session = this.createEditSession();
+      const cutText = session.getCopyText();
       if (cutText === null) return;
       event.preventDefault();
-      event.clipboardData?.setData("text/plain", cutText);
+      event.clipboardData.setData("text/plain", cutText);
+      session.deleteSelection();
       this.host.hideTransientUi();
       resetProxyTextarea(el);
     });

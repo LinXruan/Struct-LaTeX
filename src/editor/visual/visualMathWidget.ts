@@ -23,6 +23,7 @@ export interface VisualWidgetSelection {
 
 export interface VisualActiveSessionHandle {
   focusProxy(): boolean;
+  isProxyComposing(): boolean;
 }
 
 export interface VisualWidgetRuntime {

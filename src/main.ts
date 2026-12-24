@@ -1,7 +1,7 @@
 import { Extension, StateEffect, StateEffectType } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
-import { Notice, Platform, Plugin, Scope, moment } from "obsidian";
+import { Command, Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
 import {
   buildScopedRefreshEffects,
@@ -38,10 +38,12 @@ import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visual
 import { shouldBypassObsidianRootScope } from "./editor/visual/visualKeyboardController";
 import {
   createVisualMathExtension,
+  isVisualProxyComposing,
   refreshVisualMathEffect,
 } from "./editor/visual/visualMathField";
 import { isVisualMathActive } from "./editor/visual/visualRegionLocator";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
+import { I18nKey } from "./i18n/types";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
 import { RuleStore } from "./settings/ruleStore";
 import {
@@ -74,11 +76,31 @@ export function detectObsidianLanguage(): string {
   return moment?.locale?.() || "en";
 }
 
+export interface RegisteredCommandEntry {
+  readonly command: Pick<Command, "name">;
+  readonly nameKey: I18nKey;
+}
+
+export function formatPrefixedCommandName(pluginName: string, commandName: string): string {
+  return pluginName ? `${pluginName}: ${commandName}` : commandName;
+}
+
+export function refreshRegisteredCommandNames(
+  entries: readonly RegisteredCommandEntry[],
+  pluginName: string,
+  translate: (key: I18nKey) => string = t
+): void {
+  for (const entry of entries) {
+    entry.command.name = formatPrefixedCommandName(pluginName, translate(entry.nameKey));
+  }
+}
+
 export default class StructLatexPlugin extends Plugin {
   settings: PluginSettings = { ...DEFAULT_PLUGIN_SETTINGS };
   ruleStore!: RuleStore;
   triggerStore!: TriggerStore;
   private editorExtensions: Extension[] = [];
+  private readonly registeredCommands: RegisteredCommandEntry[] = [];
   private readonly liveViews = createLiveEditorViewRegistry();
   private unloaded = false;
   private visualKeymapManager: VisualKeymapScopeManager<Scope> | null = null;
@@ -94,6 +116,7 @@ export default class StructLatexPlugin extends Plugin {
   async onLanguageUpdated(): Promise<void> {
     if (this.unloaded) return;
     const locale = this.syncLocale();
+    refreshRegisteredCommandNames(this.registeredCommands, this.manifest.name);
     await this.ruleStore.syncRulesForLocale(locale);
   }
 
@@ -202,8 +225,9 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   private registerCommands(): void {
+    this.registeredCommands.length = 0;
     for (const cfg of JUMP_FEATURE_CONFIGS) {
-      this.addCommand({
+      const command = this.addCommand({
         id: cfg.cmdId,
         name: t(cfg.cmdNameKey),
         icon: cfg.icon,
@@ -220,9 +244,10 @@ export default class StructLatexPlugin extends Plugin {
           }
         },
       });
+      this.registeredCommands.push({ command, nameKey: cfg.cmdNameKey });
     }
 
-    this.addCommand({
+    const backspaceCmd = this.addCommand({
       id: SMART_BACKSPACE_COMMAND_ID,
       name: t("command.smartBackspace"),
       icon: "lucide-delete",
@@ -231,6 +256,7 @@ export default class StructLatexPlugin extends Plugin {
         const cm = (editor as unknown as { cm?: EditorView })?.cm;
         if (!cm) return;
         const visualActive = isVisualMathActive(cm.state);
+        if (cm.composing || (visualActive && isVisualProxyComposing(cm))) return;
         if (
           visualActive &&
           executeVisualDeleteSelectionIfInsideMath(cm, this.settings.parseAmbiguousBars)
@@ -240,6 +266,7 @@ export default class StructLatexPlugin extends Plugin {
         executeSmartBackspace(cm, this.settings.parseAmbiguousBars, visualActive);
       },
     });
+    this.registeredCommands.push({ command: backspaceCmd, nameKey: "command.smartBackspace" });
   }
 
   onSpecialSettingsChanged(scopes?: readonly EditorRefreshScope[]): void {
@@ -279,6 +306,7 @@ export default class StructLatexPlugin extends Plugin {
     this.unloaded = true;
     this.visualKeymapManager?.pop();
     this.liveViews.clear();
+    this.registeredCommands.length = 0;
     clearMathJaxCache();
     this.editorExtensions.length = 0;
   }

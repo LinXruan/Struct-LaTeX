@@ -283,6 +283,8 @@ export interface I18nMessages {
   "visual.action.paste": string;
   "visual.action.selectAll": string;
   "visual.action.source": string;
+  "notice.clipboardCopyFailed": string;
+  "notice.clipboardCutFailed": string;
 }
 
 export type I18nKey = keyof I18nMessages;

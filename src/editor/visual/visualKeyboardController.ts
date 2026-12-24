@@ -2,10 +2,10 @@ import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { matchesKeyEventCombo } from "../../input/keybindUtils";
 import { findCaretStopIndex } from "../../visual/caretModel";
+import { isImeComposingEvent } from "../editorRefresh";
 import { tryExecuteSmartInputKeydown } from "../smartInput";
 import { executeSmartJump } from "../smartJump";
 import { MeasuredGeometry } from "./geometryMap";
-import { writeClipboardText } from "./proxyInputProtocol";
 import {
   VisualActiveContext,
   VisualBridgeConfig,
@@ -114,7 +114,7 @@ export function classifyUnhandledModifierKey(
  * cleanly (letting whitelisted global shortcuts and F1-F12 continue to `app.scope`).
  */
 export function shouldBypassObsidianRootScope(event: KeyboardEvent, isMac: boolean): boolean {
-  if (event.isComposing || event.key === "Process") return false;
+  if (isImeComposingEvent(event)) return false;
   if (PURE_MODIFIER_KEYS.has(event.key) || FUNCTION_KEY_RE.test(event.key)) return false;
   if (!event.ctrlKey && !event.metaKey && !event.altKey) return true;
   return classifyUnhandledModifierKey(event, isMac) !== "allow";
@@ -133,7 +133,8 @@ export class VisualKeyboardController {
     private readonly active: VisualActiveContext,
     geom: MeasuredGeometry | null,
     private readonly config: VisualBridgeConfig,
-    private readonly returnFocus: () => void
+    private readonly returnFocus: () => void,
+    private readonly isDestroyed?: () => boolean
   ) {
     this.session = new VisualEditSession(view, active, config);
     this.navigator = new VisualNavigator(
@@ -145,8 +146,8 @@ export class VisualKeyboardController {
     );
   }
 
-  handleKeydown(event: KeyboardEvent): void {
-    if (event.isComposing || event.key === "Process") return;
+  handleKeydown(event: KeyboardEvent, proxyComposing = false): void {
+    if (isImeComposingEvent(event, this.view, proxyComposing)) return;
     const { state } = this.view;
     if (state.readOnly || state.selection.ranges.length > 1) return;
 
@@ -217,9 +218,9 @@ export class VisualKeyboardController {
       (keyLower === "c" || keyLower === "x")
     ) {
       this.consume(event);
-      const copied =
-        keyLower === "x" ? this.session.cutSelection() : this.session.getCopyText();
-      if (copied !== null) void writeClipboardText(copied);
+      void this.session.copyOrCutSelectionAsync(keyLower === "x" ? "cut" : "copy", {
+        isDestroyed: this.isDestroyed,
+      });
       return true;
     }
 
