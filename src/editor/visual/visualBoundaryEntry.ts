@@ -7,7 +7,8 @@ import { CaretStop, collectCaretStops } from "../../visual/caretModel";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
-import { hitTestCaretStop, MeasuredGeometry } from "./geometryMap";
+import { hitTestCaretStop } from "./caretGeometry";
+import { MeasuredGeometry } from "./geometryMap";
 import { resolvePendingClickDisposition } from "./selectionGeometry";
 import type {
   VisualFieldValue,

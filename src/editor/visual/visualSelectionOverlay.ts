@@ -7,7 +7,8 @@ import {
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { collectSelectedVisualRuns } from "../../visual/selectionOps";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
-import { CaretRect, hitTestCaretStop, MeasuredGeometry } from "./geometryMap";
+import { hitTestCaretStop } from "./caretGeometry";
+import { CaretRect, getGeometryScale, MeasuredGeometry, Scale2D } from "./geometryMap";
 import {
   ActionPillAnchor,
   computeInlineFrameRects,
@@ -51,6 +52,7 @@ export class VisualSelectionOverlay {
 
   private lastCaretRect: CaretRect | null = null;
   private lastOverlay: SelectionOverlayGeometry | null = null;
+  private lastScale: Scale2D = { scaleX: 1, scaleY: 1 };
   private pendingPillOnSync = false;
   private dragging = false;
   private lastTouchAt = 0;
@@ -69,6 +71,7 @@ export class VisualSelectionOverlay {
     this.handleController = new VisualHandleController({
       getWindow: () => this.getWindow(),
       getRootRect: () => this.renderer.getOriginRect(),
+      getGeometryScale: () => this.lastScale,
       getLastTouchAt: () => this.lastTouchAt,
       markTouch: () => {
         this.lastTouchAt = Date.now();
@@ -170,7 +173,7 @@ export class VisualSelectionOverlay {
     this.renderer.setCaretHandleVisible(true);
     this.renderer.mountHandles();
     this.renderer.syncClasses(this.lastOverlay !== null);
-    if (this.lastCaretRect) this.renderer.positionCaretHandle(this.lastCaretRect);
+    if (this.lastCaretRect) this.renderer.positionCaretHandle(this.lastCaretRect, this.lastScale);
   }
 
   requestActionPillRefresh(): void {
@@ -190,8 +193,9 @@ export class VisualSelectionOverlay {
 
   syncVisual(caretRect: CaretRect, geom: MeasuredGeometry): void {
     this.lastCaretRect = caretRect;
+    this.lastScale = getGeometryScale(geom);
     this.renderer.mountHandles();
-    this.renderer.positionCaretHandle(caretRect);
+    this.renderer.positionCaretHandle(caretRect, this.lastScale);
 
     const sel = this.host.getSelectionRange();
     if (!sel || sel.to <= sel.from) {
@@ -209,7 +213,7 @@ export class VisualSelectionOverlay {
     }
 
     this.lastOverlay = overlay;
-    this.renderer.renderSelection(overlay);
+    this.renderer.renderSelection(overlay, this.lastScale);
     this.syncActionPill(true);
   }
 
@@ -252,7 +256,8 @@ export class VisualSelectionOverlay {
       this.lastOverlay,
       this.lastCaretRect,
       hasSelection,
-      this.root.getBoundingClientRect()
+      this.root.getBoundingClientRect(),
+      this.lastScale
     );
     this.host.showActionPill(anchor, hasSelection);
   }
@@ -268,7 +273,8 @@ export class VisualSelectionOverlay {
         this.lastOverlay,
         this.lastCaretRect,
         hasSelection,
-        this.root.getBoundingClientRect()
+        this.root.getBoundingClientRect(),
+        this.lastScale
       );
       this.host.repositionActionPill(anchor, hasSelection);
     }
@@ -322,8 +328,21 @@ export class VisualSelectionOverlay {
     if (!objSel) return null;
     this.renderer.setCaretHandleVisible(false);
     this.renderer.setTouchHandlesVisible(fromTouch || this.host.isMobile());
-    this.pendingPillOnSync = openPill;
-    this.dispatchSelection(objSel.anchor, objSel.head);
+    const curSel = this.host.getSelectionRange();
+    const sameSelection =
+      curSel !== null &&
+      curSel.anchor === objSel.anchor &&
+      curSel.head === objSel.head &&
+      curSel.from === objSel.from &&
+      curSel.to === objSel.to;
+    if (sameSelection) {
+      this.pendingPillOnSync = false;
+      this.renderer.syncClasses(this.lastOverlay !== null);
+      if (openPill) this.openPill(true);
+    } else {
+      this.pendingPillOnSync = openPill;
+      this.dispatchSelection(objSel.anchor, objSel.head);
+    }
     return { from: objSel.from, to: objSel.to };
   }
 
@@ -344,7 +363,7 @@ export class VisualSelectionOverlay {
         else if (curSel && curSel.to > curSel.from) this.dispatchSelection(curSel.head);
         this.renderer.mountHandles();
         this.renderer.syncClasses(false);
-        if (this.lastCaretRect) this.renderer.positionCaretHandle(this.lastCaretRect);
+        if (this.lastCaretRect) this.renderer.positionCaretHandle(this.lastCaretRect, this.lastScale);
         this.host.focusProxy();
       },
       onDoubleTap: (x, y) => {

@@ -1597,7 +1597,8 @@ body.struct-latex-is-dragging * {
   border: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
-  z-index: var(--layer-popover, 60);
+  /* Explicit visual-math z-index stack: selection(0) < content/proxy(1) < caret(2) < handle-layer(210) < action-pill(220) */
+  z-index: 220;
   opacity: 0;
   pointer-events: none;
   overflow: hidden;

@@ -1,14 +1,17 @@
 import { ActiveDragSession, bindHandlePointerStart, startDragSession } from "./dragSession";
-import { CaretRect } from "./geometryMap";
+import { CaretRect, Scale2D } from "./geometryMap";
 import { isPointInSelectionOverlay, SelectionOverlayGeometry } from "./selectionGeometry";
 
 const MOUSE_DRAG_THRESHOLD_PX = 4;
 const CARET_HANDLE_DRAG_PX = 5;
 const TOUCH_CONTEXTMENU_GUARD_MS = 900;
 
+const DEFAULT_SCALE: Scale2D = { scaleX: 1, scaleY: 1 };
+
 export interface HandleControllerHost {
   getWindow: () => Window;
   getRootRect: () => DOMRect;
+  getGeometryScale?: () => Scale2D;
   getLastTouchAt: () => number;
   markTouch: () => void;
   syntheticMouseGuardMs: number;
@@ -94,7 +97,9 @@ export class VisualHandleController {
             overlay,
             this.host.getRootRect(),
             event.clientX,
-            event.clientY
+            event.clientY,
+            2,
+            this.getScale()
           );
         } else {
           hit = this.host.hitStopOffset(event.clientX, event.clientY);
@@ -138,9 +143,9 @@ export class VisualHandleController {
       initialX: currentX,
       initialY: currentY,
       onMove: (x, y) => this.host.selectToPoint(anchorRel, x, y),
-      onEnd: () => {
+      onEnd: (_didMove, cancelled) => {
         this.activeDrag = null;
-        this.host.onFocusProxy();
+        if (!cancelled) this.host.onFocusProxy();
       },
     });
   }
@@ -165,9 +170,10 @@ export class VisualHandleController {
         this.host.onCaretHandleDragStart();
 
         const rr = this.host.getRootRect();
+        const scale = this.getScale();
         const c = this.host.getLastCaretRect();
-        const dx = c ? startX - (rr.left + c.left) : 0;
-        const dy = c ? startY - (rr.top + c.top + c.height / 2) : 0;
+        const dx = c ? startX - (rr.left + c.left * scale.scaleX) : 0;
+        const dy = c ? startY - (rr.top + (c.top + c.height / 2) * scale.scaleY) : 0;
 
         this.activeDrag = startDragSession({
           win: this.host.getWindow(),
@@ -181,9 +187,10 @@ export class VisualHandleController {
             const hit = this.host.hitStopOffset(x - dx, y - dy);
             if (hit !== null) this.host.dispatchCollapsed(hit);
           },
-          onEnd: (didMove) => {
+          onEnd: (didMove, cancelled) => {
             this.activeDrag = null;
             this.host.onDragStateChanged(false);
+            if (cancelled) return;
             if (!didMove) this.host.onToggleCaretPill();
             this.host.onFocusProxy();
           },
@@ -210,11 +217,12 @@ export class VisualHandleController {
 
         const fixedAnchor = side === "start" ? curSel.to : curSel.from;
         const rr = this.host.getRootRect();
+        const scale = this.getScale();
         const ov = this.host.getLastOverlay();
         const pt = ov ? (side === "start" ? ov.startAnchor : ov.endAnchor) : null;
         const row = ov ? (side === "start" ? ov.rects[0] : ov.rects[ov.rects.length - 1]) : null;
-        const dx = pt ? startX - (rr.left + pt.x) : 0;
-        const dy = row ? startY - (rr.top + row.top + row.height / 2) : 0;
+        const dx = pt ? startX - (rr.left + pt.x * scale.scaleX) : 0;
+        const dy = row ? startY - (rr.top + (row.top + row.height / 2) * scale.scaleY) : 0;
 
         this.activeDrag = startDragSession({
           win: this.host.getWindow(),
@@ -224,14 +232,19 @@ export class VisualHandleController {
           thresholdPx: 0,
           touchId,
           onMove: (x, y) => this.host.selectToPoint(fixedAnchor, x - dx, y - dy),
-          onEnd: () => {
+          onEnd: (_didMove, cancelled) => {
             this.activeDrag = null;
             this.host.onDragStateChanged(false);
+            if (cancelled) return;
             this.host.onShowSelectionPillIfSelected();
             this.host.onFocusProxy();
           },
         });
       }
     );
+  }
+
+  private getScale(): Scale2D {
+    return this.host.getGeometryScale?.() ?? DEFAULT_SCALE;
   }
 }

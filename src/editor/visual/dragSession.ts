@@ -87,14 +87,17 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
     const onTouchCancel = (ev: TouchEvent): void => {
       if (!isPrimaryActive(ev)) finish(true);
     };
+    const onBlur = (): void => finish(true);
 
     win.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
     win.addEventListener("touchend", onTouchEnd, true);
     win.addEventListener("touchcancel", onTouchCancel, true);
+    win.addEventListener("blur", onBlur);
     detach = () => {
       win.removeEventListener("touchmove", onTouchMove, true);
       win.removeEventListener("touchend", onTouchEnd, true);
       win.removeEventListener("touchcancel", onTouchCancel, true);
+      win.removeEventListener("blur", onBlur);
     };
   } else {
     const onMouseMove = (ev: MouseEvent): void => {

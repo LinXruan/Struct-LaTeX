@@ -1,6 +1,7 @@
 import { CaretStop, findCaretStopIndex } from "../../visual/caretModel";
 import { VisualSelectionRun } from "../../visual/selectionOps";
-import { CaretRect, computeCaretRect, MeasuredGeometry, RelativeRect } from "./geometryMap";
+import { computeCaretRect } from "./caretGeometry";
+import { CaretRect, MeasuredGeometry, RelativeRect, Scale2D } from "./geometryMap";
 import type { PendingClickCoords } from "./visualMathWidget";
 
 export interface SelectionVisualRect {
@@ -203,30 +204,38 @@ export interface ActionPillPosition {
 }
 
 /**
- * Prevents translucent multi-row rectangles from overlapping vertically
- * (optionally enforcing a `gap` in px so adjacent borders do not collide).
+ * Prevents translucent multi-row rectangles from overlapping vertically when their
+ * horizontal spans intersect (optionally enforcing a `gap` in px), while preserving
+ * logical order so same-row horizontal segments never slice each other or invert anchors.
  */
 export function resolveNonOverlappingRowRects(
   rects: readonly SelectionVisualRect[],
   gap = 0
 ): SelectionVisualRect[] {
   if (rects.length <= 1) return rects.map((r) => ({ ...r }));
-  const sorted = rects.map((r) => ({ ...r })).sort((a, b) => a.top - b.top);
+  const out = rects.map((r) => ({ ...r }));
+  const order = out.map((_, idx) => idx).sort((a, b) => out[a].top - out[b].top || out[a].left - out[b].left);
+  const halfGap = gap / 2;
 
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const cur = sorted[i];
-    const next = sorted[i + 1];
-    const curBottom = cur.top + cur.height;
-    if (curBottom + gap > next.top) {
-      const mid = (curBottom + next.top) / 2;
-      const halfGap = gap / 2;
-      const nextBottom = next.top + next.height;
-      cur.height = Math.max(2, mid - halfGap - cur.top);
-      next.top = mid + halfGap;
-      next.height = Math.max(2, nextBottom - next.top);
+  for (let i = 0; i < order.length - 1; i++) {
+    const upper = out[order[i]];
+    for (let j = i + 1; j < order.length; j++) {
+      const lower = out[order[j]];
+      const hOverlap =
+        Math.min(upper.left + upper.width, lower.left + lower.width) -
+        Math.max(upper.left, lower.left);
+      if (hOverlap <= -gap) continue;
+      const upperBottom = upper.top + upper.height;
+      if (upperBottom + gap > lower.top) {
+        const mid = (upperBottom + lower.top) / 2;
+        const lowerBottom = lower.top + lower.height;
+        upper.height = Math.max(2, mid - halfGap - upper.top);
+        lower.top = mid + halfGap;
+        lower.height = Math.max(2, lowerBottom - lower.top);
+      }
     }
   }
-  return sorted;
+  return out;
 }
 
 const INLINE_FRAME_PAD_X = 3;
@@ -253,8 +262,37 @@ export function computeInlineFrameRects(geom: MeasuredGeometry): SelectionVisual
   return resolveNonOverlappingRowRects(rects, INLINE_FRAME_ROW_GAP);
 }
 
+export interface ViewportRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 /**
- * Computes viewport-clamped `(left, top)` for the mobile floating action pill:
+ * Reads the currently visible viewport box (respecting `window.visualViewport` so
+ * mobile soft keyboards and browser toolbars are excluded, falling back to `innerWidth`/`innerHeight`).
+ */
+export function getVisibleViewportRect(win: Pick<Window, "innerWidth" | "innerHeight" | "visualViewport">): ViewportRect {
+  const vv = win.visualViewport;
+  if (vv && Number.isFinite(vv.width) && vv.width > 0 && Number.isFinite(vv.height) && vv.height > 0) {
+    return {
+      left: Number.isFinite(vv.offsetLeft) ? vv.offsetLeft : 0,
+      top: Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0,
+      width: vv.width,
+      height: vv.height,
+    };
+  }
+  return {
+    left: 0,
+    top: 0,
+    width: win.innerWidth || 390,
+    height: win.innerHeight || 844,
+  };
+}
+
+/**
+ * Computes visible-viewport-clamped `(left, top)` for the mobile floating action pill:
  * prefers placing above the anchor rect, flips below (clearing handles) when near viewport top.
  */
 export function computeActionPillPosition(
@@ -265,19 +303,25 @@ export function computeActionPillPosition(
   viewportHeight: number,
   margin = 8,
   aboveGap = 10,
-  belowGap = 30
+  belowGap = 30,
+  viewportLeft = 0,
+  viewportTop = 0
 ): ActionPillPosition {
   const centerX = (anchor.left + anchor.right) / 2;
-  const maxLeft = Math.max(margin, viewportWidth - pillWidth - margin);
-  const left = Math.min(maxLeft, Math.max(margin, centerX - pillWidth / 2));
+  const minLeft = viewportLeft + margin;
+  const maxLeft = Math.max(minLeft, viewportLeft + viewportWidth - pillWidth - margin);
+  const left = Math.min(maxLeft, Math.max(minLeft, centerX - pillWidth / 2));
+
+  const minTop = viewportTop + margin;
+  const maxTop = Math.max(minTop, viewportTop + viewportHeight - pillHeight - margin);
 
   const aboveTop = anchor.top - pillHeight - aboveGap;
-  if (aboveTop >= margin) {
-    return { left, top: aboveTop, placement: "above" };
+  if (aboveTop >= minTop) {
+    return { left, top: Math.min(maxTop, aboveTop), placement: "above" };
   }
 
   const belowTop = anchor.bottom + belowGap;
-  const clampedBelow = Math.min(Math.max(margin, viewportHeight - pillHeight - margin), belowTop);
+  const clampedBelow = Math.min(maxTop, Math.max(minTop, belowTop));
   return { left, top: clampedBelow, placement: "below" };
 }
 
@@ -309,28 +353,32 @@ export function computeSelectionOverlay(
 /**
  * Computes viewport coordinates for the mobile action pill from selection bounds or caret rect.
  */
+const DEFAULT_SCALE: Scale2D = { scaleX: 1, scaleY: 1 };
+
 export function computeOverlayViewportAnchor(
   originRect: Pick<DOMRect, "left" | "top" | "right" | "bottom">,
   overlay: SelectionOverlayGeometry | null,
   caretRect: CaretRect | null,
   hasSelection: boolean,
-  fallbackRect: Pick<DOMRect, "left" | "top" | "right" | "bottom"> = originRect
+  fallbackRect: Pick<DOMRect, "left" | "top" | "right" | "bottom"> = originRect,
+  scale: Scale2D = DEFAULT_SCALE
 ): ActionPillAnchor {
   if (hasSelection && overlay) {
     const b = overlay.bounds;
     return {
-      left: originRect.left + b.left,
-      right: originRect.left + b.left + b.width,
-      top: originRect.top + b.top,
-      bottom: originRect.top + b.top + b.height,
+      left: originRect.left + b.left * scale.scaleX,
+      right: originRect.left + (b.left + b.width) * scale.scaleX,
+      top: originRect.top + b.top * scale.scaleY,
+      bottom: originRect.top + (b.top + b.height) * scale.scaleY,
     };
   }
   if (caretRect) {
+    const caretX = originRect.left + caretRect.left * scale.scaleX;
     return {
-      left: originRect.left + caretRect.left - 8,
-      right: originRect.left + caretRect.left + 8,
-      top: originRect.top + caretRect.top,
-      bottom: originRect.top + caretRect.top + caretRect.height,
+      left: caretX - 8,
+      right: caretX + 8,
+      top: originRect.top + caretRect.top * scale.scaleY,
+      bottom: originRect.top + (caretRect.top + caretRect.height) * scale.scaleY,
     };
   }
   return {
@@ -351,33 +399,36 @@ export interface ScrollContainerMetrics {
 }
 
 /**
- * Computes the translation offset converting `root`-relative coordinates into
- * a scrolling ancestor's (`view.scrollDOM`) positioned content coordinates.
+ * Computes the local-CSS translation offset converting `root`-relative coordinates into
+ * a scrolling ancestor's (`view.scrollDOM`) positioned content coordinates, normalizing
+ * viewport rect deltas by `scale` before combining with local `clientLeft`/`scrollLeft`.
  */
 export function computeHandleLayerOffset(
   rootRect: Pick<DOMRect, "left" | "top">,
-  scroll: ScrollContainerMetrics
+  scroll: ScrollContainerMetrics,
+  scale: Scale2D = DEFAULT_SCALE
 ): HandleAnchor {
   return {
-    x: rootRect.left - scroll.left - scroll.clientLeft + scroll.scrollLeft,
-    y: rootRect.top - scroll.top - scroll.clientTop + scroll.scrollTop,
+    x: (rootRect.left - scroll.left) / scale.scaleX - scroll.clientLeft + scroll.scrollLeft,
+    y: (rootRect.top - scroll.top) / scale.scaleY - scroll.clientTop + scroll.scrollTop,
   };
 }
 
 /**
  * Returns `true` when viewport coordinates `(clientX, clientY)` fall inside any
- * highlighted selection rectangle in `overlay` (within `slopPx` tolerance).
+ * highlighted selection rectangle in `overlay` (within local `slopPx` tolerance).
  */
 export function isPointInSelectionOverlay(
   overlay: SelectionOverlayGeometry | null,
   originRect: Pick<DOMRect, "left" | "top">,
   clientX: number,
   clientY: number,
-  slopPx = 2
+  slopPx = 2,
+  scale: Scale2D = DEFAULT_SCALE
 ): boolean {
   if (!overlay || overlay.rects.length === 0) return false;
-  const rx = clientX - originRect.left;
-  const ry = clientY - originRect.top;
+  const rx = (clientX - originRect.left) / scale.scaleX;
+  const ry = (clientY - originRect.top) / scale.scaleY;
   for (const r of overlay.rects) {
     if (
       rx >= r.left - slopPx &&

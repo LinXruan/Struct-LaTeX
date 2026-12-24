@@ -1,6 +1,10 @@
 import { t } from "../../i18n";
 import { I18nKey } from "../../i18n/types";
-import { ActionPillAnchor, computeActionPillPosition } from "./selectionGeometry";
+import {
+  ActionPillAnchor,
+  computeActionPillPosition,
+  getVisibleViewportRect,
+} from "./selectionGeometry";
 
 export interface VisualActionCallbacks {
   onCut: () => void;
@@ -84,6 +88,8 @@ export class VisualActionPill {
       this.doc.addEventListener("touchstart", this.onGlobalDismiss, true);
       win.addEventListener("scroll", this.onViewportChange, true);
       win.addEventListener("resize", this.onViewportChange);
+      win.visualViewport?.addEventListener("resize", this.onViewportChange);
+      win.visualViewport?.addEventListener("scroll", this.onViewportChange);
     }
   }
 
@@ -99,12 +105,18 @@ export class VisualActionPill {
     }
     const win = this.doc.defaultView ?? window;
     const rect = this.pillEl.getBoundingClientRect();
+    const vp = getVisibleViewportRect(win);
     const pos = computeActionPillPosition(
       anchor,
       rect.width || 200,
       rect.height || 32,
-      win.innerWidth || 390,
-      win.innerHeight || 844
+      vp.width,
+      vp.height,
+      8,
+      10,
+      30,
+      vp.left,
+      vp.top
     );
     this.pillEl.style.transform = `translate3d(${Math.round(pos.left)}px, ${Math.round(pos.top)}px, 0)`;
     this.pillEl.setAttribute("data-placement", pos.placement);
@@ -119,6 +131,8 @@ export class VisualActionPill {
     this.doc.removeEventListener("touchstart", this.onGlobalDismiss, true);
     win.removeEventListener("scroll", this.onViewportChange, true);
     win.removeEventListener("resize", this.onViewportChange);
+    win.visualViewport?.removeEventListener("resize", this.onViewportChange);
+    win.visualViewport?.removeEventListener("scroll", this.onViewportChange);
   }
 
   destroy(): void {

@@ -4,10 +4,12 @@ import {
   computeCaretRect,
   findVerticalCaretStop,
   hitTestCaretStop,
+  resolveCaretRects,
+} from "../../src/editor/visual/caretGeometry";
+import {
   MeasuredGeometry,
   measureVisualGeometry,
   RelativeRect,
-  resolveCaretRects,
   translateMeasuredGeometry,
 } from "../../src/editor/visual/geometryMap";
 import {

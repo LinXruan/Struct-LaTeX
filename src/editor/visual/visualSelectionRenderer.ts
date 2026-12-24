@@ -1,4 +1,4 @@
-import { CaretRect } from "./geometryMap";
+import { CaretRect, Scale2D } from "./geometryMap";
 import {
   computeHandleLayerOffset,
   HandleAnchor,
@@ -136,8 +136,8 @@ export class VisualSelectionRenderer {
     this.handleHostEl.classList.toggle("is-touch-handles", hasSelection && this.showTouchHandles);
   }
 
-  positionCaretHandle(caretRect: CaretRect): void {
-    const off = this.computeHandleOffset();
+  positionCaretHandle(caretRect: CaretRect, scale?: Scale2D): void {
+    const off = this.computeHandleOffset(scale);
     this.caretHandleEl.style.transform = `translate3d(${off.x + caretRect.left}px, ${off.y + caretRect.top + caretRect.height}px, 0)`;
   }
 
@@ -150,7 +150,7 @@ export class VisualSelectionRenderer {
     );
   }
 
-  renderSelection(overlay: SelectionOverlayGeometry): void {
+  renderSelection(overlay: SelectionOverlayGeometry, scale?: Scale2D): void {
     syncRectPool(
       this.layerEl,
       this.rectEls,
@@ -158,7 +158,7 @@ export class VisualSelectionRenderer {
       overlay.rects
     );
 
-    const off = this.computeHandleOffset();
+    const off = this.computeHandleOffset(scale);
     this.startHandleEl.style.transform = `translate3d(${off.x + overlay.startAnchor.x}px, ${off.y + overlay.startAnchor.y}px, 0)`;
     this.endHandleEl.style.transform = `translate3d(${off.x + overlay.endAnchor.x}px, ${off.y + overlay.endAnchor.y}px, 0)`;
     this.root.classList.add("has-selection");
@@ -183,19 +183,23 @@ export class VisualSelectionRenderer {
     this.mountedInScroller = false;
   }
 
-  private computeHandleOffset(): HandleAnchor {
+  private computeHandleOffset(scale?: Scale2D): HandleAnchor {
     if (!this.mountedInScroller) return { x: 0, y: 0 };
     const scroller = this.getScrollContainer();
     if (!scroller) return { x: 0, y: 0 };
     const originRect = this.getOriginRect();
     const scrollRect = scroller.getBoundingClientRect();
-    return computeHandleLayerOffset(originRect, {
-      left: scrollRect.left,
-      top: scrollRect.top,
-      clientLeft: scroller.clientLeft || 0,
-      clientTop: scroller.clientTop || 0,
-      scrollLeft: scroller.scrollLeft || 0,
-      scrollTop: scroller.scrollTop || 0,
-    });
+    return computeHandleLayerOffset(
+      originRect,
+      {
+        left: scrollRect.left,
+        top: scrollRect.top,
+        clientLeft: scroller.clientLeft || 0,
+        clientTop: scroller.clientTop || 0,
+        scrollLeft: scroller.scrollLeft || 0,
+        scrollTop: scroller.scrollTop || 0,
+      },
+      scale
+    );
   }
 }

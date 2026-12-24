@@ -10,7 +10,8 @@ import {
   resolveMathBlockExit,
   resolveMathBlockLeftExit,
 } from "../smartJump";
-import { findVerticalCaretStop, MeasuredGeometry } from "./geometryMap";
+import { findVerticalCaretStop } from "./caretGeometry";
+import { MeasuredGeometry } from "./geometryMap";
 import { VisualActiveContext } from "./visualEditSession";
 
 /**

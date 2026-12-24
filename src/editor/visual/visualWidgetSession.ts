@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
-import { computeCaretRect, MeasuredGeometry } from "./geometryMap";
+import { computeCaretRect } from "./caretGeometry";
+import { MeasuredGeometry } from "./geometryMap";
 import { createVisualActionCallbacks, showVisualContextMenu } from "./visualActionMenu";
 import { VisualActionPill } from "./visualActionPill";
 import { consumePendingVisualClick } from "./visualBoundaryEntry";
