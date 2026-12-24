@@ -24,11 +24,12 @@ import { PassiveMathWidget } from "./passiveMathWidget";
 import { VisualBridgeConfig } from "./visualEditSession";
 import {
   createBoundaryArrowExtension,
-  createVisualInteractionPlugin,
   resolveVisualRenderTex,
-} from "./visualMathInteractions";
+} from "./visualBoundaryEntry";
+import { createVisualInteractionPlugin } from "./visualMathInteractions";
 import {
   PendingClickCoords,
+  VisualActiveSessionHandle,
   VisualMathWidget,
   VisualWidgetRuntime,
 } from "./visualMathWidget";
@@ -82,6 +83,7 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
   readonly bridgeConfig: VisualBridgeConfig;
   private readonly pendingClicks = new WeakMap<EditorView, PendingClickCoords>();
   private readonly wantsFocusMap = new WeakMap<EditorView, boolean>();
+  private readonly activeSessions = new WeakMap<EditorView, VisualActiveSessionHandle>();
   private readonly attachedViews = new Map<EditorView, AttachedViewHooks>();
   private readonly destroyedViews = new WeakSet<EditorView>();
 
@@ -95,6 +97,22 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 
   detachView(view: EditorView): void {
     this.attachedViews.delete(view);
+    this.activeSessions.delete(view);
+  }
+
+  registerSession(view: EditorView, session: VisualActiveSessionHandle): void {
+    this.activeSessions.set(view, session);
+  }
+
+  unregisterSession(view: EditorView, session: VisualActiveSessionHandle): void {
+    if (this.activeSessions.get(view) === session) {
+      this.activeSessions.delete(view);
+    }
+  }
+
+  focusActiveProxy(view: EditorView): boolean {
+    const session = this.activeSessions.get(view);
+    return session ? session.focusProxy() : false;
   }
 
   scheduleViewFocusSync(view: EditorView): void {
@@ -359,17 +377,16 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   // While `.sl-visual-proxy` owns focus, `view.hasFocus` stays true for ecosystem parity,
   // which causes CM6's DOMObserver to attempt applying stale `contentDOM` selection reads
-  // (e.g. collapsed at the widget boundary) whenever MathJax mutates inside the widget.
-  // Reject those stale bare `select` transactions while proxy holds focus.
+  // collapsed at the active widget boundary whenever MathJax mutates inside the widget.
+  // Reject only those stale boundary read-backs while allowing explicit external navigation.
   const domSelectionGuard = EditorState.transactionFilter.of((tr) => {
+    const activeRegion = tr.startState.field(visualField, false)?.region ?? null;
     if (
-      !tr.docChanged &&
-      tr.effects.length === 0 &&
-      tr.selection &&
-      tr.isUserEvent("select") &&
-      !tr.isUserEvent("select.struct-latex") &&
-      isVisualMathActive(tr.startState) &&
-      runtime.isProxyFocusedForState(tr.startState)
+      shouldDropStaleDomSelection(
+        tr,
+        activeRegion,
+        runtime.isProxyFocusedForState(tr.startState)
+      )
     ) {
       return [];
     }
@@ -382,4 +399,25 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
     createBoundaryArrowExtension(options, runtime, visualField),
     createVisualInteractionPlugin(options, runtime, visualField),
   ];
+}
+
+/**
+ * Returns true only for stale CM6 `DOMObserver` selection read-backs collapsed on the active
+ * visual widget boundary (`blockFrom` / `blockTo`) without `scrollIntoView`, letting explicit
+ * external commands, searches, range selections, and out-of-widget jumps pass through.
+ */
+export function shouldDropStaleDomSelection(
+  tr: Transaction,
+  activeRegion: MathRegion | null,
+  proxyFocused: boolean
+): boolean {
+  if (!activeRegion || !proxyFocused) return false;
+  if (tr.docChanged || tr.effects.length > 0 || !tr.selection || tr.scrollIntoView) {
+    return false;
+  }
+  const userEvent = tr.annotation(Transaction.userEvent);
+  if (userEvent !== "select" && userEvent !== "select.pointer") return false;
+  if (tr.selection.ranges.length !== 1 || !tr.selection.main.empty) return false;
+  const head = tr.selection.main.head;
+  return head === activeRegion.blockFrom || head === activeRegion.blockTo;
 }

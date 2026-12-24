@@ -1,56 +1,34 @@
 import { EditorView } from "@codemirror/view";
-import {
-  ensureMathJax,
-  flushFinishRenderMath,
-  isMathJaxLoaded,
-  renderTexToElement,
-} from "../mathJaxCache";
-import {
-  computeCaretRect,
-  hitTestCaretStop,
-  MeasuredGeometry,
-  measureVisualGeometry,
-  translateMeasuredGeometry,
-} from "./geometryMap";
-import {
-  canCommitAsyncVisualPaste,
-  readClipboardText,
-  writeClipboardText,
-} from "./proxyInputProtocol";
-import { resolvePendingClickDisposition } from "./selectionGeometry";
-import { showVisualContextMenu } from "./visualActionMenu";
-import { VisualActionCallbacks, VisualActionPill } from "./visualActionPill";
+import { computeCaretRect, MeasuredGeometry } from "./geometryMap";
+import { createVisualActionCallbacks, showVisualContextMenu } from "./visualActionMenu";
+import { VisualActionPill } from "./visualActionPill";
+import { consumePendingVisualClick } from "./visualBoundaryEntry";
 import { handoffVisualFocusOnDestroy } from "./visualEditorFocusBridge";
 import { VisualActiveContext, VisualEditSession } from "./visualEditSession";
-import type { VisualMathWidgetData } from "./visualMathWidget";
+import type { VisualActiveSessionHandle, VisualMathWidgetData } from "./visualMathWidget";
 import { VisualProxyAdapter } from "./visualProxyAdapter";
+import { VisualRenderController } from "./visualRenderController";
 import { VisualSelectionOverlay } from "./visualSelectionOverlay";
 
 /**
- * Owns the live mounted DOM instance of a `VisualMathWidget`, encapsulating MathJax
- * rendering, geometry measurement, caret/proxy alignment, pending click handoff,
- * selection overlay, floating action pill, and teardown lifecycle.
+ * Owns the live mounted DOM instance of a `VisualMathWidget`, coordinating the proxy
+ * textarea, selection overlay, floating action pill, caret alignment, pending click
+ * handoff, and teardown lifecycle while delegating MathJax rendering & measurement
+ * to `VisualRenderController`.
  */
-export class VisualWidgetSession {
+export class VisualWidgetSession implements VisualActiveSessionHandle {
   readonly root: HTMLElement;
   private readonly contentEl: HTMLElement;
   private readonly caretEl: HTMLElement;
   private readonly proxy: VisualProxyAdapter;
   private readonly overlay: VisualSelectionOverlay;
   private readonly actionPill: VisualActionPill;
+  private readonly renderer: VisualRenderController;
   private readonly isBlockWidget: boolean;
-  private readonly resizeObserver: ResizeObserver | null;
 
   private data: VisualMathWidgetData;
   private view: EditorView;
-  private renderedTex: string | null = null;
-  private renderedDisplay: boolean | null = null;
-  private geom: MeasuredGeometry | null = null;
   private framedGeom: MeasuredGeometry | null = null;
-  private measuredScroll = { left: 0, top: 0 };
-  private relayoutRafId: number | null = null;
-  private pendingRelayout: "scroll" | "full" | null = null;
-  private renderSeq = 0;
   private destroyed = false;
 
   constructor(data: VisualMathWidgetData, view: EditorView) {
@@ -64,10 +42,21 @@ export class VisualWidgetSession {
       : createSpan({ cls: "sl-visual-math sl-visual-inline", attr: { contenteditable: "false" } });
 
     this.contentEl = createSpan({ cls: "sl-visual-content" });
-
     this.caretEl = createSpan({ cls: "sl-visual-caret", attr: { "aria-hidden": "true" } });
 
-    const actionCallbacks = this.createActionCallbacks();
+    const actionCallbacks = createVisualActionCallbacks({
+      isDestroyed: () => this.destroyed,
+      getRoot: () => this.root,
+      getView: () => this.view,
+      getRegion: () => this.data.region,
+      getRuntime: () => this.data.runtime,
+      createEditSession: () => this.createEditSession(),
+      isProxyActiveElement: () => this.proxy.isActiveElement(),
+      focusProxy: () => this.focusProxy(),
+      hideTransientUi: () => this.overlay.hideTransientUi(),
+      requestActionPillRefresh: () => this.overlay.requestActionPillRefresh(),
+      returnFocusToEditor: () => this.returnFocusToEditor(),
+    });
     this.actionPill = new VisualActionPill(doc, this.root, actionCallbacks, (node) =>
       this.overlay.isHandleNode(node)
     );
@@ -81,8 +70,8 @@ export class VisualWidgetSession {
       getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
       isMobile: () => Boolean(bridgeConfig.isMobile),
       getScrollContainer: () => this.view.scrollDOM ?? null,
-      ensureGeometry: () => this.ensureGeometry(),
-      focusProxy: () => this.proxy.focus(),
+      ensureGeometry: () => this.renderer.ensureGeometry(),
+      focusProxy: () => this.focusProxy(),
       markWantsFocus: () => this.data.runtime.setWantsFocus(this.view, true),
       openContextMenu: (ev, hasSelection) => {
         showVisualContextMenu(ev, hasSelection, actionCallbacks);
@@ -98,7 +87,7 @@ export class VisualWidgetSession {
       getView: () => this.view,
       getActiveContext: () => this.activeContext(),
       getBridgeConfig: () => this.data.runtime.bridgeConfig,
-      getGeometry: () => this.geom,
+      getGeometry: () => this.renderer.getGeometry(),
       isOwnedFocusTarget: (node) => this.root.contains(node) || this.overlay.isHandleNode(node),
       scheduleViewFocusSync: () => this.data.runtime.scheduleViewFocusSync(this.view),
       setWantsFocus: (wants) => this.data.runtime.setWantsFocus(this.view, wants),
@@ -111,6 +100,21 @@ export class VisualWidgetSession {
       returnFocusToEditor: () => this.returnFocusToEditor(),
     });
 
+    this.renderer = new VisualRenderController({
+      root: this.root,
+      contentEl: this.contentEl,
+      isBlockWidget: this.isBlockWidget,
+      getOriginEl: () => this.overlay.layerEl,
+      getObserveTargets: () => [this.root, this.view.contentDOM, this.view.scrollDOM],
+      onGeometryUpdated: (allowConsumeClick) => {
+        this.positionCaretAndProxy();
+        if (allowConsumeClick) this.consumePendingClickIfAny();
+      },
+      onRenderFailed: () => {
+        this.data.runtime.enterSourceMode(this.view, this.data.region);
+      },
+    });
+
     if (!this.isBlockWidget) {
       this.root.appendChild(this.overlay.frameLayerEl);
     }
@@ -120,9 +124,9 @@ export class VisualWidgetSession {
     this.root.appendChild(this.proxy.element);
     this.overlay.mountHandles();
 
-    this.resizeObserver = this.createResizeObserver();
+    this.data.runtime.registerSession(this.view, this);
     this.bindRootEvents();
-    this.renderMath();
+    this.renderer.render(this.data.annotatedTex, this.data.region.isBlock);
     this.focusProxyIfWanted();
   }
 
@@ -135,36 +139,44 @@ export class VisualWidgetSession {
 
   update(nextData: VisualMathWidgetData, view: EditorView): void {
     const sourceChanged = this.data.source !== nextData.source;
+    if (this.view !== view) {
+      this.data.runtime.unregisterSession(this.view, this);
+    }
     this.data = nextData;
     this.view = view;
+    this.data.runtime.registerSession(view, this);
 
     if (sourceChanged) {
       this.overlay.hideTransientUi();
     }
 
-    const texChanged =
-      this.renderedTex !== nextData.annotatedTex ||
-      this.renderedDisplay !== nextData.region.isBlock;
-
-    if (texChanged) this.renderMath();
-    else this.positionCaretAndProxy();
+    if (!this.renderer.hasSameRender(nextData.annotatedTex, nextData.region.isBlock)) {
+      this.renderer.render(nextData.annotatedTex, nextData.region.isBlock);
+    } else {
+      this.positionCaretAndProxy();
+    }
 
     this.focusProxyIfWanted();
+  }
+
+  focusProxy(): boolean {
+    if (this.destroyed) return false;
+    return this.proxy.focus();
   }
 
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.renderSeq++;
-    this.cancelScheduledRelayout();
+    const { view, data } = this;
+    const { runtime } = data;
+    runtime.unregisterSession(view, this);
+
     const proxyWasFocused = this.proxy.isActiveElement();
     this.proxy.destroy();
-    this.resizeObserver?.disconnect();
+    this.renderer.destroy();
     this.overlay.destroy();
     this.actionPill.destroy();
 
-    const { view, data } = this;
-    const { runtime } = data;
     if (proxyWasFocused) {
       runtime.onProxyFocusChanged?.(false, this.root.ownerDocument);
     }
@@ -175,11 +187,8 @@ export class VisualWidgetSession {
       isViewDestroyed: () => runtime.isViewDestroyed(view),
       isVisualActive: () => runtime.isVisualActive(view),
       clearWantsFocus: () => runtime.setWantsFocus(view, false),
+      focusContentDom: () => runtime.focusContentDom(view),
     });
-  }
-
-  private getWindow(): Window {
-    return this.root.ownerDocument.defaultView ?? window;
   }
 
   private activeContext(): VisualActiveContext {
@@ -198,67 +207,6 @@ export class VisualWidgetSession {
     );
   }
 
-  private cancelScheduledRelayout(): void {
-    if (this.relayoutRafId !== null) {
-      this.getWindow().cancelAnimationFrame(this.relayoutRafId);
-      this.relayoutRafId = null;
-    }
-    this.pendingRelayout = null;
-  }
-
-  private measureGeometryNow(): MeasuredGeometry {
-    this.cancelScheduledRelayout();
-    this.measuredScroll = {
-      left: this.contentEl.scrollLeft,
-      top: this.contentEl.scrollTop,
-    };
-    this.geom = measureVisualGeometry(this.root, this.contentEl, this.overlay.layerEl, {
-      includeAtomicBoxes: !this.isBlockWidget,
-    });
-    return this.geom;
-  }
-
-  private applyScrollTranslation(): void {
-    this.cancelScheduledRelayout();
-    if (!this.geom) return;
-    const curLeft = this.contentEl.scrollLeft;
-    const curTop = this.contentEl.scrollTop;
-    const dx = this.measuredScroll.left - curLeft;
-    const dy = this.measuredScroll.top - curTop;
-    this.measuredScroll = { left: curLeft, top: curTop };
-    this.geom = translateMeasuredGeometry(this.geom, dx, dy);
-  }
-
-  private scheduleRelayout(kind: "scroll" | "full"): void {
-    if (this.destroyed || !this.root.isConnected) return;
-    if (this.pendingRelayout === "full") return;
-    this.pendingRelayout = kind;
-    if (this.relayoutRafId !== null) return;
-    this.relayoutRafId = this.getWindow().requestAnimationFrame(() => {
-      this.relayoutRafId = null;
-      const pending = this.pendingRelayout;
-      this.pendingRelayout = null;
-      if (this.destroyed || !this.root.isConnected || !pending) return;
-      if (pending === "scroll" && this.geom) {
-        this.applyScrollTranslation();
-      } else {
-        this.measureGeometryNow();
-      }
-      this.positionCaretAndProxy();
-    });
-  }
-
-  private ensureGeometry(): MeasuredGeometry | null {
-    if (!this.root.isConnected) return this.geom;
-    if (!this.geom || this.pendingRelayout === "full") {
-      return this.measureGeometryNow();
-    }
-    if (this.pendingRelayout === "scroll") {
-      this.applyScrollTranslation();
-    }
-    return this.geom;
-  }
-
   private returnFocusToEditor(): void {
     this.overlay.hideTransientUi();
     this.data.runtime.setWantsFocus(this.view, false);
@@ -275,7 +223,7 @@ export class VisualWidgetSession {
 
   private positionCaretAndProxy(): void {
     if (!this.root.isConnected) return;
-    const geom = this.ensureGeometry();
+    const geom = this.renderer.ensureGeometry();
     if (!geom) return;
 
     if (!this.isBlockWidget && this.framedGeom !== geom) {
@@ -305,109 +253,18 @@ export class VisualWidgetSession {
   }
 
   private consumePendingClickIfAny(): void {
-    const pending = this.data.runtime.getPendingClick(this.view);
-    if (!pending) return;
-
-    const disposition = resolvePendingClickDisposition(
-      pending,
-      Date.now(),
-      this.data.region.blockFrom,
-      this.geom !== null
-    );
-    if (disposition === "defer") return;
-    this.data.runtime.clearPendingClick(this.view);
-    if (disposition === "discard" || !this.geom) return;
-
-    const idx = hitTestCaretStop(
-      this.data.stops,
-      this.geom,
-      this.overlay.getOriginRect(),
-      pending.clientX,
-      pending.clientY
-    );
-    if (idx < 0) return;
-
-    const stop = this.data.stops[idx];
-    if (idx !== this.data.caretStopIdx) {
-      this.view.dispatch({
-        selection: { anchor: this.data.region.contentFrom + stop.offset },
-        scrollIntoView: true,
-        userEvent: "select.struct-latex",
-      });
-    }
-
-    if (this.data.runtime.bridgeConfig.isMobile) {
-      this.overlay.revealTouchCaretHandle();
-    } else if (pending.pointerDown) {
-      this.overlay.startMouseDrag(
-        stop.offset,
-        pending.clientX,
-        pending.clientY,
-        pending.dragClientX,
-        pending.dragClientY
-      );
-    }
-  }
-
-  private renderMath(): void {
-    const { annotatedTex, region, runtime } = this.data;
-    const seq = ++this.renderSeq;
-
-    const apply = (): void => {
-      if (seq !== this.renderSeq) return;
-      this.contentEl.replaceChildren();
-      const res = renderTexToElement(this.contentEl, annotatedTex, region.isBlock);
-      if (!res.ok || res.hasError || this.contentEl.querySelector("mjx-merror") !== null) {
-        queueMicrotask(() => {
-          if (!this.destroyed) runtime.enterSourceMode(this.view, this.data.region);
-        });
-        return;
-      }
-
-      this.renderedTex = annotatedTex;
-      this.renderedDisplay = region.isBlock;
-      this.geom = null;
-
-      const finalizeMeasure = (allowConsumeClick: boolean): void => {
-        if (seq !== this.renderSeq || !this.root.isConnected) return;
-        this.measureGeometryNow();
-        this.positionCaretAndProxy();
-        if (allowConsumeClick) this.consumePendingClickIfAny();
-      };
-
-      if (this.root.isConnected) finalizeMeasure(false);
-      const scheduleFrame = (): void => {
-        this.getWindow().requestAnimationFrame(() => finalizeMeasure(true));
-      };
-      if (!res.cached) {
-        void flushFinishRenderMath()
-          .then(scheduleFrame)
-          .catch(() => {});
-      } else {
-        scheduleFrame();
-      }
-    };
-
-    if (isMathJaxLoaded()) {
-      apply();
-      return;
-    }
-    void ensureMathJax().then(apply, () => {
-      if (seq === this.renderSeq && !this.destroyed) {
-        runtime.enterSourceMode(this.view, this.data.region);
-      }
+    consumePendingVisualClick({
+      view: this.view,
+      runtime: this.data.runtime,
+      region: this.data.region,
+      stops: this.data.stops,
+      caretStopIdx: this.data.caretStopIdx,
+      geom: this.renderer.getGeometry(),
+      getOriginRect: () => this.overlay.getOriginRect(),
+      revealTouchCaretHandle: () => this.overlay.revealTouchCaretHandle(),
+      startMouseDrag: (anchorRel, downX, downY, dragX, dragY) =>
+        this.overlay.startMouseDrag(anchorRel, downX, downY, dragX, dragY),
     });
-  }
-
-  private createResizeObserver(): ResizeObserver | null {
-    if (typeof ResizeObserver === "undefined") return null;
-    const ro = new ResizeObserver(() => {
-      this.scheduleRelayout("full");
-    });
-    ro.observe(this.root);
-    if (this.view.contentDOM) ro.observe(this.view.contentDOM);
-    if (this.view.scrollDOM) ro.observe(this.view.scrollDOM);
-    return ro;
   }
 
   private bindRootEvents(): void {
@@ -427,72 +284,11 @@ export class VisualWidgetSession {
       (event) => {
         if (!this.root.isConnected) return;
         this.overlay.hideTransientUi();
-        this.scheduleRelayout(
-          event.target === this.contentEl && this.geom ? "scroll" : "full"
+        this.renderer.scheduleRelayout(
+          event.target === this.contentEl && this.renderer.getGeometry() ? "scroll" : "full"
         );
       },
       { capture: true, passive: true }
     );
-  }
-
-  private createActionCallbacks(): VisualActionCallbacks {
-    return {
-      onCut: () => {
-        if (this.destroyed) return;
-        const cutText = this.createEditSession().cutSelection();
-        if (cutText !== null) void writeClipboardText(cutText);
-        this.overlay.hideTransientUi();
-        this.proxy.focus();
-      },
-      onCopy: () => {
-        if (this.destroyed) return;
-        const copied = this.createEditSession().getCopyText();
-        if (copied !== null) void writeClipboardText(copied);
-        this.proxy.focus();
-      },
-      onPaste: () => {
-        if (this.destroyed) return;
-        const expectedDoc = this.view.state.doc;
-        const expectedSelection = this.view.state.selection;
-        this.data.runtime.setWantsFocus(this.view, true);
-        this.overlay.hideTransientUi();
-        void readClipboardText().then((text) => {
-          const ownerDoc = this.root.ownerDocument;
-          if (
-            !canCommitAsyncVisualPaste({
-              destroyed: this.destroyed,
-              rootConnected: this.root.isConnected,
-              text,
-              readOnly: this.view.state.readOnly,
-              doc: this.view.state.doc,
-              expectedDoc,
-              selection: this.view.state.selection,
-              expectedSelection,
-              viewDestroyed: this.data.runtime.isViewDestroyed(this.view),
-              visualActive: this.data.runtime.isVisualActive(this.view),
-              ownerDocument: ownerDoc,
-              workspaceLeaf: this.view.dom.closest?.(".workspace-leaf") ?? null,
-              isInsideEditor: (el) => this.root.contains(el) || this.view.dom.contains(el),
-              proxyIsActiveElement: this.proxy.isActiveElement(),
-              wantsFocus: this.data.runtime.getWantsFocus(this.view),
-            })
-          ) {
-            return;
-          }
-          this.createEditSession().commitTextInput(text, true);
-          this.proxy.focus();
-        });
-      },
-      onSelectAll: () => {
-        if (this.destroyed) return;
-        this.overlay.requestActionPillRefresh();
-        this.createEditSession().selectAll(() => this.returnFocusToEditor());
-      },
-      onShowSource: () => {
-        if (this.destroyed) return;
-        this.overlay.hideTransientUi();
-        this.data.runtime.enterSourceMode(this.view, this.data.region);
-      },
-    };
   }
 }

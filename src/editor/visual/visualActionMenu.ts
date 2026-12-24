@@ -1,6 +1,100 @@
+import { EditorView } from "@codemirror/view";
 import { Menu } from "obsidian";
 import { t } from "../../i18n";
+import { MathRegion } from "../mathRegion";
+import {
+  canCommitAsyncVisualPaste,
+  readClipboardText,
+  writeClipboardText,
+} from "./proxyInputProtocol";
 import { VisualActionCallbacks } from "./visualActionPill";
+import { VisualEditSession } from "./visualEditSession";
+import type { VisualWidgetRuntime } from "./visualMathWidget";
+
+export interface VisualActionCallbackHost {
+  isDestroyed: () => boolean;
+  getRoot: () => HTMLElement;
+  getView: () => EditorView;
+  getRegion: () => MathRegion;
+  getRuntime: () => VisualWidgetRuntime;
+  createEditSession: () => VisualEditSession;
+  isProxyActiveElement: () => boolean;
+  focusProxy: () => boolean;
+  hideTransientUi: () => void;
+  requestActionPillRefresh: () => void;
+  returnFocusToEditor: () => void;
+}
+
+/**
+ * Builds the shared cut / copy / guarded-async-paste / select-all / show-source callbacks
+ * used by both the desktop context menu and mobile floating action pill.
+ */
+export function createVisualActionCallbacks(
+  host: VisualActionCallbackHost
+): VisualActionCallbacks {
+  return {
+    onCut: () => {
+      if (host.isDestroyed()) return;
+      const cutText = host.createEditSession().cutSelection();
+      if (cutText !== null) void writeClipboardText(cutText);
+      host.hideTransientUi();
+      host.focusProxy();
+    },
+    onCopy: () => {
+      if (host.isDestroyed()) return;
+      const copied = host.createEditSession().getCopyText();
+      if (copied !== null) void writeClipboardText(copied);
+      host.focusProxy();
+    },
+    onPaste: () => {
+      if (host.isDestroyed()) return;
+      const view = host.getView();
+      const runtime = host.getRuntime();
+      const expectedDoc = view.state.doc;
+      const expectedSelection = view.state.selection;
+      runtime.setWantsFocus(view, true);
+      host.hideTransientUi();
+      void readClipboardText().then((text) => {
+        const curView = host.getView();
+        const root = host.getRoot();
+        const curRuntime = host.getRuntime();
+        if (
+          !canCommitAsyncVisualPaste({
+            destroyed: host.isDestroyed(),
+            rootConnected: root.isConnected,
+            text,
+            readOnly: curView.state.readOnly,
+            doc: curView.state.doc,
+            expectedDoc,
+            selection: curView.state.selection,
+            expectedSelection,
+            viewDestroyed: curRuntime.isViewDestroyed(curView),
+            visualActive: curRuntime.isVisualActive(curView),
+            ownerDocument: root.ownerDocument,
+            workspaceLeaf: curView.dom.closest?.(".workspace-leaf") ?? null,
+            isInsideEditor: (el) => root.contains(el) || curView.dom.contains(el),
+            proxyIsActiveElement: host.isProxyActiveElement(),
+            wantsFocus: curRuntime.getWantsFocus(curView),
+          })
+        ) {
+          return;
+        }
+        host.createEditSession().commitTextInput(text, true);
+        host.focusProxy();
+      });
+    },
+    onSelectAll: () => {
+      if (host.isDestroyed()) return;
+      host.requestActionPillRefresh();
+      host.createEditSession().selectAll(() => host.returnFocusToEditor());
+    },
+    onShowSource: () => {
+      if (host.isDestroyed()) return;
+      host.hideTransientUi();
+      host.getRuntime().enterSourceMode(host.getView(), host.getRegion());
+    },
+  };
+}
 
 /**
  * Displays Obsidian's native context menu for desktop right-click inside a visual math widget.

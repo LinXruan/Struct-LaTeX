@@ -30,7 +30,10 @@ import {
   SmartInputProvider,
 } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
-import { VISUAL_PROXY_CLASS } from "./editor/visual/visualEditorFocusBridge";
+import {
+  VISUAL_PROXY_CLASS,
+  VisualKeymapScopeManager,
+} from "./editor/visual/visualEditorFocusBridge";
 import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
 import { shouldBypassObsidianRootScope } from "./editor/visual/visualKeyboardController";
 import {
@@ -78,9 +81,7 @@ export default class StructLatexPlugin extends Plugin {
   private editorExtensions: Extension[] = [];
   private readonly liveViews = createLiveEditorViewRegistry();
   private unloaded = false;
-  private visualKeymapScope: Scope | null = null;
-  private visualKeymapScopePushed = false;
-  private visualKeymapScopeWin: Window | null = null;
+  private visualKeymapManager: VisualKeymapScopeManager<Scope> | null = null;
   private readonly enqueueSave = createSerialAsyncQueue();
   private lastJsErrorAt = 0;
 
@@ -255,42 +256,28 @@ export default class StructLatexPlugin extends Plugin {
     return this.enqueueSave(() => this.saveData(this.settings));
   }
 
-  private popVisualKeymapScope(): void {
-    if (!this.visualKeymapScopePushed || !this.visualKeymapScope) return;
-    this.app.keymap.popScope(this.visualKeymapScope);
-    this.visualKeymapScopePushed = false;
-    this.visualKeymapScopeWin = null;
+  private getVisualKeymapManager(): VisualKeymapScopeManager<Scope> {
+    if (!this.visualKeymapManager) {
+      this.visualKeymapManager = new VisualKeymapScopeManager(this.app.keymap, () => {
+        const scope = new Scope(this.app.scope);
+        scope.register(null, null, (event) => {
+          const target = event.target as HTMLElement | null;
+          if (!target?.classList?.contains(VISUAL_PROXY_CLASS)) return undefined;
+          return shouldBypassObsidianRootScope(event, Platform.isMacOS) ? true : undefined;
+        });
+        return scope;
+      });
+    }
+    return this.visualKeymapManager;
   }
 
   private syncVisualKeymapScope(focused: boolean, ownerDoc?: Document): void {
-    if (!focused) {
-      if (ownerDoc?.activeElement?.classList?.contains(VISUAL_PROXY_CLASS)) return;
-      this.popVisualKeymapScope();
-      return;
-    }
-
-    if (!this.visualKeymapScope) {
-      this.visualKeymapScope = new Scope(this.app.scope);
-      this.visualKeymapScope.register(null, null, (event) => {
-        const target = event.target as HTMLElement | null;
-        if (!target?.classList?.contains(VISUAL_PROXY_CLASS)) return undefined;
-        return shouldBypassObsidianRootScope(event, Platform.isMacOS) ? true : undefined;
-      });
-    }
-    const targetWin = ownerDoc?.defaultView ?? window;
-    if (this.visualKeymapScopePushed && this.visualKeymapScopeWin !== targetWin) {
-      this.popVisualKeymapScope();
-    }
-    if (!this.visualKeymapScopePushed) {
-      this.app.keymap.pushScope(this.visualKeymapScope);
-      this.visualKeymapScopePushed = true;
-      this.visualKeymapScopeWin = targetWin;
-    }
+    this.getVisualKeymapManager().sync(focused, ownerDoc);
   }
 
   onunload(): void {
     this.unloaded = true;
-    this.popVisualKeymapScope();
+    this.visualKeymapManager?.pop();
     this.liveViews.clear();
     clearMathJaxCache();
     this.editorExtensions.length = 0;

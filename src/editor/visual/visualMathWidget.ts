@@ -21,8 +21,14 @@ export interface VisualWidgetSelection {
   to: number;
 }
 
+export interface VisualActiveSessionHandle {
+  focusProxy(): boolean;
+}
+
 export interface VisualWidgetRuntime {
   bridgeConfig: VisualBridgeConfig;
+  registerSession: (view: EditorView, session: VisualActiveSessionHandle) => void;
+  unregisterSession: (view: EditorView, session: VisualActiveSessionHandle) => void;
   scheduleViewFocusSync: (view: EditorView) => void;
   focusContentDom: (view: EditorView) => void;
   getPendingClick: (view: EditorView) => PendingClickCoords | null;

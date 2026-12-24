@@ -1,0 +1,215 @@
+import {
+  ensureMathJax,
+  flushFinishRenderMath,
+  isMathJaxLoaded,
+  RenderTexResult,
+  renderTexToElement,
+} from "../mathJaxCache";
+
+export interface VisualRenderMathJaxDeps {
+  isMathJaxLoaded: () => boolean;
+  ensureMathJax: () => Promise<void>;
+  renderTexToElement: (targetEl: HTMLElement, tex: string, display: boolean) => RenderTexResult;
+  flushFinishRenderMath: () => Promise<void>;
+}
+
+const DEFAULT_MATHJAX_DEPS: VisualRenderMathJaxDeps = {
+  isMathJaxLoaded,
+  ensureMathJax,
+  renderTexToElement,
+  flushFinishRenderMath,
+};
+import {
+  MeasuredGeometry,
+  measureVisualGeometry,
+  translateMeasuredGeometry,
+} from "./geometryMap";
+
+export interface VisualRenderHost {
+  readonly root: HTMLElement;
+  readonly contentEl: HTMLElement;
+  readonly isBlockWidget: boolean;
+  getOriginEl: () => HTMLElement;
+  getObserveTargets: () => readonly (Element | null | undefined)[];
+  onGeometryUpdated: (allowConsumeClick: boolean) => void;
+  onRenderFailed: () => void;
+}
+
+function isHiddenZeroLayout(el: Element): boolean {
+  if (typeof el.getClientRects !== "function") return false;
+  if (el.getClientRects().length > 0) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width === 0 && rect.height === 0;
+}
+
+/**
+ * Owns MathJax rendering, monotonic generation-token (`renderSeq`) cancellation,
+ * scroll/resize relayout coalescing, and offscreen zero-rect geometry protection
+ * for a single mounted `VisualWidgetSession`.
+ */
+export class VisualRenderController {
+  private readonly resizeObserver: ResizeObserver | null;
+  private renderedTex: string | null = null;
+  private renderedDisplay: boolean | null = null;
+  private geom: MeasuredGeometry | null = null;
+  private measuredScroll = { left: 0, top: 0 };
+  private relayoutRafId: number | null = null;
+  private pendingRelayout: "scroll" | "full" | null = null;
+  private renderSeq = 0;
+  private destroyed = false;
+
+  constructor(
+    private readonly host: VisualRenderHost,
+    private readonly mathJax: VisualRenderMathJaxDeps = DEFAULT_MATHJAX_DEPS
+  ) {
+    this.resizeObserver = this.createResizeObserver();
+  }
+
+  hasSameRender(annotatedTex: string, isBlock: boolean): boolean {
+    return this.renderedTex === annotatedTex && this.renderedDisplay === isBlock;
+  }
+
+  getGeometry(): MeasuredGeometry | null {
+    return this.geom;
+  }
+
+  ensureGeometry(): MeasuredGeometry | null {
+    if (!this.host.root.isConnected) return this.geom;
+    if (!this.geom || this.pendingRelayout === "full") {
+      return this.measureGeometryNow();
+    }
+    if (this.pendingRelayout === "scroll") {
+      this.applyScrollTranslation();
+    }
+    return this.geom;
+  }
+
+  measureGeometryNow(): MeasuredGeometry | null {
+    this.cancelScheduledRelayout();
+    const mjxEl = this.host.contentEl.querySelector("mjx-container") ?? this.host.contentEl;
+    if (isHiddenZeroLayout(this.host.contentEl) || isHiddenZeroLayout(mjxEl)) {
+      return this.geom;
+    }
+    this.measuredScroll = {
+      left: this.host.contentEl.scrollLeft,
+      top: this.host.contentEl.scrollTop,
+    };
+    this.geom = measureVisualGeometry(
+      this.host.root,
+      this.host.contentEl,
+      this.host.getOriginEl(),
+      { includeAtomicBoxes: !this.host.isBlockWidget }
+    );
+    return this.geom;
+  }
+
+  scheduleRelayout(kind: "scroll" | "full"): void {
+    if (this.destroyed || !this.host.root.isConnected) return;
+    if (this.pendingRelayout === "full") return;
+    this.pendingRelayout = kind;
+    if (this.relayoutRafId !== null) return;
+    this.relayoutRafId = this.getWindow().requestAnimationFrame(() => {
+      this.relayoutRafId = null;
+      const pending = this.pendingRelayout;
+      this.pendingRelayout = null;
+      if (this.destroyed || !this.host.root.isConnected || !pending) return;
+      if (pending === "scroll" && this.geom) {
+        this.applyScrollTranslation();
+      } else {
+        this.measureGeometryNow();
+      }
+      this.host.onGeometryUpdated(false);
+    });
+  }
+
+  render(annotatedTex: string, isBlock: boolean): void {
+    const seq = ++this.renderSeq;
+    const isCurrent = (): boolean => !this.destroyed && seq === this.renderSeq;
+
+    const apply = (): void => {
+      if (!isCurrent()) return;
+      this.host.contentEl.replaceChildren();
+      const res = this.mathJax.renderTexToElement(this.host.contentEl, annotatedTex, isBlock);
+      if (!res.ok || res.hasError || this.host.contentEl.querySelector("mjx-merror") !== null) {
+        queueMicrotask(() => {
+          if (isCurrent()) this.host.onRenderFailed();
+        });
+        return;
+      }
+
+      this.renderedTex = annotatedTex;
+      this.renderedDisplay = isBlock;
+      this.geom = null;
+
+      const finalizeMeasure = (allowConsumeClick: boolean): void => {
+        if (!isCurrent() || !this.host.root.isConnected) return;
+        this.measureGeometryNow();
+        this.host.onGeometryUpdated(allowConsumeClick);
+      };
+
+      if (this.host.root.isConnected) finalizeMeasure(false);
+      const scheduleFrame = (): void => {
+        if (!isCurrent()) return;
+        this.getWindow().requestAnimationFrame(() => finalizeMeasure(true));
+      };
+      if (!res.cached) {
+        void this.mathJax
+          .flushFinishRenderMath()
+          .catch(() => {})
+          .finally(scheduleFrame);
+      } else {
+        scheduleFrame();
+      }
+    };
+
+    if (this.mathJax.isMathJaxLoaded()) {
+      apply();
+      return;
+    }
+    void this.mathJax.ensureMathJax().then(apply, () => {
+      if (isCurrent()) this.host.onRenderFailed();
+    });
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.renderSeq++;
+    this.cancelScheduledRelayout();
+    this.resizeObserver?.disconnect();
+  }
+
+  private getWindow(): Window {
+    return this.host.root.ownerDocument.defaultView ?? window;
+  }
+
+  private cancelScheduledRelayout(): void {
+    if (this.relayoutRafId !== null) {
+      this.getWindow().cancelAnimationFrame(this.relayoutRafId);
+      this.relayoutRafId = null;
+    }
+    this.pendingRelayout = null;
+  }
+
+  private applyScrollTranslation(): void {
+    this.cancelScheduledRelayout();
+    if (!this.geom) return;
+    const curLeft = this.host.contentEl.scrollLeft;
+    const curTop = this.host.contentEl.scrollTop;
+    const dx = this.measuredScroll.left - curLeft;
+    const dy = this.measuredScroll.top - curTop;
+    this.measuredScroll = { left: curLeft, top: curTop };
+    this.geom = translateMeasuredGeometry(this.geom, dx, dy);
+  }
+
+  private createResizeObserver(): ResizeObserver | null {
+    if (typeof ResizeObserver === "undefined") return null;
+    const ro = new ResizeObserver(() => {
+      this.scheduleRelayout("full");
+    });
+    for (const target of this.host.getObserveTargets()) {
+      if (target) ro.observe(target);
+    }
+    return ro;
+  }
+}

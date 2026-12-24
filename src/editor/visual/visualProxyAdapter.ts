@@ -69,19 +69,22 @@ export class VisualProxyAdapter {
     this.element.style.setProperty("--sl-caret-h", `${rect.height}px`);
   }
 
-  focus(): void {
-    if (this.destroyed || !this.element.isConnected) return;
-    if (this.element.ownerDocument.activeElement !== this.element) {
+  focus(): boolean {
+    if (this.destroyed || !this.element.isConnected) return false;
+    if (!this.isActiveElement()) {
       this.element.focus({ preventScroll: true });
     }
+    if (!this.isActiveElement()) return false;
     if (!this.composing) {
       resetProxyTextarea(this.element);
     }
     this.host.onFocusChanged(true);
+    return true;
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.element.classList?.remove?.(VISUAL_PROXY_CLASS);
     this.composing = false;
     this.suppressNextInputKind = null;
   }
