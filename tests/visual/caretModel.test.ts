@@ -537,3 +537,56 @@ test("[3.5] braceless command scripts with trailing whitespace keep caret stops 
   assert.deepEqual(rawFwd, rawStops.map((s) => s.offset));
   assert.deepEqual(rawBwd, rawFwd);
 });
+
+test("[BUG 6 / VM-04, VM-05, VM-06, VM-12] eliminates ghost/dangling stops and coalesces CRLF in text slots", () => {
+  // VM-04: \color{red} in \text{} creates no ghost stop and all markers exist in rendered TeX
+  const textColorStops = assertAllStopMarkersRendered("\\text{\\color{red}hi}");
+  assert.deepEqual(
+    textColorStops.map((s) => s.offset),
+    [0, 17, 18, 19, 20]
+  );
+
+  // VM-05: modifier-only math slots emit placeholder stops matching rendered TeX
+  for (const src of [
+    "\\frac{\\color{red}}{b}",
+    "\\frac{\\displaystyle}{b}",
+    "x_{\\color{red}}",
+    "\\color{red}",
+    "\\begin{aligned}\\hline\\end{aligned}",
+  ]) {
+    const stops = assertAllStopMarkersRendered(src);
+    assert.ok(
+      stops.some((s) => s.placeholderMarker !== undefined),
+      `Expected placeholder stop for ${src}`
+    );
+  }
+
+  // VM-06: trailing / consecutive \middle| never emit zero-marker dangling stops
+  for (const src of [
+    "\\left(a\\middle|\\right)",
+    "\\left(a\\middle|\\middle|b\\right)",
+    "\\left(\\middle|a\\right)",
+    "\\left(\\middle|\\right)",
+    "a \\middle| b",
+  ]) {
+    const stops = assertAllStopMarkersRendered(src);
+    for (const stop of stops) {
+      assert.ok(
+        stop.leftMarkers.length > 0 || stop.rightMarker !== undefined || stop.placeholderMarker !== undefined,
+        `${src}: stop at ${stop.offset} must have at least one marker`
+      );
+    }
+  }
+
+  // VM-12: CRLF inside \text{} is coalesced into a single space stop (never splits \r and \n)
+  const crlfStops = assertAllStopMarkersRendered("\\text{a\r\nb}");
+  assert.equal(
+    crlfStops.some((s) => s.offset === 8),
+    false,
+    `Must not emit caret stop between \\r and \\n: ${JSON.stringify(crlfStops.map((s) => s.offset))}`
+  );
+  assert.deepEqual(
+    crlfStops.map((s) => s.offset),
+    [0, 6, 7, 9, 10, 11]
+  );
+});

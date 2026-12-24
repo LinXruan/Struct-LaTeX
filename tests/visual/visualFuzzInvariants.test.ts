@@ -13,8 +13,15 @@ import {
   resolveVisualJumpTarget,
 } from "../../src/visual/caretModel";
 import { buildAnnotatedRenderTex } from "../../src/visual/renderTexBuilder";
-import { resolveStructuralSelection } from "../../src/visual/selectionModel";
 import {
+  resolveObjectSelectionAtOffset,
+  resolveShiftHomeEnd,
+  resolveVisualSelectAll,
+  stepStructuralSelection,
+} from "../../src/visual/selectionCommands";
+import { resolveContainerSpan, resolveStructuralSelection } from "../../src/visual/selectionModel";
+import {
+  collectSelectedVisualRuns,
   extractSelectionLatex,
   resolveSelectionDeleteSpan,
   resolveSelectionReplaceSpan,
@@ -209,6 +216,106 @@ describe("Visual Layer Fuzz Invariants (PLAN 72)", () => {
 
           const extracted = extractSelectionLatex(tree, sel.from, sel.to);
           assert.equal(typeof extracted, "string", `${label}: extractSelectionLatex must return string`);
+        }
+      }
+    }
+  });
+
+  it("enforces 3-layer marker consistency (render / caret / selection) and non-empty caret stops across all fuzz formulas", () => {
+    const rng = createRng(72005);
+    for (let i = 0; i < formulas.length; i++) {
+      const src = formulas[i];
+      const tree = buildMathTree(src, { parseAmbiguousBars: i % 2 === 0 });
+      const rendered = buildAnnotatedRenderTex(tree);
+      if (!rendered.ok) continue;
+
+      const label = `markers#${i}=${JSON.stringify(src)}`;
+      const stops = collectCaretStops(tree);
+      for (let s = 0; s < stops.length; s++) {
+        const st = stops[s];
+        const hasAnyMarker =
+          st.leftMarkers.length > 0 ||
+          st.rightMarker !== undefined ||
+          st.placeholderMarker !== undefined;
+        assert.ok(hasAnyMarker, `${label}: stop#${s} at offset ${st.offset} has zero markers`);
+
+        for (const m of st.leftMarkers) {
+          assert.ok(rendered.tex.includes(m), `${label}: leftMarker ${m} missing from rendered TeX`);
+        }
+        if (st.hostMarker) {
+          assert.ok(rendered.tex.includes(st.hostMarker), `${label}: hostMarker ${st.hostMarker} missing from rendered TeX`);
+        }
+        if (st.rightMarker) {
+          assert.ok(rendered.tex.includes(st.rightMarker), `${label}: rightMarker ${st.rightMarker} missing from rendered TeX`);
+        }
+        if (st.placeholderMarker) {
+          assert.ok(rendered.tex.includes(st.placeholderMarker), `${label}: placeholderMarker ${st.placeholderMarker} missing from rendered TeX`);
+        }
+      }
+
+      if (src.length > 0) {
+        for (let pair = 0; pair < 4; pair++) {
+          const a = rng.int(0, src.length);
+          const b = rng.int(0, src.length);
+          const runs = collectSelectedVisualRuns(tree, a, b);
+          for (const run of runs) {
+            for (const m of run.markers) {
+              assert.ok(rendered.tex.includes(m), `${label} (${a},${b}): selection marker ${m} missing from rendered TeX`);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps selection commands in-bounds and never selects separator-only spans across all fuzz formulas", () => {
+    const assertNotSepOnly = (tree: ReturnType<typeof buildMathTree>, from: number, to: number, ctx: string): void => {
+      const span = resolveContainerSpan(tree, from, to);
+      if (!span) return;
+      const allSep = span.container.units
+        .slice(span.firstIdx, span.lastIdx + 1)
+        .every((u) => u.isSeparator);
+      assert.equal(allSep, false, `${ctx}: must not select separator-only span [${from}, ${to}]`);
+    };
+
+    for (let i = 0; i < formulas.length; i++) {
+      const src = formulas[i];
+      const tree = buildMathTree(src, { parseAmbiguousBars: i % 2 === 0 });
+      const stops = collectCaretStops(tree);
+      const probes = [0, Math.floor(src.length / 2), src.length];
+
+      for (const pos of probes) {
+        const label = `cmd#${i}@${pos}=${JSON.stringify(src)}`;
+        const objSel = resolveObjectSelectionAtOffset(tree, pos);
+        if (objSel) {
+          assert.ok(objSel.from >= 0 && objSel.from < objSel.to && objSel.to <= src.length, `${label}: invalid object sel`);
+          assertNotSepOnly(tree, objSel.from, objSel.to, `${label} objSel`);
+        }
+
+        for (const dir of [-1, 1] as const) {
+          const stepped = stepStructuralSelection(tree, pos, pos, dir);
+          if (stepped && stepped.anchor !== stepped.head) {
+            const lo = Math.min(stepped.anchor, stepped.head);
+            const hi = Math.max(stepped.anchor, stepped.head);
+            assert.ok(lo >= 0 && hi <= src.length, `${label}: stepped out of bounds`);
+            assertNotSepOnly(tree, lo, hi, `${label} step(${dir})`);
+          }
+        }
+
+        for (const isEnd of [false, true]) {
+          const edge = resolveShiftHomeEnd(tree, stops, pos, pos, isEnd);
+          if (edge && edge.anchor !== edge.head) {
+            const lo = Math.min(edge.anchor, edge.head);
+            const hi = Math.max(edge.anchor, edge.head);
+            assert.ok(lo >= 0 && hi <= src.length, `${label}: shiftHomeEnd out of bounds`);
+            assertNotSepOnly(tree, lo, hi, `${label} homeEnd(${isEnd})`);
+          }
+        }
+
+        const all = resolveVisualSelectAll(tree, pos, pos);
+        if (all.kind === "range") {
+          assert.ok(all.from >= 0 && all.from < all.to && all.to <= src.length, `${label}: selectAll out of bounds`);
+          assertNotSepOnly(tree, all.from, all.to, `${label} selectAll`);
         }
       }
     }

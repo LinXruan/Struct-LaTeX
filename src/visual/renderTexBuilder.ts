@@ -1,26 +1,22 @@
 import { convertTokenForMathJaxRender } from "../input/dialectConverter";
 import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
+import { DANGEROUS_BARE_ATOMS, inspectScriptOrToken } from "./bracelessNormalizer";
 import {
-  DANGEROUS_BARE_ATOMS,
-  isIncompleteCommandWord,
-  isSafeSingleScriptBody,
-  parseBracelessScript,
-} from "./bracelessNormalizer";
+  getChildSlotContext,
+  planVisualMathList,
+  planVisualTextSlot,
+  ROOT_SLOT_CONTEXT,
+  VisualMathItem,
+  VisualSlotContext,
+} from "./visualProjection";
 import {
-  collectTextSlotSegments,
   delimCloseMarker,
   delimOpenMarker,
   isAlignBreakWord,
   isAttachedPrime,
-  isEnvSeparator,
-  isInvisibleModifier,
-  isMiddleDelimWord,
   isPlainSplitDelim,
   objectMarker,
-  placeholderMarker,
   scriptMarker,
-  splitSeparatedCells,
-  textSpaceMarker,
 } from "./visualTreeModel";
 
 export interface AnnotatedRenderTexResult {
@@ -29,119 +25,59 @@ export interface AnnotatedRenderTexResult {
   fallbackReason?: string;
 }
 
-/**
- * Plain TeX infix operators and macro definitions that alter surrounding grouping
- * and cannot be safely wrapped with `\class{...}{...}`.
- */
-const UNSAFE_BLOCK_COMMANDS: ReadonlySet<string> = new Set([
-  "\\over",
-  "\\choose",
-  "\\atop",
-  "\\above",
-  "\\overwithdelims",
-  "\\atopwithdelims",
-  "\\abovewithdelims",
-  "\\def",
-  "\\gdef",
-  "\\edef",
-  "\\xdef",
-  "\\let",
-  "\\newcommand",
-  "\\renewcommand",
-  "\\newenvironment",
-  "\\renewenvironment",
+/** Escaped symbols and spacing commands valid verbatim in MathJax text mode. */
+const SAFE_TEXT_ESCAPED_WORDS: ReadonlySet<string> = new Set([
+  "\\%", "\\$", "\\&", "\\_", "\\#", "\\{", "\\}",
+  "\\ ", "\\,", "\\;", "\\:", "\\!", "\\\\",
+  "\\quad", "\\qquad", "\\enspace", "\\thinspace", "\\negthinspace",
+  "\\textbackslash", "\\textasciicircum", "\\textasciitilde",
 ]);
+
+const LITERAL_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  "\\": "\\textbackslash{}", "{": "\\{", "}": "\\}", "$": "\\$", "%": "\\%",
+  "#": "\\#", "&": "\\&", "_": "\\_", "^": "\\textasciicircum{}", "~": "\\textasciitilde{}",
+  " ": "\\ ", "\t": "\\ ", "\r": "\\ ", "\n": "\\ ",
+};
 
 export function escapeLatexLiteralText(raw: string): string {
   let out = "";
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    switch (ch) {
-      case "\\":
-        out += "\\textbackslash{}";
-        break;
-      case "{":
-        out += "\\{";
-        break;
-      case "}":
-        out += "\\}";
-        break;
-      case "$":
-        out += "\\$";
-        break;
-      case "%":
-        out += "\\%";
-        break;
-      case "#":
-        out += "\\#";
-        break;
-      case "&":
-        out += "\\&";
-        break;
-      case "_":
-        out += "\\_";
-        break;
-      case "^":
-        out += "\\textasciicircum{}";
-        break;
-      case "~":
-        out += "\\textasciitilde{}";
-        break;
-      case " ":
-      case "\t":
-      case "\r":
-      case "\n":
-        out += "\\ ";
-        break;
-      default:
-        out += ch;
-        break;
-    }
-  }
+  for (let i = 0; i < raw.length; i++) out += LITERAL_ESCAPE_MAP[raw[i]] ?? raw[i];
   return out;
 }
 
-function wrapClass(classes: string, body: string): string {
-  return `\\class{${classes}}{${body}}`;
-}
+const wrapClass = (classes: string, body: string): string => `\\class{${classes}}{${body}}`;
 
-function wrapRawLiteral(classes: string, raw: string): string {
-  return wrapClass(`${classes} mjx-sl-raw`, `\\text{\\texttt{${escapeLatexLiteralText(raw)}}}`);
-}
+const wrapRawLiteral = (classes: string, raw: string): string =>
+  wrapClass(`${classes} mjx-sl-raw`, `\\text{\\texttt{${escapeLatexLiteralText(raw)}}}`);
 
-function renderPlaceholder(slotKey: string): string {
-  return wrapClass(`mjx-sl-ph ${placeholderMarker(slotKey)}`, "\\phantom{x}");
-}
+const renderPlaceholderMarker = (marker: string): string =>
+  wrapClass(`mjx-sl-ph ${marker}`, "\\phantom{x}");
 
-function renderDelimText(raw: string): string {
-  if (raw.startsWith("\\left") || raw.startsWith("\\right")) {
-    return `${raw} `;
-  }
+function renderDelimText(raw: string, inTextMode: boolean): string {
+  if (inTextMode) return raw;
+  if (raw.startsWith("\\left") || raw.startsWith("\\right")) return `${raw} `;
   const converted = convertTokenForMathJaxRender(raw);
   return /^\\[a-zA-Z]+$/.test(converted) ? `${converted} ` : converted;
 }
 
-function renderSingleScriptBody(bodyText: string, classes: string): string {
-  if (!isSafeSingleScriptBody(bodyText)) {
-    return wrapRawLiteral(classes, bodyText);
-  }
-  return wrapClass(classes, convertTokenForMathJaxRender(bodyText));
+function sanitizeUserClassAttr(raw: string): string {
+  return raw.replace(/(^|\s)(mjx-sl-[^\s{}]*)/g, "$1mjx-user-$2");
 }
 
-function findUnsafeInList(objects: readonly LatexObject[]): string | null {
+function renderSingleScriptBody(bodyText: string, isSafe: boolean, classes: string): string {
+  return isSafe
+    ? wrapClass(classes, convertTokenForMathJaxRender(bodyText))
+    : wrapRawLiteral(classes, bodyText);
+}
+
+function findUnsafeInList(objects: readonly LatexObject[], source: string): string | null {
   for (const obj of objects) {
-    if (obj.kind === "word") {
-      if (UNSAFE_BLOCK_COMMANDS.has(obj.text)) return obj.text;
-      continue;
-    }
+    const info = inspectScriptOrToken(obj, source);
+    if (info.isUnsafeBlock) return info.bodyText;
     if (obj.kind === "bracket") {
-      if (obj.subtype === "cmd" && obj.name && UNSAFE_BLOCK_COMMANDS.has(obj.name)) {
-        return obj.name;
-      }
-      for (let s = 0; s < obj.slots.length; s++) {
-        const slot = obj.slots[s];
+      for (const slot of obj.slots) {
         if (slot.mode !== "math") continue;
-        const found = findUnsafeInList(slot.children);
+        const found = findUnsafeInList(slot.children, source);
         if (found !== null) return found;
       }
     }
@@ -149,25 +85,17 @@ function findUnsafeInList(objects: readonly LatexObject[]): string | null {
   return null;
 }
 
-/**
- * Returns the first unsupported plain-TeX macro in `tree` that prevents safe visual wrapping,
- * or `null` when `tree` can be rendered in visual mode.
- */
 export function findUnsafeVisualCommand(tree: MathTree): string | null {
-  return findUnsafeInList(tree.roots);
+  return findUnsafeInList(tree.roots, tree.source);
 }
 
-/**
- * Fast O(N) guard checking whether `tree` can be safely rendered in visual math mode
- * without building the full annotated TeX string.
- */
 export function canRenderVisualTree(tree: MathTree): boolean {
   return findUnsafeVisualCommand(tree) === null;
 }
 
 /**
- * Transforms a parsed `MathTree` into MathJax 4 CHTML-annotated TeX with object markers,
- * empty-slot/empty-cell placeholders, and safe raw-text exposure for incomplete/degraded syntax.
+ * Transforms a parsed `MathTree` into MathJax 4 CHTML-annotated TeX by consuming
+ * the single visual projection layer (`visualProjection.ts`).
  */
 export class AnnotatedTexRenderer {
   private readonly source: string;
@@ -178,204 +106,182 @@ export class AnnotatedTexRenderer {
 
   render(): AnnotatedRenderTexResult {
     const unsafe = findUnsafeVisualCommand(this.tree);
-    if (unsafe !== null) {
-      return { ok: false, tex: "", fallbackReason: unsafe };
-    }
-    return {
-      ok: true,
-      tex: this.renderObjectList(this.tree.roots, "root", 0, false),
-    };
+    if (unsafe !== null) return { ok: false, tex: "", fallbackReason: unsafe };
+    return { ok: true, tex: this.renderMathList(this.tree.roots, "root", 0, ROOT_SLOT_CONTEXT) };
+  }
+
+  private renderInvisible(obj: LatexObject): string {
+    const raw =
+      obj.kind === "bracket"
+        ? this.source.slice(obj.coreFrom, obj.coreTo)
+        : obj.kind === "word"
+          ? obj.text
+          : "";
+    return `${raw} `;
   }
 
   private renderTextSlotBody(slot: Slot, slotKey: string): string {
-    if (slot.bodyFrom === slot.bodyTo) {
-      return renderPlaceholder(slotKey);
-    }
-
+    const plan = planVisualTextSlot(slot, slotKey, this.source);
     let out = "";
-    for (const seg of collectTextSlotSegments(slot)) {
-      if (seg.kind === "space") {
-        out += wrapClass(`mjx-sl-o ${textSpaceMarker(slotKey, seg.offset)}`, "\\ ");
-      } else if (seg.child.kind === "bracket") {
-        out += this.renderBracket(seg.child);
+    for (const item of plan.items) {
+      if (item.kind === "space") {
+        out += wrapClass(`mjx-sl-o ${item.marker}`, "\\ ");
+      } else if (item.kind === "invisible") {
+        out += this.renderInvisible(item.obj);
+      } else if (item.kind === "bracket") {
+        out += this.renderBracket(item.node, true);
       } else {
-        const raw = this.source.slice(seg.child.coreFrom, seg.child.coreTo);
-        out += wrapClass(`mjx-sl-o ${objectMarker(seg.child.id)}`, escapeLatexLiteralText(raw));
+        const raw = this.source.slice(item.obj.coreFrom, item.obj.coreTo);
+        const body =
+          !item.isRawBracket && item.obj.kind === "word" && SAFE_TEXT_ESCAPED_WORDS.has(raw)
+            ? raw
+            : escapeLatexLiteralText(raw);
+        out += wrapClass(`mjx-sl-o ${item.marker}`, body);
       }
+    }
+    if (plan.isVisuallyEmpty && plan.placeholderMarker) {
+      out += renderPlaceholderMarker(plan.placeholderMarker);
     }
     return out;
   }
 
-  private renderSlot(slot: Slot, slotKey: string, inEnv: boolean): string {
+  private renderSlot(slot: Slot, slotKey: string, ctx: VisualSlotContext): string {
     return slot.mode === "text"
       ? this.renderTextSlotBody(slot, slotKey)
-      : this.renderSlotBody(slot, slotKey, inEnv);
+      : this.renderMathList(slot.children, slotKey, slot.bodyFrom, ctx);
   }
 
-  private renderBracket(node: BracketObject): string {
+  private renderBracket(node: BracketObject, inTextMode: boolean): string {
     const idCls = objectMarker(node.id);
+    const childCtx = getChildSlotContext(node, this.source);
 
     if (node.subtype === "script") {
-      const op = node.name ?? "_";
-      const body = this.renderSlot(node.slots[0], `${node.id}:0`, false);
-      return `${op}{${wrapClass(`mjx-sl-sc ${scriptMarker(node.id)}`, body)}}`;
+      const body = this.renderSlot(node.slots[0], `${node.id}:0`, childCtx);
+      return `${node.name ?? "_"}{${wrapClass(`mjx-sl-sc ${scriptMarker(node.id)}`, body)}}`;
     }
-
     if (node.subtype === "delim") {
       const slot = node.slots[0];
-      const openRaw = this.source.slice(slot.openFrom, slot.openCoreTo);
-      const closeRaw = this.source.slice(slot.bodyTo, slot.closeTo);
-      const openTex = renderDelimText(openRaw);
-      const closeTex = renderDelimText(closeRaw);
-      const body = this.renderSlot(slot, `${node.id}:0`, false);
-
+      const openTex = renderDelimText(this.source.slice(slot.openFrom, slot.openCoreTo), inTextMode);
+      const closeTex = renderDelimText(this.source.slice(slot.bodyTo, slot.closeTo), inTextMode);
+      const body = this.renderSlot(slot, `${node.id}:0`, childCtx);
       if (!isPlainSplitDelim(node, this.source)) {
         return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
       }
       return `${wrapClass(`mjx-sl-o ${delimOpenMarker(node.id)}`, openTex.trim())}${body}${wrapClass(`mjx-sl-o ${delimCloseMarker(node.id)}`, closeTex.trim())}`;
     }
-
     if (node.subtype === "group") {
-      const body = this.renderSlot(node.slots[0], `${node.id}:0`, false);
-      return wrapClass(`mjx-sl-o ${idCls}`, `{${body}}`);
+      return wrapClass(`mjx-sl-o ${idCls}`, `{${this.renderSlot(node.slots[0], `${node.id}:0`, childCtx)}}`);
     }
-
     if (node.subtype === "env") {
       const slot = node.slots[0];
       const openTex = this.source.slice(slot.openFrom, slot.openCoreTo);
       const closeTex = this.source.slice(slot.bodyTo, slot.closeTo);
-      const body = this.renderSlot(slot, `${node.id}:0`, true);
-      return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${body}${closeTex}`);
+      return wrapClass(`mjx-sl-o ${idCls}`, `${openTex}${this.renderSlot(slot, `${node.id}:0`, childCtx)}${closeTex}`);
     }
 
     const cmdName = node.name ?? "";
     let renderedSlots = "";
-
     for (let s = 0; s < node.slots.length; s++) {
       const slot = node.slots[s];
-      const isBracketSlot = this.source[slot.openFrom] === "[";
-      const openCh = isBracketSlot ? "[" : "{";
-      const closeCh = isBracketSlot ? "]" : "}";
+      const isOpt = this.source[slot.openFrom] === "[";
+      const openCh = isOpt ? "[" : "{";
+      const closeCh = isOpt ? "]" : "}";
       if (slot.mode === "raw") {
-        renderedSlots += `${openCh}${this.source.slice(slot.bodyFrom, slot.bodyTo)}${closeCh}`;
-        continue;
+        let rawVal = this.source.slice(slot.bodyFrom, slot.bodyTo);
+        if (cmdName === "\\class" && s === 0) rawVal = sanitizeUserClassAttr(rawVal);
+        renderedSlots += `${openCh}${rawVal}${closeCh}`;
+      } else {
+        renderedSlots += `${openCh}${this.renderSlot(slot, `${node.id}:${s}`, childCtx)}${closeCh}`;
       }
-      const slotKey = `${node.id}:${s}`;
-      const body = this.renderSlot(slot, slotKey, false);
-      renderedSlots += `${openCh}${body}${closeCh}`;
     }
-
     return wrapClass(`mjx-sl-o ${idCls}`, `${cmdName}${renderedSlots}`);
   }
 
-  private isSuperscriptMergeMember(obj: LatexObject): boolean {
+  private isSuperscriptMergeMember(item: VisualMathItem): boolean {
+    if (item.kind !== "visible") return false;
+    const obj = item.obj;
     if (isAttachedPrime(obj)) return true;
     if (!obj.host) return false;
-    if (obj.kind === "bracket") return obj.subtype === "script" && obj.name === "^";
-    return parseBracelessScript(obj)?.op === "^";
+    return obj.kind === "bracket"
+      ? obj.subtype === "script" && obj.name === "^"
+      : inspectScriptOrToken(obj, this.source).bracelessScript?.op === "^";
   }
 
   private renderSuperscriptMemberBody(obj: LatexObject): string {
-    if (isAttachedPrime(obj)) {
-      return wrapClass(`mjx-sl-o ${objectMarker(obj.id)}`, "\\prime");
-    }
+    if (isAttachedPrime(obj)) return wrapClass(`mjx-sl-o ${objectMarker(obj.id)}`, "\\prime");
     if (obj.kind === "bracket") {
-      const body = this.renderSlot(obj.slots[0], `${obj.id}:0`, false);
-      return wrapClass(`mjx-sl-sc ${scriptMarker(obj.id)}`, body);
+      return wrapClass(`mjx-sl-sc ${scriptMarker(obj.id)}`, this.renderSlot(obj.slots[0], `${obj.id}:0`, ROOT_SLOT_CONTEXT));
     }
-    const vscript = parseBracelessScript(obj)!;
-    const bodyText = this.source.slice(vscript.bodyFrom, vscript.bodyTo);
-    const cls = `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${objectMarker(obj.id)}`;
-    return renderSingleScriptBody(bodyText, cls);
+    const info = inspectScriptOrToken(obj, this.source);
+    return renderSingleScriptBody(info.bodyText, info.isSafeScriptBody, `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${objectMarker(obj.id)}`);
   }
 
-  private renderObject(obj: LatexObject, inEnv: boolean): string {
-    if (isEnvSeparator(obj, inEnv)) {
-      return isAlignBreakWord(obj) ? `${convertTokenForMathJaxRender(obj.text)} ` : " & ";
-    }
-    if (isInvisibleModifier(obj)) {
-      const raw =
-        obj.kind === "bracket"
-          ? this.source.slice(obj.coreFrom, obj.coreTo)
-          : obj.kind === "word"
-            ? obj.text
-            : "";
-      return `${raw} `;
-    }
-    if (isMiddleDelimWord(obj)) {
-      return `${obj.kind === "word" ? obj.text : ""} `;
-    }
-    if (obj.kind === "bracket") {
-      return this.renderBracket(obj);
-    }
-
+  private renderVisibleMathItem(
+    item: Extract<VisualMathItem, { kind: "visible" }>,
+    inEnv: boolean
+  ): string {
+    const obj = item.obj;
     const idCls = objectMarker(obj.id);
-    if (obj.kind === "word") {
-      const vscript = parseBracelessScript(obj);
-      if (vscript) {
-        const bodyText = this.source.slice(vscript.bodyFrom, vscript.bodyTo);
-        const cls = `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${idCls}`;
-        return `${vscript.op}{${renderSingleScriptBody(bodyText, cls)}}`;
-      }
-      if (isIncompleteCommandWord(obj.text)) {
-        return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
-      }
-      return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
-    }
+    if (item.isRawLiteral) return wrapRawLiteral(`mjx-sl-o ${idCls}`, this.source.slice(obj.coreFrom, obj.coreTo));
+    if (obj.kind === "bracket") return this.renderBracket(obj, false);
 
-    if (DANGEROUS_BARE_ATOMS.has(obj.text) || (obj.text === "&" && !inEnv)) {
-      return wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text);
+    const info = inspectScriptOrToken(obj, this.source);
+    if (obj.kind === "word") {
+      if (info.bracelessScript) {
+        const cls = `mjx-sl-sc mjx-sl-o ${scriptMarker(obj.id)} ${idCls}`;
+        return `${info.bracelessScript.op}{${renderSingleScriptBody(info.bodyText, info.isSafeScriptBody, cls)}}`;
+      }
+      return info.isIncomplete
+        ? wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text)
+        : wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
     }
-    return wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
+    return DANGEROUS_BARE_ATOMS.has(obj.text) || (obj.text === "&" && !inEnv)
+      ? wrapRawLiteral(`mjx-sl-o ${idCls}`, obj.text)
+      : wrapClass(`mjx-sl-o ${idCls}`, convertTokenForMathJaxRender(obj.text));
   }
 
-  private renderSequence(objects: readonly LatexObject[], inEnv: boolean): string {
+  private renderMathItems(items: readonly VisualMathItem[], inEnv: boolean): string {
     let out = "";
-    for (let i = 0; i < objects.length; ) {
-      const obj = objects[i];
-      if (isAttachedPrime(obj)) {
-        const host = obj.host;
-        let inner = this.renderSuperscriptMemberBody(obj);
+    for (let i = 0; i < items.length; ) {
+      const item = items[i];
+      if (item.kind === "invisible") { out += this.renderInvisible(item.obj); i++; continue; }
+      if (item.kind === "middle") { out += `${item.obj.kind === "word" ? item.obj.text : ""} `; i++; continue; }
+      if (isAttachedPrime(item.obj)) {
+        const host = item.obj.host;
+        let inner = this.renderSuperscriptMemberBody(item.obj);
         let next = i + 1;
-        while (
-          next < objects.length &&
-          objects[next].host === host &&
-          this.isSuperscriptMergeMember(objects[next])
-        ) {
-          inner += this.renderSuperscriptMemberBody(objects[next]);
+        while (next < items.length && this.isSuperscriptMergeMember(items[next]) && items[next].obj.host === host) {
+          inner += this.renderSuperscriptMemberBody(items[next].obj);
           next++;
         }
         out += `^{${inner}}`;
         i = next;
         continue;
       }
-      out += this.renderObject(obj, inEnv);
+      out += this.renderVisibleMathItem(item, inEnv);
       i++;
     }
     return out;
   }
 
-  private renderObjectList(
+  private renderMathList(
     objects: readonly LatexObject[],
     slotKey: string,
     emptyOffset: number,
-    inEnv: boolean
+    ctx: VisualSlotContext
   ): string {
-    if (objects.length === 0) return renderPlaceholder(slotKey);
-    if (objects.some((o) => isEnvSeparator(o, inEnv))) {
-      let out = "";
-      for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
-        out += this.renderSequence(cell.objects, inEnv);
-        if (cell.isVisuallyEmpty) out += renderPlaceholder(`${slotKey}-c${cell.index}`);
-        if (cell.separatorAfter) out += this.renderObject(cell.separatorAfter, inEnv);
+    const plan = planVisualMathList(objects, slotKey, emptyOffset, ctx, this.source);
+    let out = "";
+    for (const cell of plan.cells) {
+      out += this.renderMathItems(cell.items, ctx.inEnv);
+      if (cell.isVisuallyEmpty && cell.placeholderMarker) out += renderPlaceholderMarker(cell.placeholderMarker);
+      if (cell.separatorAfter) {
+        out += isAlignBreakWord(cell.separatorAfter)
+          ? `${convertTokenForMathJaxRender(cell.separatorAfter.text)} `
+          : " & ";
       }
-      return out;
     }
-    return this.renderSequence(objects, inEnv);
-  }
-
-  private renderSlotBody(slot: Slot, slotKey: string, inEnv: boolean): string {
-    return this.renderObjectList(slot.children, slotKey, slot.bodyFrom, inEnv);
+    return out;
   }
 }
 

@@ -23,6 +23,37 @@ export interface BracelessNormalizationPlan {
   mappedRelPos: number;
 }
 
+export interface ScriptOrTokenInspection {
+  bracelessScript: BracelessScriptSpan | null;
+  bodyText: string;
+  isUnsafeBlock: boolean;
+  isIncomplete: boolean;
+  isSafeScriptBody: boolean;
+}
+
+/**
+ * Plain TeX infix operators and macro definitions that alter surrounding grouping
+ * and cannot be safely wrapped with `\class{...}{...}`.
+ */
+export const UNSAFE_BLOCK_COMMANDS: ReadonlySet<string> = new Set([
+  "\\over",
+  "\\choose",
+  "\\atop",
+  "\\above",
+  "\\overwithdelims",
+  "\\atopwithdelims",
+  "\\abovewithdelims",
+  "\\def",
+  "\\gdef",
+  "\\edef",
+  "\\xdef",
+  "\\let",
+  "\\newcommand",
+  "\\renewcommand",
+  "\\newenvironment",
+  "\\renewenvironment",
+]);
+
 /**
  * Commands that require a following delimiter/argument token and would throw a TeX
  * parse error if emitted standalone when incomplete.
@@ -32,6 +63,7 @@ export const INCOMPLETE_PREFIX_COMMANDS: ReadonlySet<string> = new Set([
   "\\left",
   "\\right",
   "\\middle",
+  "\\not",
   "\\begin",
   "\\end",
   ...SIZED_DELIM_PREFIXES.keys(),
@@ -63,6 +95,8 @@ export function isIncompleteCommandWord(text: string): boolean {
 export function isSafeSingleScriptBody(body: string): boolean {
   if (!body || body === "&") return false;
   if (DANGEROUS_BARE_ATOMS.has(body)) return false;
+  if (UNSAFE_BLOCK_COMMANDS.has(body)) return false;
+  if (body.startsWith("\\middle")) return false;
   return !isIncompleteCommandWord(body);
 }
 
@@ -89,6 +123,40 @@ export function parseBracelessScript(obj: LatexObject): BracelessScriptSpan | nu
     bodyFrom: obj.coreFrom + bodyOffset,
     bodyTo: obj.coreTo,
     objId: obj.id,
+  };
+}
+
+/**
+ * Single-source semantic classifier for tokens and brace-less scripts (`x_\over`, `x_\middle|`,
+ * `x_\not`, `a + \not`, etc.) shared by visual safety checks, normalization, and rendering.
+ */
+export function inspectScriptOrToken(obj: LatexObject, source: string): ScriptOrTokenInspection {
+  if (obj.kind === "bracket") {
+    const name = obj.subtype === "cmd" ? (obj.name ?? "") : "";
+    const isUnsafeBlock = name !== "" && UNSAFE_BLOCK_COMMANDS.has(name);
+    return {
+      bracelessScript: null,
+      bodyText: name,
+      isUnsafeBlock,
+      isIncomplete: false,
+      isSafeScriptBody: !isUnsafeBlock,
+    };
+  }
+
+  const bracelessScript = parseBracelessScript(obj);
+  const bodyText = bracelessScript
+    ? source.slice(bracelessScript.bodyFrom, bracelessScript.bodyTo)
+    : obj.text;
+  const isUnsafeBlock = UNSAFE_BLOCK_COMMANDS.has(bodyText);
+  const isIncomplete = isIncompleteCommandWord(bodyText);
+  const isSafeScriptBody = isSafeSingleScriptBody(bodyText);
+
+  return {
+    bracelessScript,
+    bodyText,
+    isUnsafeBlock,
+    isIncomplete,
+    isSafeScriptBody,
   };
 }
 
@@ -121,10 +189,10 @@ function collectBracelessEdits(
       continue;
     }
 
-    const span = parseBracelessScript(obj);
-    if (!span) continue;
-    const body = source.slice(span.bodyFrom, span.bodyTo);
-    if (!isSafeSingleScriptBody(body)) continue;
+    const info = inspectScriptOrToken(obj, source);
+    if (!info.bracelessScript || !info.isSafeScriptBody) continue;
+    const span = info.bracelessScript;
+    const body = info.bodyText;
     if (
       deferUnknown &&
       relPos === span.wordTo &&

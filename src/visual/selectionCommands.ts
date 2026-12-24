@@ -25,12 +25,16 @@ function findNearestBoundaryIdx(boundaries: readonly number[], offset: number): 
   for (let i = 0; i < boundaries.length; i++) {
     const dist = Math.abs(boundaries[i] - offset);
     if (dist === 0) return i;
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = i;
-    }
+    if (dist < bestDist) { bestDist = dist; best = i; }
   }
   return best;
+}
+
+function isSeparatorOnlySpan(units: readonly SelectableUnit[], firstIdx: number, lastIdx: number): boolean {
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    if (!units[i].isSeparator) return false;
+  }
+  return true;
 }
 
 function findEnclosingCellSpan(
@@ -39,18 +43,14 @@ function findEnclosingCellSpan(
   selTo: number
 ): { from: number; to: number } | null {
   if (!container.units.some((u) => u.isSeparator)) return null;
-
   let cellStart = -1;
   let cellEnd = -1;
-  const matchesPartialCell = (): boolean =>
-    cellStart !== -1 &&
-    selFrom >= cellStart &&
-    selTo <= cellEnd &&
-    (selFrom > cellStart || selTo < cellEnd);
+  const matchesPartial = (): boolean =>
+    cellStart !== -1 && selFrom >= cellStart && selTo <= cellEnd && (selFrom > cellStart || selTo < cellEnd);
 
   for (const u of container.units) {
     if (u.isSeparator) {
-      if (matchesPartialCell()) return { from: cellStart, to: cellEnd };
+      if (matchesPartial()) return { from: cellStart, to: cellEnd };
       cellStart = -1;
       cellEnd = -1;
       continue;
@@ -58,25 +58,46 @@ function findEnclosingCellSpan(
     if (cellStart === -1) cellStart = u.from;
     cellEnd = u.to;
   }
-
-  return matchesPartialCell() ? { from: cellStart, to: cellEnd } : null;
+  return matchesPartial() ? { from: cellStart, to: cellEnd } : null;
 }
 
-function isDigitUnit(unit: SelectableUnit): boolean {
-  const first = unit.objects[0];
-  return first?.kind === "atom" && /^[0-9]$/.test(first.text);
+function findLogicalCellUnitRange(
+  container: ContainerInfo,
+  relPos: number
+): { startIdx: number; endIdx: number } | null {
+  const { units } = container;
+  let cellOffsetStart = container.bodyFrom;
+  let unitStart = 0;
+
+  for (let i = 0; i <= units.length; i++) {
+    const sep = i < units.length && units[i].isSeparator ? units[i] : undefined;
+    if (!sep && i < units.length) continue;
+
+    const cellOffsetEnd = sep ? sep.from : container.bodyTo;
+    const unitEnd = i - 1;
+    if (relPos >= cellOffsetStart && relPos <= cellOffsetEnd) {
+      return unitStart <= unitEnd ? { startIdx: unitStart, endIdx: unitEnd } : null;
+    }
+    if (sep) {
+      if (relPos > sep.from && relPos < sep.to) return null;
+      cellOffsetStart = sep.to;
+      unitStart = i + 1;
+    }
+  }
+  return null;
 }
 
-function isTextWordChar(source: string, unit: SelectableUnit): boolean {
-  if (unit.spaceOffset !== undefined || unit.bracket) return false;
-  return /[a-zA-Z0-9_\u4e00-\u9fff]/.test(source.slice(unit.from, unit.to));
-}
+const isDigitUnit = (unit: SelectableUnit): boolean =>
+  unit.objects[0]?.kind === "atom" && /^[0-9]$/.test(unit.objects[0].text);
 
-/**
- * Steps a keyboard selection (`Shift+ArrowLeft` / `Shift+ArrowRight`) by one sibling unit,
- * jumping over nested brackets as single units and lifting up to the parent bracket at slot edges.
- * Stays inside the formula at the root boundaries (returns `null`).
- */
+const hasNoTrailingGap = (unit: SelectableUnit): boolean => {
+  const last = unit.objects[unit.objects.length - 1];
+  return last !== undefined && last.coreTo === last.to;
+};
+
+const isTextWordChar = (source: string, unit: SelectableUnit): boolean =>
+  unit.spaceOffset === undefined && !unit.bracket && /[a-zA-Z0-9_\u4e00-\u9fff]/.test(source.slice(unit.from, unit.to));
+
 export function stepStructuralSelection(
   tree: MathTree,
   anchor: number,
@@ -85,9 +106,7 @@ export function stepStructuralSelection(
 ): { anchor: number; head: number; lifted?: boolean } | null {
   const model = new VisualSelectionModel(tree);
   const resolved = anchor === head ? null : model.resolveContainerSpan(anchor, head);
-  const container = resolved
-    ? resolved.container
-    : model.findContainerPath(head).slice(-1)[0].container;
+  const container = resolved ? resolved.container : model.findContainerPath(head).slice(-1)[0].container;
 
   const boundaries = getUnitBoundaries(container.units);
   if (boundaries.length > 0) {
@@ -95,11 +114,17 @@ export function stepStructuralSelection(
     while (nextIdx >= 0 && nextIdx < boundaries.length) {
       const nextHead = boundaries[nextIdx];
       if (nextHead === anchor) return { anchor, head: anchor };
-      const next = model.resolveStructuralSelection(anchor, nextHead);
-      if (!next) return { anchor, head: anchor };
-      if (next.anchor !== anchor || next.head !== head) {
-        return { anchor: next.anchor, head: next.head };
+      const nextSpan = model.resolveContainerSpan(anchor, nextHead);
+      if (!nextSpan) return { anchor, head: anchor };
+      if (isSeparatorOnlySpan(nextSpan.container.units, nextSpan.firstIdx, nextSpan.lastIdx)) {
+        nextIdx += dir;
+        continue;
       }
+      const from = nextSpan.container.units[nextSpan.firstIdx].from;
+      const to = nextSpan.container.units[nextSpan.lastIdx].to;
+      const nextAnchor = nextSpan.forward ? from : to;
+      const resolvedHead = nextSpan.forward ? to : from;
+      if (nextAnchor !== anchor || resolvedHead !== head) return { anchor: nextAnchor, head: resolvedHead };
       nextIdx += dir;
     }
   }
@@ -111,18 +136,11 @@ export function stepStructuralSelection(
       dir === 1 ? pb.to : pb.coreFrom
     );
     if (lifted) return { anchor: lifted.anchor, head: lifted.head, lifted: true };
-    return dir === 1
-      ? { anchor: pb.coreFrom, head: pb.to, lifted: true }
-      : { anchor: pb.to, head: pb.coreFrom, lifted: true };
+    return dir === 1 ? { anchor: pb.coreFrom, head: pb.to, lifted: true } : { anchor: pb.to, head: pb.coreFrom, lifted: true };
   }
-
   return null;
 }
 
-/**
- * Computes `Shift+Home` / `Shift+End` selection: extends to active slot/cell edge first,
- * then to the entire formula edge while preserving structural validity.
- */
 export function resolveShiftHomeEnd(
   tree: MathTree,
   stops: readonly CaretStop[],
@@ -137,34 +155,28 @@ export function resolveShiftHomeEnd(
   const slotKey = stops[curIdx].slotKey;
   let slotEdgeIdx = curIdx;
   if (isEnd) {
-    for (let i = curIdx; i < stops.length; i++) {
-      if (stops[i].slotKey === slotKey) slotEdgeIdx = i;
-    }
+    for (let i = curIdx; i < stops.length; i++) if (stops[i].slotKey === slotKey) slotEdgeIdx = i;
   } else {
-    for (let i = curIdx; i >= 0; i--) {
-      if (stops[i].slotKey === slotKey) slotEdgeIdx = i;
-    }
+    for (let i = curIdx; i >= 0; i--) if (stops[i].slotKey === slotKey) slotEdgeIdx = i;
   }
 
   const edgeOffset = stops[slotEdgeIdx].offset;
-  const targetOffset =
-    edgeOffset !== head
-      ? edgeOffset
-      : isEnd
-        ? stops[stops.length - 1].offset
-        : stops[0].offset;
+  const formulaEdge = isEnd ? stops[stops.length - 1].offset : stops[0].offset;
+  const candidates = edgeOffset !== head ? [edgeOffset, formulaEdge] : [formulaEdge];
+  const model = new VisualSelectionModel(tree);
 
-  if (targetOffset === head) return null;
-  if (targetOffset === anchor) return { anchor, head: anchor };
-
-  const resolved = new VisualSelectionModel(tree).resolveStructuralSelection(anchor, targetOffset);
-  return resolved ? { anchor: resolved.anchor, head: resolved.head } : null;
+  for (const targetOffset of candidates) {
+    if (targetOffset === head) continue;
+    if (targetOffset === anchor) return { anchor, head: anchor };
+    const span = model.resolveContainerSpan(anchor, targetOffset);
+    if (!span || isSeparatorOnlySpan(span.container.units, span.firstIdx, span.lastIdx)) continue;
+    const from = span.container.units[span.firstIdx].from;
+    const to = span.container.units[span.lastIdx].to;
+    return { anchor: span.forward ? from : to, head: span.forward ? to : from };
+  }
+  return null;
 }
 
-/**
- * Progressive `Ctrl/Cmd+A` resolution:
- * current cell -> enclosing slot -> entire formula -> Obsidian full document.
- */
 export function resolveVisualSelectAll(
   tree: MathTree,
   selFrom: number,
@@ -180,23 +192,18 @@ export function resolveVisualSelectAll(
 
   for (let d = path.length - 1; d >= 0; d--) {
     const c = path[d].container;
-    if (c.units.length === 0) continue;
+    if (c.units.length === 0 || isSeparatorOnlySpan(c.units, 0, c.units.length - 1)) continue;
     const cFrom = c.units[0].from;
     const cTo = c.units[c.units.length - 1].to;
-
     if (selFrom >= cFrom && selTo <= cTo) {
       const cellSpan = findEnclosingCellSpan(c, selFrom, selTo);
       if (cellSpan) return { kind: "range", from: cellSpan.from, to: cellSpan.to };
       if (selFrom > cFrom || selTo < cTo) return { kind: "range", from: cFrom, to: cTo };
     }
   }
-
   return { kind: "range", from: rootSpan.from, to: rootSpan.to };
 }
 
-/**
- * Resolves semantic object selection at `relPos` (double-click / mobile long-press).
- */
 export function resolveObjectSelectionAtOffset(
   tree: MathTree,
   relPos: number
@@ -206,28 +213,37 @@ export function resolveObjectSelectionAtOffset(
   const container = path[path.length - 1].container;
   const { units } = container;
   if (units.length === 0) {
-    if (!container.parentBracket) return null;
-    return model.resolveStructuralSelection(container.parentBracket.coreFrom, container.parentBracket.to);
+    return container.parentBracket
+      ? model.resolveStructuralSelection(container.parentBracket.coreFrom, container.parentBracket.to)
+      : null;
   }
 
-  let idx = units.findIndex((u) => relPos >= u.from && relPos < u.to);
-  if (idx === -1) idx = relPos >= units[units.length - 1].to ? units.length - 1 : 0;
-  if (units[idx].isSeparator) {
-    if (idx > 0 && !units[idx - 1].isSeparator) idx--;
-    else if (idx + 1 < units.length && !units[idx + 1].isSeparator) idx++;
+  let rangeStart = 0;
+  let rangeEnd = units.length - 1;
+  if (units.some((u) => u.isSeparator)) {
+    const cellRange = findLogicalCellUnitRange(container, relPos);
+    if (!cellRange) return null;
+    rangeStart = cellRange.startIdx;
+    rangeEnd = cellRange.endIdx;
   }
+
+  let idx = -1;
+  for (let i = rangeStart; i <= rangeEnd; i++) {
+    if (relPos >= units[i].from && relPos < units[i].to) { idx = i; break; }
+  }
+  if (idx === -1) idx = relPos >= units[rangeEnd].to ? rangeEnd : rangeStart;
 
   let start = idx;
   let end = idx;
   if (container.textMode && isTextWordChar(tree.source, units[idx])) {
-    while (start > 0 && isTextWordChar(tree.source, units[start - 1])) start--;
-    while (end + 1 < units.length && isTextWordChar(tree.source, units[end + 1])) end++;
+    while (start > rangeStart && isTextWordChar(tree.source, units[start - 1])) start--;
+    while (end < rangeEnd && isTextWordChar(tree.source, units[end + 1])) end++;
   } else if (!container.textMode && isDigitUnit(units[idx])) {
-    while (start > 0 && isDigitUnit(units[start - 1])) start--;
-    while (end + 1 < units.length && isDigitUnit(units[end + 1])) end++;
+    while (start > rangeStart && isDigitUnit(units[start - 1]) && hasNoTrailingGap(units[start - 1])) start--;
+    while (end < rangeEnd && hasNoTrailingGap(units[end]) && isDigitUnit(units[end + 1])) end++;
   }
 
-  start = expandStartToHost(units, start);
+  start = Math.max(rangeStart, expandStartToHost(units, start));
   const from = units[start].from;
   const to = units[end].to;
   return { anchor: from, head: to, from, to, slotKey: container.slotKey };

@@ -332,3 +332,75 @@ test("[P-03] omits math-mode % comments from single-line annotated TeX output", 
   assert.equal(rendered.ok, true);
   assert.equal(rendered.tex.includes("%"), false);
 });
+
+test("[BUG 6 / VM-01] preserves whitelisted escaped words in \\text{} without double-escaping while escaping bare symbols", () => {
+  const res = buildAnnotatedRenderTex(buildMathTree("\\text{50\\% 与 \\$5 \\& \\_ \\# \\{ \\}}"));
+  assert.equal(res.ok, true);
+  assert.ok(res.tex.includes("{\\%}"), `Expected single-escaped \\% in ${res.tex}`);
+  assert.ok(res.tex.includes("{\\$}"), `Expected single-escaped \\$ in ${res.tex}`);
+  assert.equal(res.tex.includes("\\textbackslash{}\\%"), false, `Must not double-escape \\%: ${res.tex}`);
+  assert.equal(res.tex.includes("\\textbackslash{}\\$"), false, `Must not double-escape \\$: ${res.tex}`);
+
+  const bareUnderscore = buildAnnotatedRenderTex(buildMathTree("\\text{foo_1}"));
+  assert.equal(bareUnderscore.ok, true);
+  assert.ok(bareUnderscore.tex.includes("{\\_}"));
+});
+
+test("[BUG 6 / VM-03] catches unsafe block commands inside braceless scripts and degrades bare \\not / x_\\middle|", () => {
+  for (const unsafe of ["x_\\over", "x_\\def", "x_\\choose", "f'^\\over"]) {
+    const tree = buildMathTree(unsafe);
+    assert.equal(canRenderVisualTree(tree), false, `Expected fallback for ${unsafe}`);
+    assert.equal(buildAnnotatedRenderTex(tree).ok, false, `Expected ok:false for ${unsafe}`);
+  }
+
+  for (const degraded of ["x_\\middle|", "x_\\not", "a + \\not", "a \\middle| b"]) {
+    const res = buildAnnotatedRenderTex(buildMathTree(degraded));
+    assert.equal(res.ok, true, `Expected safe render for ${degraded}`);
+    assert.ok(res.tex.includes("mjx-sl-raw"), `Expected mjx-sl-raw degradation for ${degraded}: ${res.tex}`);
+  }
+});
+
+test("[BUG 6 / VM-04 & VM-10] unwraps \\color in \\text{}, keeps math brackets raw in \\text{}, and emits Unicode delims literally", () => {
+  const colorText = buildAnnotatedRenderTex(buildMathTree("\\text{\\color{red}hi}"));
+  assert.equal(colorText.ok, true);
+  assert.equal(/\\class\{[^}]*\}\{\\color\{red\}\}/.test(colorText.tex), false, `Must not wrap \\color in \\class: ${colorText.tex}`);
+  assert.ok(colorText.tex.includes("\\color{red} "));
+
+  const onlyColorText = buildAnnotatedRenderTex(buildMathTree("\\text{\\color{red}}"));
+  assert.equal(onlyColorText.ok, true);
+  assert.ok(onlyColorText.tex.includes("mjx-sl-ph"), `Expected placeholder in \\text{\\color{red}}: ${onlyColorText.tex}`);
+
+  const unicodeDelim = buildAnnotatedRenderTex(buildMathTree("\\text{⟨a⟩}"));
+  assert.equal(unicodeDelim.ok, true);
+  assert.ok(unicodeDelim.tex.includes("{⟨}") && unicodeDelim.tex.includes("{⟩}"), `Expected literal Unicode delims: ${unicodeDelim.tex}`);
+  assert.equal(unicodeDelim.tex.includes("\\langle"), false, `Must not emit math-only \\langle in \\text{}: ${unicodeDelim.tex}`);
+
+  const mathInText = buildAnnotatedRenderTex(buildMathTree("\\text{\\frac{1}{2}}"));
+  assert.equal(mathInText.ok, true);
+  assert.equal(mathInText.tex.includes("\\frac{"), false, `Must render math-only \\frac as literal inside \\text{}: ${mathInText.tex}`);
+});
+
+test("[BUG 6 / VM-05] emits placeholders for modifier-only math slots and single-row \\hline environments", () => {
+  for (const src of [
+    "\\frac{\\color{red}}{b}",
+    "\\frac{\\displaystyle}{b}",
+    "x_{\\color{red}}",
+    "\\color{red}",
+    "\\begin{aligned}\\hline\\end{aligned}",
+    "\\left(\\middle|\\right)",
+  ]) {
+    const res = buildAnnotatedRenderTex(buildMathTree(src));
+    assert.equal(res.ok, true, `Expected ok render for ${src}`);
+    assert.ok(res.tex.includes("mjx-sl-ph"), `Expected placeholder for ${src}: ${res.tex}`);
+  }
+});
+
+test("[BUG 6 / VM-11] sanitizes user \\class{mjx-sl-*} attributes without touching normal user classes", () => {
+  const spoof = buildAnnotatedRenderTex(buildMathTree("\\class{mjx-sl-o mjx-sl-id-3}{a}"));
+  assert.equal(spoof.ok, true);
+  assert.ok(spoof.tex.includes("\\class{mjx-user-mjx-sl-o mjx-user-mjx-sl-id-3}{"));
+
+  const normal = buildAnnotatedRenderTex(buildMathTree("\\class{mycls}{a}"));
+  assert.equal(normal.ok, true);
+  assert.ok(normal.tex.includes("\\class{mycls}{"));
+});

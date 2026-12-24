@@ -1,9 +1,11 @@
 import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
+import { getChildSlotContext } from "./visualProjection";
 import {
   collectTextSlotSegments,
   isAlignBreakWord,
   isEnvSeparator,
   isInvisibleModifier,
+  isTextModeCompatibleBracket,
 } from "./visualTreeModel";
 
 export interface VisualSelectionRange {
@@ -35,6 +37,7 @@ export interface ContainerInfo {
   bodyTo: number;
   textMode: boolean;
   inEnv: boolean;
+  inLeftRight: boolean;
   parentBracket?: BracketObject;
   units: SelectableUnit[];
 }
@@ -51,15 +54,20 @@ export interface ContainerPathFrame {
   viaUnitIdx?: number;
 }
 
-function buildTextUnits(slot: Slot): SelectableUnit[] {
-  return collectTextSlotSegments(slot).map((seg) =>
+function buildTextUnits(slot: Slot, source: string): SelectableUnit[] {
+  return collectTextSlotSegments(slot, source).map((seg) =>
     seg.kind === "space"
-      ? { from: seg.offset, to: seg.offset + 1, objects: [], spaceOffset: seg.offset }
+      ? { from: seg.offset, to: seg.endOffset, objects: [], spaceOffset: seg.offset }
       : {
           from: seg.child.coreFrom,
           to: seg.child.to,
           objects: [seg.child],
-          bracket: seg.child.kind === "bracket" ? seg.child : undefined,
+          bracket:
+            seg.child.kind === "bracket" &&
+            !isInvisibleModifier(seg.child) &&
+            isTextModeCompatibleBracket(seg.child, source)
+              ? seg.child
+              : undefined,
         }
   );
 }
@@ -138,22 +146,26 @@ export class VisualSelectionModel {
       bodyTo: units.length > 0 ? units[units.length - 1].to : this.tree.source.length,
       textMode: false,
       inEnv: false,
+      inLeftRight: false,
       units,
     };
   }
 
   private makeSlotContainer(bracket: BracketObject, slotIdx: number): ContainerInfo {
     const slot = bracket.slots[slotIdx];
-    const inEnv = bracket.subtype === "env";
+    const childCtx = getChildSlotContext(bracket, this.tree.source);
     const textMode = slot.mode === "text";
     return {
       slotKey: `${bracket.id}:${slotIdx}`,
       bodyFrom: slot.bodyFrom,
       bodyTo: slot.bodyTo,
       textMode,
-      inEnv,
+      inEnv: childCtx.inEnv,
+      inLeftRight: childCtx.inLeftRight,
       parentBracket: bracket,
-      units: textMode ? buildTextUnits(slot) : buildMathUnits(slot.children, inEnv),
+      units: textMode
+        ? buildTextUnits(slot, this.tree.source)
+        : buildMathUnits(slot.children, childCtx.inEnv),
     };
   }
 
@@ -171,7 +183,11 @@ export class VisualSelectionModel {
         for (let s = 0; s < bracket.slots.length; s++) {
           const slot = bracket.slots[s];
           if (slot.mode === "raw") continue;
-          if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
+          const hasCloseDelim = slot.bodyTo < slot.closeTo;
+          const inside = hasCloseDelim
+            ? relPos >= slot.bodyFrom && relPos <= slot.bodyTo
+            : relPos >= slot.bodyFrom && relPos < slot.bodyTo;
+          if (inside) {
             const next = this.makeSlotContainer(bracket, s);
             path.push({ container: next, viaUnitIdx: i });
             cur = next;

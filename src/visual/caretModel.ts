@@ -8,29 +8,22 @@ import {
   StructuralJumpMode,
 } from "../parser/types";
 import {
-  collectTextSlotSegments,
-  getRenderedEdgeMarker,
-  isEnvSeparator,
-  isInvisibleModifier,
-  isMiddleDelimWord,
-  objectMarker,
-  placeholderMarker,
-  splitSeparatedCells,
-  textSpaceMarker,
-} from "./visualTreeModel";
+  getChildSlotContext,
+  planVisualMathList,
+  planVisualTextSlot,
+  ROOT_SLOT_CONTEXT,
+  VisualMathItem,
+  VisualSlotContext,
+  VisualTextItem,
+} from "./visualProjection";
+import { getRenderedEdgeMarker } from "./visualTreeModel";
 
 export interface CaretStop {
-  /** Source offset relative to math block content start */
   offset: number;
-  /** Logical slot owner identifier */
   slotKey: string;
-  /** DOM marker classes of objects immediately to the left (for host+dependent cluster right edge) */
   leftMarkers: readonly string[];
-  /** DOM marker class of the host object when standing after a host/dependent cluster */
   hostMarker?: string;
-  /** DOM marker class of the object immediately to the right in this slot */
   rightMarker?: string;
-  /** DOM marker class of the empty-slot placeholder when this slot has no children */
   placeholderMarker?: string;
 }
 
@@ -39,19 +32,25 @@ interface HostClusterState {
   markers: string[];
 }
 
-function findNextVisibleMarker(
-  objects: readonly LatexObject[],
-  startIdx: number,
-  inEnv: boolean,
-  source: string
-): string | undefined {
-  for (let i = startIdx; i < objects.length; i++) {
-    const obj = objects[i];
-    if (isEnvSeparator(obj, inEnv) || isMiddleDelimWord(obj)) return undefined;
-    const marker = getRenderedEdgeMarker(obj, source, "start", inEnv);
-    if (marker) return marker;
+function findNextVisibleMathMarker(items: readonly VisualMathItem[], startIdx: number): string | undefined {
+  for (let i = startIdx; i < items.length; i++) {
+    if (items[i].kind === "middle") return undefined;
+    if (items[i].kind === "visible") return (items[i] as Extract<VisualMathItem, { kind: "visible" }>).startMarker;
   }
   return undefined;
+}
+
+function findNextVisibleTextMarker(items: readonly VisualTextItem[], startIdx: number): string | undefined {
+  for (let i = startIdx; i < items.length; i++) {
+    const item = items[i];
+    if (item.kind === "space" || item.kind === "atom_or_word") return item.marker;
+    if (item.kind === "bracket") return item.startMarker;
+  }
+  return undefined;
+}
+
+function getTextItemStartOffset(item: VisualTextItem): number {
+  return item.kind === "space" ? item.from : item.kind === "bracket" ? item.node.coreFrom : item.obj.coreFrom;
 }
 
 function resolveEmptyRootOffset(source: string): number {
@@ -60,8 +59,8 @@ function resolveEmptyRootOffset(source: string): number {
 }
 
 /**
- * Traverses a parsed `MathTree` in pre-order to build visual caret stops aligned with
- * MathJax-rendered DOM marker elements and empty-slot/empty-cell placeholders.
+ * Traverses a parsed `MathTree` via the single visual projection layer (`visualProjection.ts`)
+ * to build visual caret stops aligned 1:1 with rendered DOM markers and placeholders.
  */
 export class CaretStopCollector {
   private readonly stops: CaretStop[] = [];
@@ -69,81 +68,66 @@ export class CaretStopCollector {
   constructor(private readonly tree: MathTree) {}
 
   collect(): CaretStop[] {
-    const emptyOffset = resolveEmptyRootOffset(this.tree.source);
-    this.collectList(this.tree.roots, "root", emptyOffset, false);
+    this.collectMathList(this.tree.roots, "root", resolveEmptyRootOffset(this.tree.source), ROOT_SLOT_CONTEXT);
     return this.stops;
   }
 
-  private pushPlaceholder(offset: number, slotKey: string): void {
-    this.stops.push({
-      offset,
-      slotKey,
-      leftMarkers: [],
-      placeholderMarker: placeholderMarker(slotKey),
-    });
+  private pushPlaceholder(offset: number, slotKey: string, marker: string): void {
+    this.stops.push({ offset, slotKey, leftMarkers: [], placeholderMarker: marker });
+  }
+
+  private advanceInvisibleStop(slotKey: string, endOffset: number, rightMarker?: string): void {
+    const last = this.stops[this.stops.length - 1];
+    if (last && last.slotKey === slotKey) {
+      last.offset = endOffset;
+      last.rightMarker = rightMarker;
+    }
   }
 
   private collectTextSlot(slot: Slot, slotKey: string): void {
-    if (slot.bodyFrom === slot.bodyTo) {
-      this.pushPlaceholder(slot.bodyFrom, slotKey);
+    const plan = planVisualTextSlot(slot, slotKey, this.tree.source);
+    if (plan.isVisuallyEmpty && plan.placeholderMarker) {
+      this.pushPlaceholder(plan.emptyOffset, slotKey, plan.placeholderMarker);
       return;
     }
 
-    const source = this.tree.source;
-    const items = collectTextSlotSegments(slot).map((seg) =>
-      seg.kind === "space"
-        ? {
-            from: seg.offset,
-            to: seg.offset + 1,
-            startMarker: textSpaceMarker(slotKey, seg.offset),
-            endMarker: textSpaceMarker(slotKey, seg.offset),
-            bracket: undefined as BracketObject | undefined,
-          }
-        : {
-            from: seg.child.coreFrom,
-            to: seg.child.to,
-            startMarker:
-              getRenderedEdgeMarker(seg.child, source, "start", false) ?? objectMarker(seg.child.id),
-            endMarker:
-              getRenderedEdgeMarker(seg.child, source, "end", false) ?? objectMarker(seg.child.id),
-            bracket: seg.child.kind === "bracket" ? seg.child : undefined,
-          }
-    );
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (i === 0) {
+    const firstVisibleIdx = plan.items.findIndex((it) => it.kind !== "invisible");
+    if (firstVisibleIdx >= 0) {
+      const rightMarker = findNextVisibleTextMarker(plan.items, firstVisibleIdx);
+      if (rightMarker) {
         this.stops.push({
-          offset: item.from,
+          offset: getTextItemStartOffset(plan.items[firstVisibleIdx]),
           slotKey,
           leftMarkers: [],
-          rightMarker: item.startMarker,
+          rightMarker,
         });
       }
-      if (item.bracket) {
-        this.collectBracketInner(item.bracket);
+    }
+
+    for (let i = 0; i < plan.items.length; i++) {
+      const item = plan.items[i];
+      const rightMarker = findNextVisibleTextMarker(plan.items, i + 1);
+      if (item.kind === "invisible") {
+        this.advanceInvisibleStop(slotKey, item.obj.to, rightMarker);
+      } else if (item.kind === "space") {
+        this.stops.push({ offset: item.to, slotKey, leftMarkers: [item.marker], rightMarker });
+      } else if (item.kind === "bracket") {
+        this.collectBracketInner(item.node);
+        this.stops.push({ offset: item.node.to, slotKey, leftMarkers: [item.endMarker], rightMarker });
+      } else {
+        this.stops.push({ offset: item.obj.to, slotKey, leftMarkers: [item.marker], rightMarker });
       }
-      this.stops.push({
-        offset: item.to,
-        slotKey,
-        leftMarkers: [item.endMarker],
-        rightMarker: items[i + 1]?.startMarker,
-      });
     }
   }
 
   private collectBracketInner(node: BracketObject): void {
-    const inEnv = node.subtype === "env";
-
+    const childCtx = getChildSlotContext(node, this.tree.source);
     for (let s = 0; s < node.slots.length; s++) {
       const slot = node.slots[s];
       if (slot.mode === "raw") continue;
       const slotKey = `${node.id}:${s}`;
-      if (slot.mode === "text") {
-        this.collectTextSlot(slot, slotKey);
-      } else {
-        this.collectList(slot.children, slotKey, slot.bodyFrom, inEnv);
-      }
+      if (slot.mode === "text") this.collectTextSlot(slot, slotKey);
+      else this.collectMathList(slot.children, slotKey, slot.bodyFrom, childCtx);
     }
   }
 
@@ -158,7 +142,6 @@ export class CaretStopCollector {
       cluster.markers = [marker];
       return { leftMarkers: [marker], hostMarker: undefined };
     }
-
     const hostMarker = getRenderedEdgeMarker(host, this.tree.source, "end");
     if (cluster.host === host) {
       cluster.markers = [...cluster.markers, marker];
@@ -169,128 +152,75 @@ export class CaretStopCollector {
     return { leftMarkers: [...cluster.markers], hostMarker };
   }
 
-  private collectList(
+  private collectMathItems(items: readonly VisualMathItem[], slotKey: string): void {
+    const cluster: HostClusterState = { markers: [] };
+    const firstRight = findNextVisibleMathMarker(items, 0);
+    if (firstRight !== undefined && items.length > 0) {
+      this.stops.push({ offset: items[0].obj.coreFrom, slotKey, leftMarkers: [], rightMarker: firstRight });
+    }
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const rightMarker = findNextVisibleMathMarker(items, i + 1);
+
+      if (item.kind === "invisible") {
+        this.advanceInvisibleStop(slotKey, item.obj.to, rightMarker);
+        continue;
+      }
+      if (item.kind === "middle") {
+        cluster.host = undefined;
+        cluster.markers = [];
+        if (rightMarker !== undefined) {
+          this.stops.push({ offset: item.obj.to, slotKey, leftMarkers: [], rightMarker });
+        }
+        continue;
+      }
+
+      const obj = item.obj;
+      if (obj.kind === "bracket" && !item.isRawLiteral) this.collectBracketInner(obj);
+      const { leftMarkers, hostMarker } = this.advanceHostCluster(cluster, obj, item.endMarker);
+      if (obj.kind === "bracket" && !item.isRawLiteral && this.stops.length > 0) {
+        const lastOffset = this.stops[this.stops.length - 1].offset;
+        if (lastOffset === obj.to || lastOffset === obj.coreTo) this.stops.pop();
+      }
+      this.stops.push({ offset: obj.to, slotKey, leftMarkers, hostMarker, rightMarker });
+    }
+  }
+
+  private collectMathList(
     objects: readonly LatexObject[],
     slotKey: string,
     emptyOffset: number,
-    inEnv: boolean
+    ctx: VisualSlotContext
   ): void {
-    if (objects.length === 0) {
-      this.pushPlaceholder(emptyOffset, slotKey);
-      return;
-    }
-
-    if (objects.some((o) => isEnvSeparator(o, inEnv))) {
-      for (const cell of splitSeparatedCells(objects, emptyOffset, inEnv)) {
-        if (cell.isTrailingTableRule) continue;
-        const cellSlotKey = `${slotKey}-c${cell.index}`;
-        if (cell.isVisuallyEmpty) {
-          const offset =
-            cell.objects.length > 0
-              ? cell.objects[cell.objects.length - 1].to
-              : cell.startOffset;
-          this.pushPlaceholder(offset, cellSlotKey);
-          continue;
-        }
-        this.collectList(cell.objects, cellSlotKey, cell.startOffset, false);
+    const plan = planVisualMathList(objects, slotKey, emptyOffset, ctx, this.tree.source);
+    for (const cell of plan.cells) {
+      if (cell.isTrailingTableRule) continue;
+      if (cell.isVisuallyEmpty && cell.placeholderMarker) {
+        this.pushPlaceholder(cell.emptyOffset, cell.slotKey, cell.placeholderMarker);
+      } else {
+        this.collectMathItems(cell.items, cell.slotKey);
       }
-      return;
-    }
-
-    const source = this.tree.source;
-    const cluster: HostClusterState = { markers: [] };
-
-    this.stops.push({
-      offset: objects[0].coreFrom,
-      slotKey,
-      leftMarkers: [],
-      rightMarker: findNextVisibleMarker(objects, 0, inEnv, source),
-    });
-
-    for (let i = 0; i < objects.length; i++) {
-      const obj = objects[i];
-      const rightMarker = findNextVisibleMarker(objects, i + 1, inEnv, source);
-
-      if (isInvisibleModifier(obj)) {
-        const last = this.stops[this.stops.length - 1];
-        if (last && last.slotKey === slotKey) {
-          last.offset = obj.to;
-          last.rightMarker = rightMarker;
-        }
-        continue;
-      }
-
-      if (isMiddleDelimWord(obj)) {
-        cluster.host = undefined;
-        cluster.markers = [];
-        this.stops.push({
-          offset: obj.to,
-          slotKey,
-          leftMarkers: [],
-          rightMarker,
-        });
-        continue;
-      }
-
-      if (obj.kind === "bracket") {
-        this.collectBracketInner(obj);
-      }
-
-      const marker = getRenderedEdgeMarker(obj, source, "end", inEnv) ?? objectMarker(obj.id);
-      const { leftMarkers, hostMarker } = this.advanceHostCluster(cluster, obj, marker);
-
-      if (obj.kind === "bracket" && this.stops.length > 0) {
-        const lastOffset = this.stops[this.stops.length - 1].offset;
-        if (lastOffset === obj.to || lastOffset === obj.coreTo) {
-          this.stops.pop();
-        }
-      }
-
-      this.stops.push({
-        offset: obj.to,
-        slotKey,
-        leftMarkers,
-        hostMarker,
-        rightMarker,
-      });
     }
   }
 }
 
-/**
- * Generates the ordered sequence of visual caret geometry stops for `tree` in pre-order.
- */
 export function collectCaretStops(tree: MathTree): CaretStop[] {
   return new CaretStopCollector(tree).collect();
 }
 
-/**
- * Finds the best matching caret stop index for `relPos`.
- * Exact offset match wins; non-stop offsets snap to the nearest stop.
- */
 export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
   if (stops.length === 0) return -1;
-
   let bestIdx = 0;
   let bestDist = Infinity;
-
   for (let i = 0; i < stops.length; i++) {
     const dist = Math.abs(stops[i].offset - relPos);
     if (dist === 0) return i;
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
-    }
+    if (dist < bestDist) { bestDist = dist; bestIdx = i; }
   }
-
   return bestIdx;
 }
 
-/**
- * Steps `resolveStructuralJump` repeatedly in `mode` until landing on a visible `CaretStop`
- * offset (skipping invisible modifiers such as `\limits` and raw slots such as `\textcolor`),
- * or returns `null` when exiting the math block.
- */
 export function resolveVisualJumpTarget(
   tree: MathTree,
   relPos: number,
@@ -298,9 +228,7 @@ export function resolveVisualJumpTarget(
   segments?: readonly JumpSegment[],
   mode: StructuralJumpMode = "rightSingle"
 ): number | null {
-  const stopOffsets = new Set<number>();
-  for (const stop of stops) stopOffsets.add(stop.offset);
-
+  const stopOffsets = new Set<number>(stops.map((s) => s.offset));
   let cur = relPos;
   const maxSteps = (segments?.length ?? tree.allObjects.length * 4) + 4;
   for (let step = 0; step < maxSteps; step++) {

@@ -348,4 +348,53 @@ describe("Visual selection operations (delete, replace, clipboard, highlight run
     const textTree = buildMathTree(textWithNewline);
     assert.equal(extractSelectionLatex(textTree, 6, 11), "foo \n");
   });
+
+  it("[BUG 6 / VM-02, VM-07, VM-08, VM-12] fixes braceless slot end boundary, empty matrix cells, digit whitespace, and CRLF text selection", () => {
+    // VM-02: offset immediately after braceless script `x_\frac{1}{2}` belongs to root, not the script slot
+    const bracelessSrc = "x_\\frac{1}{2}+y";
+    const bracelessTree = buildMathTree(bracelessSrc);
+    const plusPos = bracelessSrc.indexOf("+");
+    const stepPlus = stepStructuralSelection(bracelessTree, plusPos, plusPos, 1);
+    assert.ok(stepPlus);
+    assert.equal(extractSelectionLatex(bracelessTree, stepPlus.anchor, stepPlus.head), "+");
+
+    // VM-07: empty matrix cells never select `&` / `\\` or cross into neighbors
+    const emptyMat = "\\begin{bmatrix} & \\\\ \\end{bmatrix}";
+    const emptyMatTree = buildMathTree(emptyMat);
+    assert.equal(resolveObjectSelectionAtOffset(emptyMatTree, emptyMat.indexOf("&")), null);
+    assert.equal(resolveObjectSelectionAtOffset(emptyMatTree, emptyMat.indexOf("\\\\")), null);
+    assert.equal(resolveObjectSelectionAtOffset(emptyMatTree, emptyMat.indexOf("\\end")), null);
+    const emptyMatAll = resolveVisualSelectAll(emptyMatTree, emptyMat.indexOf("&"), emptyMat.indexOf("&"));
+    assert.equal(emptyMatAll.kind, "range");
+    assert.equal(extractSelectionLatex(emptyMatTree, emptyMatAll.from, emptyMatAll.to), emptyMat);
+
+    const middleEmptyMat = "\\begin{bmatrix} a &  & b \\end{bmatrix}";
+    const middleEmptyTree = buildMathTree(middleEmptyMat);
+    const midCellPos = middleEmptyMat.indexOf("&  &") + 2;
+    assert.equal(resolveObjectSelectionAtOffset(middleEmptyTree, midCellPos), null);
+
+    // VM-08: digit runs do not merge across spaces or newlines
+    const spacedDigits = "12 34";
+    const spacedTree = buildMathTree(spacedDigits);
+    const leftDigits = resolveObjectSelectionAtOffset(spacedTree, 0);
+    assert.ok(leftDigits);
+    assert.equal(extractSelectionLatex(spacedTree, leftDigits.from, leftDigits.to), "12");
+    const rightDigits = resolveObjectSelectionAtOffset(spacedTree, 3);
+    assert.ok(rightDigits);
+    assert.equal(extractSelectionLatex(spacedTree, rightDigits.from, rightDigits.to), "34");
+
+    const nlDigits = "1\n2";
+    const nlTree = buildMathTree(nlDigits);
+    const firstNlDigit = resolveObjectSelectionAtOffset(nlTree, 0);
+    assert.ok(firstNlDigit);
+    assert.equal(extractSelectionLatex(nlTree, firstNlDigit.from, firstNlDigit.to), "1");
+
+    // VM-12: CRLF in \text{} is treated as a single selectable space unit
+    const crlfText = "\\text{a\r\nb}";
+    const crlfTree = buildMathTree(crlfText);
+    const crlfSel = resolveStructuralSelection(crlfTree, 7, 9);
+    assert.ok(crlfSel);
+    assert.equal(crlfSel.from, 7);
+    assert.equal(crlfSel.to, 9);
+  });
 });
