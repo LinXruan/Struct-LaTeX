@@ -1,12 +1,13 @@
 import { Notice, PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
 import { AutoSizeParensMode, InlineMathPreviewPosition } from "../input/types";
+import { renderMathNormalizationNavRow } from "./mathNormalizationSection";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "183";
+export const BUILD_TAG = "184";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
@@ -61,7 +62,8 @@ const LOGO_PATHS: readonly LogoPathDef[] = [
  */
 export function renderSpecialSettingsPage(
   parent: HTMLElement,
-  host: GeneralSettingsHost
+  host: GeneralSettingsHost,
+  onOpenNormalization?: () => void
 ): void {
   const card = createSettingCard(parent);
 
@@ -108,6 +110,9 @@ export function renderSpecialSettingsPage(
         })
     );
 
+  if (onOpenNormalization) {
+    renderMathNormalizationNavRow(parent, host, onOpenNormalization);
+  }
   renderRainbowBracketsSection(parent, host);
 }
 

@@ -5,6 +5,7 @@ import {
   AutoSizeParensMode,
   DEFAULT_PLUGIN_SETTINGS,
   InlineMathPreviewPosition,
+  MathNormalizationScope,
   OutputDialect,
   PluginSettings,
 } from "../input/types";
@@ -80,6 +81,7 @@ export const JUMP_FEATURE_CONFIGS: readonly JumpFeatureConfig[] = [
 const LANGUAGE_VALUES: readonly LanguageSetting[] = ["auto", "zh", "en"];
 const DIALECT_VALUES: readonly OutputDialect[] = ["latex", "unicode", "raw"];
 const INLINE_PREVIEW_VALUES: readonly InlineMathPreviewPosition[] = ["above", "below", "off"];
+const NORMALIZATION_SCOPE_VALUES: readonly MathNormalizationScope[] = ["off", "visual", "all"];
 
 function boolOrDefault(val: unknown, fallback: boolean): boolean {
   return typeof val === "boolean" ? val : fallback;
@@ -159,5 +161,22 @@ export function normalizePluginSettings(loaded: unknown): PluginSettings {
       typeof src.rainbowBracketColors === "string"
         ? normalizeRainbowColors(src.rainbowBracketColors)
         : d.rainbowBracketColors,
+    mathNormalizationScope: enumOrDefault(
+      src.mathNormalizationScope,
+      NORMALIZATION_SCOPE_VALUES,
+      d.mathNormalizationScope
+    ),
+    normalizeBlockMathNewlines: boolOrDefault(
+      src.normalizeBlockMathNewlines,
+      d.normalizeBlockMathNewlines
+    ),
+    normalizeInlineMathOuterSpaces: boolOrDefault(
+      src.normalizeInlineMathOuterSpaces,
+      d.normalizeInlineMathOuterSpaces
+    ),
+    normalizeBracelessScripts: boolOrDefault(
+      src.normalizeBracelessScripts,
+      d.normalizeBracelessScripts
+    ),
   };
 }

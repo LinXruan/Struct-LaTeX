@@ -352,7 +352,12 @@ export class VisualEditSession {
     const { state } = this.view;
     if (state.readOnly || state.selection.ranges.length > 1) return;
     const sel = state.selection.main;
-    const insert = this.active.region.isBlock ? "\\\\\n" : "\\\\";
+    const { region } = this.active;
+    if (!region.isBlock) {
+      // Obsidian treats `\\$` as an escaped closing delimiter and forbids trailing spaces before `$`.
+      if (state.doc.sliceString(sel.to, region.contentTo).trim().length === 0) return;
+    }
+    const insert = region.isBlock ? "\\\\\n" : "\\\\";
     if (!sel.empty) {
       this.replaceSelection(insert, false);
       return;

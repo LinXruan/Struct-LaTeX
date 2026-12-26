@@ -3,6 +3,7 @@ import { Locale, t } from "../i18n";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { InputRule, PluginSettings } from "../input/types";
 import { DesktopSettingsNavigator } from "./desktopSettingsNavigator";
+import { renderMathNormalizationPage } from "./mathNormalizationSection";
 import { cancelActiveDragSort } from "./ruleDragSort";
 import { renderRuleEditorView } from "./ruleEditorView";
 import { cancelActiveKeyRecorder } from "./ruleInlinePanels";
@@ -49,10 +50,10 @@ function formatRuleEditorTitle(type: "text" | "regex" | "js", isNew: boolean, is
 
 export class StructLatexSettingTab extends PluginSettingTab {
   private activePage: SettingsPage = "home";
-  private activeJumpMode: JumpSubPage | null = null;
+  private activeDetail: JumpSubPage | "normalization" | null = null;
   private disposeSubPage: (() => void) | null = null;
   private disposeEditor: (() => void) | null = null;
-  private savedJumpScrollTop = 0;
+  private savedSubScrollTop = 0;
   private readonly desktopNav: DesktopSettingsNavigator;
   private readonly mobileStack: MobileModalStack;
   private readonly inputPage: SmartInputPageController;
@@ -80,10 +81,10 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
   private navigateBackOneLevel(): void {
     if (this.disposeEditor) return this.closeRuleEditor();
-    if (this.activePage === "jump" && this.activeJumpMode) {
-      this.activeJumpMode = null;
-      this.renderSubPage("jump");
-      this.desktopNav.scrollToY(this.savedJumpScrollTop);
+    if (this.activeDetail && (this.activePage === "jump" || this.activePage === "special")) {
+      this.activeDetail = null;
+      this.renderSubPage(this.activePage);
+      this.desktopNav.scrollToY(this.savedSubScrollTop);
       return;
     }
     if (this.activePage !== "home") this.backToHome();
@@ -175,24 +176,46 @@ export class StructLatexSettingTab extends PluginSettingTab {
     );
   }
 
+  private pushMobileHub(
+    title: string,
+    renderHub: (bodyEl: HTMLElement, refreshHub: () => void) => void
+  ): void {
+    this.mobileStack.push(title, (bodyEl) => {
+      const refresh = () => {
+        bodyEl.empty();
+        renderHub(bodyEl, refresh);
+      };
+      refresh();
+    });
+  }
+
   private openMobileSubPage(page: SettingsSubPage): void {
     const title = t(`settings.nav.${page}` as const);
     const openTrig = (r: TriggerRule, c: TriggerCategory, n: boolean, s: (sr: TriggerRule, sn: boolean) => Promise<void>) =>
       this.openTriggerEditor(r, c, n, s);
 
     if (page === "jump") {
-      this.mobileStack.push(title, (bodyEl) => {
-        const renderHub = () => {
-          bodyEl.empty();
-          renderJumpHubPage(bodyEl, this.host, (mode) => {
-            this.mobileStack.push(
-              t(getJumpModeSpec(mode).nameKey),
-              (detailEl) => renderJumpDetailPage(detailEl, mode, this.host, openTrig),
-              renderHub
-            );
-          });
-        };
-        renderHub();
+      this.pushMobileHub(title, (bodyEl, refresh) => {
+        renderJumpHubPage(bodyEl, this.host, (mode) => {
+          this.mobileStack.push(
+            t(getJumpModeSpec(mode).nameKey),
+            (detailEl) => renderJumpDetailPage(detailEl, mode, this.host, openTrig),
+            refresh
+          );
+        });
+      });
+      return;
+    }
+
+    if (page === "special") {
+      this.pushMobileHub(title, (bodyEl, refresh) => {
+        renderSpecialSettingsPage(bodyEl, this.host, () => {
+          this.mobileStack.push(
+            t("settings.special.normalization.section"),
+            (detailEl) => renderMathNormalizationPage(detailEl, this.host),
+            refresh
+          );
+        });
       });
       return;
     }
@@ -201,7 +224,6 @@ export class StructLatexSettingTab extends PluginSettingTab {
       if (page === "input") return this.inputPage.render(bodyEl, (cb) => pageHandle.afterEnter(cb));
       if (page === "delete") return renderFeatureCategoryPage(bodyEl, "delete", this.host, openTrig);
       if (page === "visualMath") return renderVisualMathSettingsPage(bodyEl, this.host);
-      if (page === "special") return renderSpecialSettingsPage(bodyEl, this.host);
       renderAboutPage(bodyEl, this.host.manifest);
     });
   }
@@ -219,11 +241,17 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
   private backToHome(): void {
     this.clearSubPageState();
-    this.activeJumpMode = null;
+    this.activeDetail = null;
     this.activePage = "home";
     this.desktopNav.showHome();
     this.renderHome();
     this.syncNavScope();
+  }
+
+  private enterDesktopDetail(page: "jump" | "special", detail: JumpSubPage | "normalization"): void {
+    this.savedSubScrollTop = this.desktopNav.scrollToY(0);
+    this.activeDetail = detail;
+    this.renderSubPage(page);
   }
 
   private renderSubPage(page: SettingsSubPage): void {
@@ -235,21 +263,29 @@ export class StructLatexSettingTab extends PluginSettingTab {
       this.openTriggerEditor(r, c, n, s);
 
     if (page === "jump") {
-      if (!this.activeJumpMode) {
+      if (!this.activeDetail || this.activeDetail === "normalization") {
         renderBreadcrumbHeader(container, [t("settings.nav.jump")], () => this.backToHome());
-        renderJumpHubPage(container, this.host, (mode) => {
-          this.savedJumpScrollTop = this.desktopNav.scrollToY(0);
-          this.activeJumpMode = mode;
-          this.renderSubPage("jump");
-        });
+        renderJumpHubPage(container, this.host, (mode) => this.enterDesktopDetail("jump", mode));
       } else {
-        const spec = getJumpModeSpec(this.activeJumpMode);
-        renderBreadcrumbHeader(container, [t("settings.nav.jump"), t(spec.nameKey)], () => {
-          this.activeJumpMode = null;
-          this.renderSubPage("jump");
-          this.desktopNav.scrollToY(this.savedJumpScrollTop);
-        });
-        this.disposeSubPage = renderJumpDetailPage(container, this.activeJumpMode, this.host, openTrig);
+        const spec = getJumpModeSpec(this.activeDetail);
+        renderBreadcrumbHeader(container, [t("settings.nav.jump"), t(spec.nameKey)], () => this.navigateBackOneLevel());
+        this.disposeSubPage = renderJumpDetailPage(container, this.activeDetail, this.host, openTrig);
+      }
+      this.syncNavScope();
+      return;
+    }
+
+    if (page === "special") {
+      if (this.activeDetail !== "normalization") {
+        renderBreadcrumbHeader(container, [t("settings.nav.special")], () => this.backToHome());
+        renderSpecialSettingsPage(container, this.host, () => this.enterDesktopDetail("special", "normalization"));
+      } else {
+        renderBreadcrumbHeader(
+          container,
+          [t("settings.nav.special"), t("settings.special.normalization.section")],
+          () => this.navigateBackOneLevel()
+        );
+        renderMathNormalizationPage(container, this.host);
       }
       this.syncNavScope();
       return;
@@ -259,7 +295,6 @@ export class StructLatexSettingTab extends PluginSettingTab {
     if (page === "input") this.disposeSubPage = this.inputPage.render(container);
     else if (page === "delete") this.disposeSubPage = renderFeatureCategoryPage(container, "delete", this.host, openTrig);
     else if (page === "visualMath") renderVisualMathSettingsPage(container, this.host);
-    else if (page === "special") renderSpecialSettingsPage(container, this.host);
     else renderAboutPage(container, this.host.manifest);
     this.syncNavScope();
   }
@@ -290,7 +325,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
   hide(): void {
     this.resetTransientState();
-    this.activeJumpMode = null;
+    this.activeDetail = null;
     this.activePage = "home";
   }
 }

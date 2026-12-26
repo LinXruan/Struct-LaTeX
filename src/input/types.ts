@@ -8,6 +8,14 @@ export type TriggerMode = "auto" | "confirm" | "hotkey";
 export type OutputDialect = "latex" | "unicode" | "raw";
 export type AutoSizeParensMode = "both" | "shrink" | "expand" | "off";
 export type InlineMathPreviewPosition = "above" | "below" | "off";
+export type MathNormalizationScope = "off" | "visual" | "all";
+
+export interface MathNormalizationConfig {
+  mathNormalizationScope: MathNormalizationScope;
+  normalizeBlockMathNewlines: boolean;
+  normalizeInlineMathOuterSpaces: boolean;
+  normalizeBracelessScripts: boolean;
+}
 
 export interface RuleGuardOptions {
   /** Disallow triggering when immediately preceded by an ASCII letter `[a-zA-Z]` */
@@ -83,6 +91,10 @@ export interface PluginSettings {
   visualMathDisableSmartJumpTriggers: boolean;
   rainbowBracketsEnabled: boolean;
   rainbowBracketColors: string;
+  mathNormalizationScope: MathNormalizationScope;
+  normalizeBlockMathNewlines: boolean;
+  normalizeInlineMathOuterSpaces: boolean;
+  normalizeBracelessScripts: boolean;
 }
 
 export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
@@ -107,6 +119,10 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   visualMathDisableSmartJumpTriggers: false,
   rainbowBracketsEnabled: true,
   rainbowBracketColors: DEFAULT_RAINBOW_BRACKET_COLORS,
+  mathNormalizationScope: "visual",
+  normalizeBlockMathNewlines: true,
+  normalizeInlineMathOuterSpaces: true,
+  normalizeBracelessScripts: true,
 };
 
 export interface RuleAction {

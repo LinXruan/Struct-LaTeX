@@ -440,3 +440,24 @@ describe("VisualEditSession — Multiline Sanitization [5.1] & Multi-Char Trigge
     assert.equal(pasted.getState().doc.toString(), "$\\frac{ajjk}{b}$");
   });
 });
+
+describe("VisualEditSession — Inline & Block insertEnter() Boundary Guard", () => {
+  it("blocks bare '\\\\' at the trailing edge of inline math to prevent Obsidian '\\\\$' unclosed bug", () => {
+    const atEnd = createSessionHarness("$\\begin{cases}a\\end{cases}$", 26, false);
+    atEnd.session.insertEnter();
+    assert.equal(atEnd.getState().doc.toString(), "$\\begin{cases}a\\end{cases}$");
+    assert.equal(atEnd.getState().selection.main.head, 26);
+
+    // Inside an inline environment (before `\end{cases}`) still inserts `\\`
+    const inEnv = createSessionHarness("$\\begin{cases}a\\end{cases}$", 15, false);
+    inEnv.session.insertEnter();
+    assert.equal(inEnv.getState().doc.toString(), "$\\begin{cases}a\\\\\\end{cases}$");
+    assert.equal(inEnv.getState().selection.main.head, 17);
+
+    // Block math always inserts `\\\n`, keeping `\\` separated from closing `$$`
+    const blockEnd = createSessionHarness("$$x$$", 3, true);
+    blockEnd.session.insertEnter();
+    assert.equal(blockEnd.getState().doc.toString(), "$$x\\\\\n$$");
+    assert.equal(blockEnd.getState().selection.main.head, 6);
+  });
+});

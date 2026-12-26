@@ -1,0 +1,237 @@
+import { EditorState, Extension, Text, Transaction } from "@codemirror/state";
+import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
+import { MathNormalizationConfig } from "../input/types";
+import { MathTree } from "../parser/types";
+import {
+  MathNormalizationOptions,
+  MathNormalizationPlan,
+  planMathNormalization,
+  resolveEffectiveNormalizationOptions,
+} from "../visual/mathNormalizer";
+import { isPosInBlockquote, isPosInMarkdownTable } from "./blockquoteContext";
+import {
+  analyzeMathRegion,
+  findMathRegion,
+  isExcludedMarkdownRegion,
+  MathRegion,
+} from "./mathRegion";
+import { isStandaloneBlockMath } from "./visual/visualNavigation";
+import { isVisualMathActive } from "./visual/visualRegionLocator";
+
+export interface MathNormalizationExtensionOptions {
+  getConfig: () => MathNormalizationConfig;
+  getParseAmbiguousBars: () => boolean;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function extractCharBeforeOnLine(doc: Text, pos: number): string {
+  const line = doc.lineAt(pos);
+  if (pos <= line.from) return "";
+  if (pos - 2 >= line.from) {
+    const pair = doc.sliceString(pos - 2, pos);
+    if (isHighSurrogate(pair.charCodeAt(0)) && isLowSurrogate(pair.charCodeAt(1))) {
+      return pair;
+    }
+  }
+  return doc.sliceString(pos - 1, pos);
+}
+
+function extractCharAfterOnLine(doc: Text, pos: number): string {
+  const line = doc.lineAt(pos);
+  if (pos >= line.to) return "";
+  if (pos + 2 <= line.to) {
+    const pair = doc.sliceString(pos, pos + 2);
+    if (isHighSurrogate(pair.charCodeAt(0)) && isLowSurrogate(pair.charCodeAt(1))) {
+      return pair;
+    }
+  }
+  return doc.sliceString(pos, pos + 1);
+}
+
+/**
+ * Plans an atomic normalization edit for `region` using CM6 document context and safety
+ * guards (excluding blockquotes, callouts, and Markdown tables from block newline expansion).
+ */
+export function planEditorMathNormalization(
+  state: EditorState,
+  region: MathRegion,
+  anchor: number,
+  head: number,
+  options: MathNormalizationOptions,
+  parseAmbiguousBars: boolean,
+  precomputedTree?: MathTree | null
+): MathNormalizationPlan | null {
+  if (
+    !region.isClosed ||
+    (!options.blockMathNewlines && !options.inlineMathOuterSpaces && !options.bracelessScripts)
+  ) {
+    return null;
+  }
+
+  const doc = state.doc;
+  const content = doc.sliceString(region.contentFrom, region.contentTo);
+  const isStandaloneBlock =
+    region.isBlock &&
+    !isPosInBlockquote(state, region.blockFrom) &&
+    !isPosInMarkdownTable(state, region.blockFrom) &&
+    isStandaloneBlockMath(doc, region);
+
+  const tree = options.bracelessScripts
+    ? (precomputedTree ??
+      (content.length > 0 ? analyzeMathRegion(state, region, { parseAmbiguousBars }).tree : null))
+    : null;
+
+  return planMathNormalization(
+    {
+      blockFrom: region.blockFrom,
+      blockTo: region.blockTo,
+      contentFrom: region.contentFrom,
+      contentTo: region.contentTo,
+      isBlock: region.isBlock,
+      isStandaloneBlock,
+      isClosed: region.isClosed,
+      content,
+      tree,
+      charBeforeBlock:
+        !region.isBlock && options.inlineMathOuterSpaces
+          ? extractCharBeforeOnLine(doc, region.blockFrom)
+          : "",
+      charAfterBlock:
+        !region.isBlock && options.inlineMathOuterSpaces
+          ? extractCharAfterOnLine(doc, region.blockTo)
+          : "",
+      anchor,
+      head,
+    },
+    options
+  );
+}
+
+function resolveEnclosingClosedRegion(state: EditorState): MathRegion | null {
+  if (state.selection.ranges.length !== 1) return null;
+  const sel = state.selection.main;
+  if (isExcludedMarkdownRegion(state, sel.from)) return null;
+  const region = findMathRegion(state, sel.from);
+  if (!region || !region.isClosed) return null;
+  if (!sel.empty && (sel.from < region.contentFrom || sel.to > region.contentTo)) {
+    return null;
+  }
+  return region;
+}
+
+/**
+ * Edge-triggered CM6 ViewPlugin controller that normalizes a closed math region once when
+ * the cursor enters it from outside (never on file open, never during undo/redo, and never
+ * re-triggering while editing inside the same region so manual overrides are always respected).
+ */
+export class MathNormalizationPlugin {
+  private lastRegionBlockFrom: number | null;
+  private seq = 0;
+  private destroyed = false;
+
+  constructor(
+    view: EditorView,
+    private readonly options: MathNormalizationExtensionOptions
+  ) {
+    this.lastRegionBlockFrom = resolveEnclosingClosedRegion(view.state)?.blockFrom ?? null;
+  }
+
+  update(update: ViewUpdate): void {
+    const { state, view } = update;
+    const isHistoryNav = update.transactions.some(
+      (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
+    );
+
+    if (update.docChanged && this.lastRegionBlockFrom !== null) {
+      this.lastRegionBlockFrom = update.changes.mapPos(this.lastRegionBlockFrom, 1);
+    }
+
+    const curRegion = resolveEnclosingClosedRegion(state);
+    const curBlockFrom = curRegion ? curRegion.blockFrom : null;
+    const prevBlockFrom = this.lastRegionBlockFrom;
+    this.lastRegionBlockFrom = curBlockFrom;
+
+    if (isHistoryNav || update.docChanged) {
+      this.seq++;
+      return;
+    }
+    if (!update.selectionSet || state.readOnly || view.composing) return;
+    if (!curRegion || curBlockFrom === prevBlockFrom) return;
+    if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return;
+
+    const normOpts = resolveEffectiveNormalizationOptions(
+      this.options.getConfig(),
+      isVisualMathActive(state)
+    );
+    const head = state.selection.main.head;
+    const parseBars = this.options.getParseAmbiguousBars();
+    const previewPlan = planEditorMathNormalization(
+      state,
+      curRegion,
+      head,
+      head,
+      normOpts,
+      parseBars
+    );
+    if (!previewPlan) return;
+
+    const expectedBlockFrom = curRegion.blockFrom;
+    const token = ++this.seq;
+
+    queueMicrotask(() => {
+      if (this.destroyed || token !== this.seq) return;
+      if (!view.dom.isConnected || view.state.readOnly || view.composing) return;
+      if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
+
+      const liveRegion = resolveEnclosingClosedRegion(view.state);
+      if (!liveRegion || liveRegion.blockFrom !== expectedBlockFrom) return;
+
+      const liveOpts = resolveEffectiveNormalizationOptions(
+        this.options.getConfig(),
+        isVisualMathActive(view.state)
+      );
+      const liveHead = view.state.selection.main.head;
+      const plan = planEditorMathNormalization(
+        view.state,
+        liveRegion,
+        liveHead,
+        liveHead,
+        liveOpts,
+        this.options.getParseAmbiguousBars()
+      );
+      if (!plan) return;
+
+      view.dispatch({
+        changes: plan.edits.map((e) => ({ from: e.from, to: e.to, insert: e.insert })),
+        selection: { anchor: plan.mappedHead },
+        scrollIntoView: true,
+        annotations: [Transaction.addToHistory.of(false)],
+        userEvent: "struct-latex.normalize",
+      });
+    });
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.seq++;
+  }
+}
+
+export function createMathNormalizationExtension(
+  options: MathNormalizationExtensionOptions
+): Extension {
+  return ViewPlugin.fromClass(
+    class extends MathNormalizationPlugin {
+      constructor(view: EditorView) {
+        super(view, options);
+      }
+    }
+  );
+}

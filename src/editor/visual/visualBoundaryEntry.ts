@@ -4,8 +4,10 @@ import { editorLivePreviewField } from "obsidian";
 import { MathTree } from "../../parser/types";
 import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
 import { CaretStop, collectCaretStops } from "../../visual/caretModel";
+import { resolveEffectiveNormalizationOptions } from "../../visual/mathNormalizer";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
+import { planEditorMathNormalization } from "../mathNormalization";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { hitTestCaretStop } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
@@ -45,29 +47,27 @@ export function enterVisualRegionAtBoundary(
   const stops = collectCaretStops(tree);
   if (stops.length === 0) return false;
   const initialRelPos = preferEnd ? stops[stops.length - 1].offset : stops[0].offset;
+  const initialAbsPos = region.contentFrom + initialRelPos;
+  const normOpts = resolveEffectiveNormalizationOptions(options.getNormalizationConfig?.(), true);
   const norm = !view.state.readOnly
-    ? planBracelessScriptNormalization(tree, initialRelPos)
+    ? planEditorMathNormalization(view.state, region, initialAbsPos, initialAbsPos, normOpts, parseAmbiguousBars, tree)
     : null;
 
   runtime.setWantsFocus(view, true);
   if (norm) {
+    const pending = runtime.getPendingClick(view);
+    if (pending && pending.regionBlockFrom === region.blockFrom) {
+      pending.regionBlockFrom = norm.nextBlockFrom;
+    }
     view.dispatch({
-      changes: norm.edits.map((e) => ({
-        from: region.contentFrom + e.from,
-        to: region.contentFrom + e.to,
-        insert: e.insert,
-      })),
-      selection: { anchor: region.contentFrom + norm.mappedRelPos },
+      changes: norm.edits.map((e) => ({ from: e.from, to: e.to, insert: e.insert })),
+      selection: { anchor: norm.mappedHead },
       scrollIntoView: true,
       annotations: [Transaction.addToHistory.of(false)],
       userEvent: "select.struct-latex",
     });
   } else {
-    view.dispatch({
-      selection: { anchor: region.contentFrom + initialRelPos },
-      scrollIntoView: true,
-      userEvent: "select.struct-latex",
-    });
+    view.dispatch({ selection: { anchor: initialAbsPos }, scrollIntoView: true, userEvent: "select.struct-latex" });
   }
 
   if (focusSync) {

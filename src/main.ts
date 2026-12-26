@@ -14,6 +14,7 @@ import {
   refreshInlineMathPreviewEffect,
 } from "./editor/inlineMathPreview";
 import { clearMathJaxCache } from "./editor/mathJaxCache";
+import { createMathNormalizationExtension } from "./editor/mathNormalization";
 import { createOddBarHighlightExtension, refreshOddBarsEffect } from "./editor/oddBarHighlight";
 import {
   createRainbowBracketsExtension,
@@ -188,9 +189,14 @@ export default class StructLatexPlugin extends Plugin {
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
       createSmartBackspaceExtension(backspaceOptions),
       createSmartInputTextExtension(smartInputProvider),
+      createMathNormalizationExtension({
+        getConfig: () => this.settings,
+        getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+      }),
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,
         isArrowEntryEnabled: () => this.settings.visualMathArrowEntry,
+        getNormalizationConfig: () => this.settings,
         onProxyFocusChanged: (focused, ownerDoc) => {
           this.syncVisualKeymapScope(focused, ownerDoc);
         },

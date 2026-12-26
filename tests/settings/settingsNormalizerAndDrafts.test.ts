@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { setLocale } from "../../src/i18n";
 import {
   normalizeHotkey,
   normalizeKeyCombo,
@@ -10,6 +11,7 @@ import { TriggerRule } from "../../src/input/triggerTypes";
 import { DEFAULT_PLUGIN_SETTINGS, InputRule, RulesFileData } from "../../src/input/types";
 import { validateRule } from "../../src/input/validation";
 import { validateTriggerRule } from "../../src/input/triggerEngine";
+import { formatMathNormalizationSummary } from "../../src/settings/mathNormalizationSection";
 import { RuleStore } from "../../src/settings/ruleStore";
 import { normalizePluginSettings } from "../../src/settings/settingsNormalizer";
 import {
@@ -430,5 +432,68 @@ describe("Draft Lifecycle Invariants on Import, Reset & Teardown [6.6, 6.8]", ()
     triggerDrafts.destroy();
     assert.equal(ruleDrafts.pendingDraft, null);
     assert.equal(triggerDrafts.pendingDraft, null);
+  });
+});
+
+describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
+  it("defaults and validates mathNormalizationScope and per-rule booleans safely", () => {
+    const defaults = normalizePluginSettings({});
+    assert.equal(defaults.mathNormalizationScope, DEFAULT_PLUGIN_SETTINGS.mathNormalizationScope);
+    assert.equal(defaults.normalizeBlockMathNewlines, true);
+    assert.equal(defaults.normalizeInlineMathOuterSpaces, true);
+    assert.equal(defaults.normalizeBracelessScripts, true);
+
+    const custom = normalizePluginSettings({
+      mathNormalizationScope: "all",
+      normalizeBlockMathNewlines: false,
+      normalizeInlineMathOuterSpaces: true,
+      normalizeBracelessScripts: false,
+    });
+    assert.equal(custom.mathNormalizationScope, "all");
+    assert.equal(custom.normalizeBlockMathNewlines, false);
+    assert.equal(custom.normalizeInlineMathOuterSpaces, true);
+    assert.equal(custom.normalizeBracelessScripts, false);
+
+    const malformed = normalizePluginSettings({
+      mathNormalizationScope: "invalid-scope",
+      normalizeBlockMathNewlines: "yes",
+      normalizeInlineMathOuterSpaces: 0,
+      normalizeBracelessScripts: null,
+    });
+    assert.equal(malformed.mathNormalizationScope, DEFAULT_PLUGIN_SETTINGS.mathNormalizationScope);
+    assert.equal(malformed.normalizeBlockMathNewlines, true);
+    assert.equal(malformed.normalizeInlineMathOuterSpaces, true);
+    assert.equal(malformed.normalizeBracelessScripts, true);
+  });
+
+  it("formats concise normalization summaries across off / visual / all scopes", () => {
+    setLocale("zh");
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "off",
+        normalizeBlockMathNewlines: true,
+        normalizeInlineMathOuterSpaces: true,
+        normalizeBracelessScripts: true,
+      }),
+      "已关闭"
+    );
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "visual",
+        normalizeBlockMathNewlines: true,
+        normalizeInlineMathOuterSpaces: false,
+        normalizeBracelessScripts: false,
+      }),
+      "仅所见即所得 · 2/3"
+    );
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "all",
+        normalizeBlockMathNewlines: true,
+        normalizeInlineMathOuterSpaces: false,
+        normalizeBracelessScripts: false,
+      }),
+      "所有模式 · 1/3"
+    );
   });
 });

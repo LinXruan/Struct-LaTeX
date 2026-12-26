@@ -1,5 +1,6 @@
 import { EditorState, StateEffect, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { MathNormalizationConfig } from "../../input/types";
 import { MathRegion } from "../mathRegion";
 import { isVisualProxyFocusedInEditor } from "./visualEditorFocusBridge";
 import { VisualBridgeConfig } from "./visualEditSession";
@@ -17,6 +18,7 @@ export const releasePassiveHoldEffect = StateEffect.define<null>();
 export interface VisualMathExtensionOptions {
   isEnabled: () => boolean;
   isArrowEntryEnabled?: () => boolean;
+  getNormalizationConfig?: () => MathNormalizationConfig;
   bridgeConfig: VisualBridgeConfig;
   onProxyFocusChanged?: (focused: boolean, ownerDoc?: Document) => void;
 }
