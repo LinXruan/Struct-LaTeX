@@ -1,11 +1,4 @@
-import {
-  EditorState,
-  Extension,
-  Prec,
-  Range,
-  StateField,
-  Transaction,
-} from "@codemirror/state";
+import { EditorState, Extension, Prec, Range, StateField, Transaction } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { buildMathTree } from "../../parser/builder";
@@ -17,12 +10,9 @@ import {
   BuiltWidgetDecoration,
   collectPassiveShieldDecorations,
   PassiveHoldTransitionInput,
-  resolveNextPassiveHoldRange,
+  resolveNextPassiveHoldRanges,
 } from "./passiveMathWidget";
-import {
-  createBoundaryArrowExtension,
-  resolveVisualRenderTex,
-} from "./visualBoundaryEntry";
+import { createBoundaryArrowExtension, resolveVisualRenderTex } from "./visualBoundaryEntry";
 import { createVisualInteractionPlugin } from "./visualMathInteractions";
 import {
   AttachedViewHooks,
@@ -48,7 +38,7 @@ export {
   isVisualProxyComposing,
   refreshVisualMathEffect,
   releasePassiveHoldEffect,
-  resolveNextPassiveHoldRange,
+  resolveNextPassiveHoldRanges,
   VisualMathRuntime,
 };
 export type { AttachedViewHooks, PassiveHoldTransitionInput, VisualMathExtensionOptions };
@@ -59,7 +49,8 @@ export interface VisualFieldValue {
   hasBlockWidget: boolean;
   region: MathRegion | null;
   sourceRange: VisualSourceRange | null;
-  passiveHoldRange: VisualSourceRange | null;
+  shieldedRanges: readonly VisualSourceRange[];
+  passiveHoldRanges: readonly VisualSourceRange[];
 }
 
 const EMPTY_FIELD_VALUE: VisualFieldValue = {
@@ -68,7 +59,8 @@ const EMPTY_FIELD_VALUE: VisualFieldValue = {
   hasBlockWidget: false,
   region: null,
   sourceRange: null,
-  passiveHoldRange: null,
+  shieldedRanges: [],
+  passiveHoldRanges: [],
 };
 
 function buildActiveRegionDecoration(
@@ -127,7 +119,7 @@ function computeVisualFieldValue(
   options: VisualMathExtensionOptions,
   runtime: VisualMathRuntime,
   sourceRange: VisualSourceRange | null,
-  passiveHoldRange: VisualSourceRange | null
+  passiveHoldRanges: readonly VisualSourceRange[]
 ): VisualFieldValue {
   if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
   if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_VALUE;
@@ -163,7 +155,7 @@ function computeVisualFieldValue(
     state,
     activeRegion,
     nextSourceRange,
-    passiveHoldRange,
+    passiveHoldRanges,
     options.bridgeConfig.getParseAmbiguousBars()
   );
   decos.push(...passive.decos);
@@ -175,6 +167,12 @@ function computeVisualFieldValue(
       : EMPTY_FIELD_VALUE;
   }
 
+  const shieldedRanges: VisualSourceRange[] = activeRegion
+    ? [{ from: activeRegion.blockFrom, to: activeRegion.blockTo }, ...passive.shieldedRanges]
+    : passive.shieldedRanges;
+  if (activeRegion && passive.shieldedRanges.length > 0) {
+    shieldedRanges.sort((a, b) => a.from - b.from);
+  }
   decos.sort((a, b) => a.from - b.from);
   return {
     decorations: Decoration.set(decos),
@@ -182,7 +180,8 @@ function computeVisualFieldValue(
     hasBlockWidget,
     region: activeRegion,
     sourceRange: nextSourceRange,
-    passiveHoldRange: passive.effectiveHoldRange,
+    shieldedRanges,
+    passiveHoldRanges: passive.effectiveHoldRanges,
   };
 }
 
@@ -195,7 +194,7 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const visualField = StateField.define<VisualFieldValue>({
     create(state) {
-      return computeVisualFieldValue(state, options, runtime, null, null);
+      return computeVisualFieldValue(state, options, runtime, null, []);
     },
     update(prev, tr) {
       let sourceRange = prev.sourceRange;
@@ -216,29 +215,26 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
           clearHold = true;
         } else if (effect.is(releasePassiveHoldEffect)) {
           clearHold = true;
-          if (prev.passiveHoldRange !== null) forceRefresh = true;
+          if (prev.passiveHoldRanges.length > 0) forceRefresh = true;
         }
       }
 
       const prevLp = Boolean(tr.startState.field(editorLivePreviewField, false));
       const nextLp = Boolean(tr.state.field(editorLivePreviewField, false));
-      const treeChanged = didSyntaxTreeChange(tr.startState, tr.state);
-      const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly;
       if (
         !tr.docChanged &&
         !tr.selection &&
         !forceRefresh &&
-        !treeChanged &&
-        !readOnlyChanged &&
+        !didSyntaxTreeChange(tr.startState, tr.state) &&
+        tr.startState.readOnly === tr.state.readOnly &&
         prevLp === nextLp
       ) {
         return prev;
       }
 
-      const nextHold = resolveNextPassiveHoldRange({
-        prevActive: prev.active,
-        prevRegion: prev.region,
-        prevPassiveHoldRange: prev.passiveHoldRange,
+      const nextHold = resolveNextPassiveHoldRanges({
+        prevShieldedRanges: prev.shieldedRanges,
+        prevPassiveHoldRanges: prev.passiveHoldRanges,
         tr,
         pointerExitHeld: runtime.isPointerExitHeldForState(tr.startState),
         sourceRange,
@@ -259,16 +255,13 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
   // Reject only those stale boundary read-backs while allowing explicit external navigation.
   const domSelectionGuard = EditorState.transactionFilter.of((tr) => {
     const activeRegion = tr.startState.field(visualField, false)?.region ?? null;
-    if (
-      shouldDropStaleDomSelection(
-        tr,
-        activeRegion,
-        runtime.isProxyFocusedForState(tr.startState)
-      )
-    ) {
-      return [];
-    }
-    return tr;
+    return shouldDropStaleDomSelection(
+      tr,
+      activeRegion,
+      runtime.isProxyFocusedForState(tr.startState)
+    )
+      ? []
+      : tr;
   });
 
   return [

@@ -60,9 +60,10 @@ export class VisualMathInteractionPlugin {
     });
     this.pointerExitHold = new PointerExitHoldTracker(view, {
       isEnabled: () => this.options.isEnabled(),
-      isVisualActive: () => Boolean(this.view.state.field(this.visualField, false)?.active),
+      hasVisualShield: () =>
+        (this.view.state.field(this.visualField, false)?.shieldedRanges.length ?? 0) > 0,
       hasPassiveHold: () =>
-        Boolean(this.view.state.field(this.visualField, false)?.passiveHoldRange),
+        (this.view.state.field(this.visualField, false)?.passiveHoldRanges.length ?? 0) > 0,
       isViewDestroyed: () => this.runtime.isViewDestroyed(this.view),
     });
     this.runtime.attachView(view, {

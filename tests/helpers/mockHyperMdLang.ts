@@ -48,10 +48,6 @@ function isEscapedAt(text: string, idx: number): boolean {
 function findNextUnescapedSingleDollar(line: string, start: number): number {
   for (let i = start; i < line.length; i++) {
     if (line[i] === "$" && !isEscapedAt(line, i)) {
-      if (line[i + 1] === "$") {
-        i++;
-        continue;
-      }
       return i;
     }
   }

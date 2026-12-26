@@ -179,15 +179,16 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
 
 export interface PointerExitHoldHost {
   isEnabled: () => boolean;
-  isVisualActive: () => boolean;
+  hasVisualShield: () => boolean;
   hasPassiveHold: () => boolean;
   isViewDestroyed: () => boolean;
 }
 
 /**
- * Tracks primary-button presses originating outside an active visual formula while Obsidian
- * Live Preview freezes rebuilds during `mousedown`, and flushes `releasePassiveHoldEffect`
- * in a post-`mouseup`/`drag` microtask for an atomic zero-flicker handover.
+ * Tracks primary-button presses originating outside an active visual formula whenever any
+ * visual or passive math shield is mounted while Obsidian Live Preview freezes rebuilds
+ * during `mousedown`, and flushes `releasePassiveHoldEffect` in a post-release microtask
+ * for an atomic zero-flicker handover.
  */
 export class PointerExitHoldTracker {
   private readonly root: HTMLElement;
@@ -225,7 +226,7 @@ export class PointerExitHoldTracker {
       this.clearReleaseListeners();
       this.held = false;
     }
-    if (!this.host.isEnabled() || this.view.state.readOnly || !this.host.isVisualActive()) return;
+    if (!this.host.isEnabled() || this.view.state.readOnly || !this.host.hasVisualShield()) return;
 
     const scroller = this.view.scrollDOM;
     if (scroller && scroller.scrollHeight > scroller.clientHeight) {
@@ -252,6 +253,8 @@ export class PointerExitHoldTracker {
 
     const doc = this.view.dom.ownerDocument;
     if (!doc || typeof doc.addEventListener !== "function") return;
+    const win = doc.defaultView;
+    const hasWin = Boolean(win && typeof win.addEventListener === "function");
 
     const release = (): void => {
       this.clearReleaseListeners();
@@ -265,10 +268,12 @@ export class PointerExitHoldTracker {
     doc.addEventListener("mouseup", onMouseUp, true);
     doc.addEventListener("drag", release, true);
     doc.addEventListener("pointercancel", release, true);
+    if (hasWin) win?.addEventListener("blur", release);
     this.releaseCleanup = () => {
       doc.removeEventListener("mouseup", onMouseUp, true);
       doc.removeEventListener("drag", release, true);
       doc.removeEventListener("pointercancel", release, true);
+      if (hasWin) win?.removeEventListener("blur", release);
     };
   }
 

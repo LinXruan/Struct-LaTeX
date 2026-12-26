@@ -79,9 +79,8 @@ export interface BuiltWidgetDecoration {
 }
 
 export interface PassiveHoldTransitionInput {
-  prevActive: boolean;
-  prevRegion: MathRegion | null;
-  prevPassiveHoldRange: VisualSourceRange | null;
+  prevShieldedRanges: readonly VisualSourceRange[];
+  prevPassiveHoldRanges: readonly VisualSourceRange[];
   tr: Transaction;
   pointerExitHeld: boolean;
   sourceRange: VisualSourceRange | null;
@@ -89,47 +88,42 @@ export interface PassiveHoldTransitionInput {
 }
 
 /**
- * Pure transition rule for the transient passive shield span (`passiveHoldRange`).
- * Holds the just-exited active math region while the primary pointer button keeps Obsidian
- * Live Preview frozen, and releases automatically on pointer release, source-mode entry,
- * or selection overlap (e.g. drag-selecting back across the formula).
+ * Pure transition rule for transient pointer-exit passive shield spans (`passiveHoldRanges`).
+ * While the primary pointer button keeps Obsidian Live Preview frozen (`pointerExitHeld`),
+ * promotes every previously shielded formula span (active visual widgets and boundary-adjacent
+ * passive shields alike) that is not overlapped by the new selection or covered by explicit
+ * source mode. Releases automatically on `clearHold`, selection overlap, or post-release edits.
  */
-export function resolveNextPassiveHoldRange(
+export function resolveNextPassiveHoldRanges(
   input: PassiveHoldTransitionInput
-): VisualSourceRange | null {
+): readonly VisualSourceRange[] {
   const {
-    prevActive,
-    prevRegion,
-    prevPassiveHoldRange,
+    prevShieldedRanges,
+    prevPassiveHoldRanges,
     tr,
     pointerExitHeld,
     sourceRange,
     clearHold,
   } = input;
-  if (clearHold) return null;
+  if (clearHold) return [];
+  if (!pointerExitHeld && (tr.selection || tr.docChanged)) return [];
 
-  let hold = prevPassiveHoldRange;
-  if (hold && tr.docChanged) {
-    hold = mapVisualSourceRange(hold, tr.changes);
+  const rawCandidates = pointerExitHeld ? prevShieldedRanges : prevPassiveHoldRanges;
+  if (rawCandidates.length === 0) return [];
+
+  const next: VisualSourceRange[] = [];
+  const seen = new Set<number>();
+
+  for (const raw of rawCandidates) {
+    const mapped = tr.docChanged ? mapVisualSourceRange(raw, tr.changes) : raw;
+    if (!mapped || seen.has(mapped.from)) continue;
+    if (sourceRange && mapped.from >= sourceRange.from && mapped.to <= sourceRange.to) continue;
+    if (doesSelectionOverlapRange(tr.state.selection, mapped)) continue;
+    seen.add(mapped.from);
+    next.push(mapped);
   }
 
-  if (pointerExitHeld && prevActive && prevRegion) {
-    const prevRange = tr.docChanged
-      ? mapVisualSourceRange(
-          { from: prevRegion.blockFrom, to: prevRegion.blockTo },
-          tr.changes
-        )
-      : { from: prevRegion.blockFrom, to: prevRegion.blockTo };
-    if (prevRange && !doesSelectionOverlapRange(tr.state.selection, prevRange)) {
-      hold = prevRange;
-    }
-  }
-
-  if (!hold) return null;
-  if (!pointerExitHeld && (tr.selection || tr.docChanged)) return null;
-  if (sourceRange && hold.from >= sourceRange.from && hold.to <= sourceRange.to) return null;
-  if (doesSelectionOverlapRange(tr.state.selection, hold)) return null;
-  return hold;
+  return next;
 }
 
 export function buildPassiveRegionDecoration(
@@ -160,66 +154,76 @@ export function buildPassiveRegionDecoration(
 export interface PassiveShieldCollectionResult {
   decos: Range<Decoration>[];
   hasBlockWidget: boolean;
-  effectiveHoldRange: VisualSourceRange | null;
+  shieldedRanges: VisualSourceRange[];
+  effectiveHoldRanges: VisualSourceRange[];
 }
 
 /**
- * Collects all passive math shield decorations for `state` (boundary-adjacent formulas and
- * any pointer-exited `passiveHoldRange`), deduplicated by `blockFrom` and excluding both
- * the currently active visual region and explicit source-mode ranges.
+ * Collects all passive math shield decorations for `state` (boundary-touching formulas across
+ * all selection ranges plus pointer-exited `passiveHoldRanges`), deduplicated by `blockFrom`
+ * and excluding the currently active visual region, explicit source-mode ranges, and any
+ * formula strictly overlapped by `state.selection`.
  */
 export function collectPassiveShieldDecorations(
   state: EditorState,
   activeRegion: MathRegion | null,
   sourceRange: VisualSourceRange | null,
-  passiveHoldRange: VisualSourceRange | null,
+  passiveHoldRanges: readonly VisualSourceRange[],
   parseAmbiguousBars: boolean
 ): PassiveShieldCollectionResult {
-  const seen = new Set<number>();
-  if (activeRegion) seen.add(activeRegion.blockFrom);
+  const activeFrom = activeRegion?.blockFrom ?? -1;
+  const byBlockFrom = new Map<
+    number,
+    { region: MathRegion; holdRange: VisualSourceRange | null }
+  >();
 
-  const candidates: Array<{ region: MathRegion; isHold: boolean }> = [];
-  const singleSel = state.selection.ranges.length === 1 ? state.selection.main : null;
-
-  if (!activeRegion && singleSel?.empty) {
+  for (const selRange of state.selection.ranges) {
     for (const r of [
-      findAdjacentClosedMathRegion(state, singleSel.head, -1),
-      findAdjacentClosedMathRegion(state, singleSel.head, 1),
+      findAdjacentClosedMathRegion(state, selRange.from, -1),
+      findAdjacentClosedMathRegion(state, selRange.to, 1),
     ]) {
-      if (!r || seen.has(r.blockFrom) || isRegionCoveredBySourceRange(r, sourceRange)) continue;
-      seen.add(r.blockFrom);
-      candidates.push({ region: r, isHold: false });
+      if (!r || r.blockFrom === activeFrom || byBlockFrom.has(r.blockFrom)) continue;
+      if (isRegionCoveredBySourceRange(r, sourceRange)) continue;
+      if (doesSelectionOverlapRange(state.selection, { from: r.blockFrom, to: r.blockTo })) {
+        continue;
+      }
+      byBlockFrom.set(r.blockFrom, { region: r, holdRange: null });
     }
   }
 
-  let effectiveHoldRange: VisualSourceRange | null = null;
-  if (passiveHoldRange) {
-    const heldRegion = findVisualRegionAtRange(state, passiveHoldRange);
+  for (const holdRange of passiveHoldRanges) {
+    const heldRegion = findVisualRegionAtRange(state, holdRange);
     if (
-      heldRegion &&
-      !isRegionCoveredBySourceRange(heldRegion, sourceRange) &&
-      !doesSelectionOverlapRange(state.selection, passiveHoldRange)
+      !heldRegion ||
+      heldRegion.blockFrom === activeFrom ||
+      isRegionCoveredBySourceRange(heldRegion, sourceRange) ||
+      doesSelectionOverlapRange(state.selection, holdRange)
     ) {
-      if (seen.has(heldRegion.blockFrom)) {
-        if (!activeRegion || activeRegion.blockFrom !== heldRegion.blockFrom) {
-          effectiveHoldRange = passiveHoldRange;
-        }
-      } else {
-        seen.add(heldRegion.blockFrom);
-        candidates.push({ region: heldRegion, isHold: true });
-      }
+      continue;
+    }
+    const existing = byBlockFrom.get(heldRegion.blockFrom);
+    if (existing) {
+      existing.holdRange = holdRange;
+    } else {
+      byBlockFrom.set(heldRegion.blockFrom, { region: heldRegion, holdRange });
     }
   }
 
   const decos: Range<Decoration>[] = [];
+  const shieldedRanges: VisualSourceRange[] = [];
+  const effectiveHoldRanges: VisualSourceRange[] = [];
   let hasBlockWidget = false;
-  for (const { region, isHold } of candidates) {
+
+  for (const { region, holdRange } of byBlockFrom.values()) {
     const built = buildPassiveRegionDecoration(state, region, parseAmbiguousBars);
     if (!built) continue;
     decos.push(built.deco);
+    shieldedRanges.push({ from: region.blockFrom, to: region.blockTo });
     if (built.isBlockWidget) hasBlockWidget = true;
-    if (isHold) effectiveHoldRange = passiveHoldRange;
+    if (holdRange) effectiveHoldRanges.push(holdRange);
   }
 
-  return { decos, hasBlockWidget, effectiveHoldRange };
+  shieldedRanges.sort((a, b) => a.from - b.from);
+  effectiveHoldRanges.sort((a, b) => a.from - b.from);
+  return { decos, hasBlockWidget, shieldedRanges, effectiveHoldRanges };
 }

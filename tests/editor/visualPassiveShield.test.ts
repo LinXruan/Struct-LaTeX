@@ -7,7 +7,7 @@ import { editorLivePreviewField } from "obsidian";
 import {
   collectPassiveShieldDecorations,
   PassiveMathWidget,
-  resolveNextPassiveHoldRange,
+  resolveNextPassiveHoldRanges,
 } from "../../src/editor/visual/passiveMathWidget";
 import {
   createVisualMathExtension,
@@ -25,7 +25,10 @@ import {
 import { compileRules } from "../../src/input/ruleCompiler";
 import { createFullHyperMdLanguage } from "../helpers/mockHyperMdLang";
 
-function createTestState(doc: string, selection: EditorSelection | { anchor: number; head?: number }): EditorState {
+function createTestState(
+  doc: string,
+  selection: EditorSelection | { anchor: number; head?: number }
+): EditorState {
   return EditorState.create({
     doc,
     selection,
@@ -106,53 +109,92 @@ describe("visualRegionLocator — passive shield range helpers", () => {
   });
 });
 
-describe("resolveNextPassiveHoldRange — unified passive shield transition rules", () => {
-  it("arms passive hold when exiting active region while pointer is pressed, and skips on keyboard exit", () => {
+describe("resolveNextPassiveHoldRanges — unified shielded-set transition rules", () => {
+  it("promotes previously shielded spans on pointer exit and skips on keyboard exit", () => {
     const doc = "Before\n$$\nx + y\n$$\nAfter";
     const blockFrom = doc.indexOf("$$");
     const blockTo = doc.indexOf("$$", blockFrom + 2) + 2;
+    const blockRange = { from: blockFrom, to: blockTo };
     const insideState = createTestState(doc, { anchor: blockFrom + 4 });
-    const region = findActiveVisualRegion(insideState, blockFrom + 4);
-    assert.ok(region);
-
     const trExit = insideState.update({
       selection: { anchor: doc.indexOf("After") + 2 },
       userEvent: "select.pointer",
     });
 
-    // Pointer held -> holds exited region
-    const held = resolveNextPassiveHoldRange({
-      prevActive: true,
-      prevRegion: region,
-      prevPassiveHoldRange: null,
+    // Pointer held -> promotes shielded region
+    const held = resolveNextPassiveHoldRanges({
+      prevShieldedRanges: [blockRange],
+      prevPassiveHoldRanges: [],
       tr: trExit,
       pointerExitHeld: true,
       sourceRange: null,
       clearHold: false,
     });
-    assert.deepEqual(held, { from: blockFrom, to: blockTo });
+    assert.deepEqual(held, [blockRange]);
 
-    // Keyboard exit (pointer not held) -> no passive hold
-    const kbExit = resolveNextPassiveHoldRange({
-      prevActive: true,
-      prevRegion: region,
-      prevPassiveHoldRange: null,
+    // Keyboard exit (pointer not held) -> empty hold
+    const kbExit = resolveNextPassiveHoldRanges({
+      prevShieldedRanges: [blockRange],
+      prevPassiveHoldRanges: [],
       tr: trExit,
       pointerExitHeld: false,
       sourceRange: null,
       clearHold: false,
     });
-    assert.equal(kbExit, null);
+    assert.deepEqual(kbExit, []);
   });
 
-  it("maps held region across doc edits when jumping directly from R1 to an earlier R2 that normalizes scripts", () => {
+  it("holds boundary-adjacent inline and double-adjacent ($a$|$b$) formulas on outside pointer press", () => {
+    const doc = "hello $a$$b$ world";
+    const aFrom = doc.indexOf("$a$");
+    const aTo = aFrom + "$a$".length;
+    const bFrom = doc.indexOf("$b$");
+    const bTo = bFrom + "$b$".length;
+    const aRange = { from: aFrom, to: aTo };
+    const bRange = { from: bFrom, to: bTo };
+
+    // Caret between $a$ and $b$ (both shielded passively) -> click outside holds both
+    const betweenState = createTestState(doc, { anchor: aTo });
+    const trClickOut = betweenState.update({
+      selection: { anchor: 1 },
+      userEvent: "select.pointer",
+    });
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [aRange, bRange],
+        prevPassiveHoldRanges: [],
+        tr: trClickOut,
+        pointerExitHeld: true,
+        sourceRange: null,
+        clearHold: false,
+      }),
+      [aRange, bRange]
+    );
+
+    // Caret between $a$ and $b$ -> click directly into $b$ holds $a$ and releases $b$ for active editing
+    const trClickIntoB = betweenState.update({
+      selection: { anchor: bFrom + 1 },
+      userEvent: "select.struct-latex",
+    });
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [aRange, bRange],
+        prevPassiveHoldRanges: [],
+        tr: trClickIntoB,
+        pointerExitHeld: true,
+        sourceRange: null,
+        clearHold: false,
+      }),
+      [aRange]
+    );
+  });
+
+  it("maps held regions across doc edits when jumping directly from R1 to an earlier R2 that normalizes scripts", () => {
     const doc = "$x^2$\n\n$$\na + b\n$$\nTail";
     const r2From = doc.indexOf("$x^2$");
     const r1From = doc.indexOf("$$");
     const r1To = doc.indexOf("$$", r1From + 2) + 2;
     const stateInR1 = createTestState(doc, { anchor: r1From + 4 });
-    const r1 = findActiveVisualRegion(stateInR1, r1From + 4);
-    assert.ok(r1);
 
     // Entering R2 normalizes `x^2` -> `x^{2}` (+2 chars before R1) and moves cursor into R2
     const trJump = stateInR1.update({
@@ -161,37 +203,36 @@ describe("resolveNextPassiveHoldRange — unified passive shield transition rule
       userEvent: "select.struct-latex",
     });
 
-    const hold = resolveNextPassiveHoldRange({
-      prevActive: true,
-      prevRegion: r1,
-      prevPassiveHoldRange: null,
+    const hold = resolveNextPassiveHoldRanges({
+      prevShieldedRanges: [{ from: r1From, to: r1To }],
+      prevPassiveHoldRanges: [],
       tr: trJump,
       pointerExitHeld: true,
       sourceRange: null,
       clearHold: false,
     });
-    assert.deepEqual(hold, { from: r1From + 2, to: r1To + 2 });
+    assert.deepEqual(hold, [{ from: r1From + 2, to: r1To + 2 }]);
 
-    // Dragging selection inside R2 preserves R1 hold
-    const r2 = findActiveVisualRegion(trJump.state, r2From + 2);
-    assert.ok(r2);
+    // Dragging selection inside R2 preserves R1 hold while excluding active R2
+    const r2Region = findActiveVisualRegion(trJump.state, r2From + 2);
+    assert.ok(r2Region);
+    const r2Range = { from: r2Region.blockFrom, to: r2Region.blockTo };
     const trDragInR2 = trJump.state.update({
       selection: { anchor: r2From + 1, head: r2From + 5 },
       userEvent: "select.struct-latex",
     });
-    const kept = resolveNextPassiveHoldRange({
-      prevActive: true,
-      prevRegion: r2,
-      prevPassiveHoldRange: hold,
+    const kept = resolveNextPassiveHoldRanges({
+      prevShieldedRanges: [r2Range, ...hold],
+      prevPassiveHoldRanges: hold,
       tr: trDragInR2,
       pointerExitHeld: true,
       sourceRange: null,
       clearHold: false,
     });
-    assert.deepEqual(kept, { from: r1From + 2, to: r1To + 2 });
+    assert.deepEqual(kept, [{ from: r1From + 2, to: r1To + 2 }]);
   });
 
-  it("keeps hold during external drag-select and drops immediately when drag enters formula or pointer releases", () => {
+  it("keeps hold during external drag-select, drops on overlap or release, and preserves across pre-flush non-selection updates", () => {
     const doc = "Before\n$$\nx + y\n$$\nGauss-Seidel";
     const blockFrom = doc.indexOf("$$");
     const blockTo = doc.indexOf("$$", blockFrom + 2) + 2;
@@ -205,16 +246,15 @@ describe("resolveNextPassiveHoldRange — unified passive shield transition rule
       userEvent: "select.pointer",
     });
     assert.deepEqual(
-      resolveNextPassiveHoldRange({
-        prevActive: false,
-        prevRegion: null,
-        prevPassiveHoldRange: holdRange,
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [holdRange],
+        prevPassiveHoldRanges: [holdRange],
         tr: trDragOutside,
         pointerExitHeld: true,
         sourceRange: null,
         clearHold: false,
       }),
-      holdRange
+      [holdRange]
     );
 
     // Drag-selecting back into/across formula drops hold immediately
@@ -222,48 +262,61 @@ describe("resolveNextPassiveHoldRange — unified passive shield transition rule
       selection: { anchor: outsidePos, head: blockFrom + 4 },
       userEvent: "select.pointer",
     });
-    assert.equal(
-      resolveNextPassiveHoldRange({
-        prevActive: false,
-        prevRegion: null,
-        prevPassiveHoldRange: holdRange,
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [holdRange],
+        prevPassiveHoldRanges: [holdRange],
         tr: trDragInto,
         pointerExitHeld: true,
         sourceRange: null,
         clearHold: false,
       }),
-      null
+      []
     );
 
-    // Explicit clearHold or any post-release selection drops hold
-    assert.equal(
-      resolveNextPassiveHoldRange({
-        prevActive: false,
-        prevRegion: null,
-        prevPassiveHoldRange: holdRange,
+    // Explicit clearHold drops hold
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [holdRange],
+        prevPassiveHoldRanges: [holdRange],
         tr: trDragOutside,
         pointerExitHeld: true,
         sourceRange: null,
         clearHold: true,
       }),
-      null
+      []
     );
-    assert.equal(
-      resolveNextPassiveHoldRange({
-        prevActive: false,
-        prevRegion: null,
-        prevPassiveHoldRange: holdRange,
+
+    // Post-release selection transaction drops hold
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [holdRange],
+        prevPassiveHoldRanges: [holdRange],
         tr: trDragOutside,
         pointerExitHeld: false,
         sourceRange: null,
         clearHold: false,
       }),
-      null
+      []
+    );
+
+    // Post-release non-selection/non-doc transaction (e.g. tree update before microtask) preserves prior hold only
+    const trNoop = stateOut.update({});
+    assert.deepEqual(
+      resolveNextPassiveHoldRanges({
+        prevShieldedRanges: [holdRange],
+        prevPassiveHoldRanges: [holdRange],
+        tr: trNoop,
+        pointerExitHeld: false,
+        sourceRange: null,
+        clearHold: false,
+      }),
+      [holdRange]
     );
   });
 });
 
-describe("collectPassiveShieldDecorations — unified block/inline passive shielding", () => {
+describe("collectPassiveShieldDecorations — unified boundary, selection-touch, and hold shielding", () => {
   it("shields exited block and inline formulas, deduplicates boundary touches, and respects sourceRange", () => {
     const doc = "Intro $a + b$ mid\n$$\nx + y\n$$\nGauss-Seidel";
     const inlineFrom = doc.indexOf("$a + b$");
@@ -278,28 +331,28 @@ describe("collectPassiveShieldDecorations — unified block/inline passive shiel
       stateOut,
       null,
       null,
-      { from: blockFrom, to: blockTo },
+      [{ from: blockFrom, to: blockTo }],
       true
     );
     assert.equal(blockShield.decos.length, 1);
     assert.equal(blockShield.hasBlockWidget, true);
-    assert.deepEqual(blockShield.effectiveHoldRange, { from: blockFrom, to: blockTo });
+    assert.deepEqual(blockShield.shieldedRanges, [{ from: blockFrom, to: blockTo }]);
+    assert.deepEqual(blockShield.effectiveHoldRanges, [{ from: blockFrom, to: blockTo }]);
     const blockSpec = blockShield.decos[0].value.spec as { widget?: unknown };
-    const blockWidget = blockSpec.widget;
-    assert.ok(blockWidget instanceof PassiveMathWidget);
-    assert.equal(blockWidget.isBlockWidget, true);
+    assert.ok(blockSpec.widget instanceof PassiveMathWidget);
+    assert.equal(blockSpec.widget.isBlockWidget, true);
 
     // 2. Inline math held while cursor is outside -> inline PassiveMathWidget with hasBlockWidget=false
     const inlineShield = collectPassiveShieldDecorations(
       stateOut,
       null,
       null,
-      { from: inlineFrom, to: inlineTo },
+      [{ from: inlineFrom, to: inlineTo }],
       true
     );
     assert.equal(inlineShield.decos.length, 1);
     assert.equal(inlineShield.hasBlockWidget, false);
-    assert.deepEqual(inlineShield.effectiveHoldRange, { from: inlineFrom, to: inlineTo });
+    assert.deepEqual(inlineShield.effectiveHoldRanges, [{ from: inlineFrom, to: inlineTo }]);
 
     // 3. Cursor jumps directly into inline math while block math is held -> block math shielded alongside active inline
     const stateInInline = createTestState(doc, { anchor: inlineFrom + 2 });
@@ -309,7 +362,7 @@ describe("collectPassiveShieldDecorations — unified block/inline passive shiel
       stateInInline,
       activeInline,
       null,
-      { from: blockFrom, to: blockTo },
+      [{ from: blockFrom, to: blockTo }],
       true
     );
     assert.equal(crossShield.decos.length, 1);
@@ -322,29 +375,137 @@ describe("collectPassiveShieldDecorations — unified block/inline passive shiel
       stateAtBoundary,
       null,
       null,
-      { from: blockFrom, to: blockTo },
+      [{ from: blockFrom, to: blockTo }],
       true
     );
     assert.equal(boundaryShield.decos.length, 1);
-    assert.deepEqual(boundaryShield.effectiveHoldRange, { from: blockFrom, to: blockTo });
+    assert.deepEqual(boundaryShield.shieldedRanges, [{ from: blockFrom, to: blockTo }]);
+    assert.deepEqual(boundaryShield.effectiveHoldRanges, [{ from: blockFrom, to: blockTo }]);
 
     // 5. Explicit sourceRange covering held region suppresses passive shield
     const suppressed = collectPassiveShieldDecorations(
       stateOut,
       null,
       { from: blockFrom, to: blockTo },
-      { from: blockFrom, to: blockTo },
+      [{ from: blockFrom, to: blockTo }],
       true
     );
     assert.equal(suppressed.decos.length, 0);
-    assert.equal(suppressed.effectiveHoldRange, null);
+    assert.deepEqual(suppressed.shieldedRanges, []);
+    assert.deepEqual(suppressed.effectiveHoldRanges, []);
+  });
+
+  it("shields formulas touched externally by non-empty or multi-cursor selections without blocking overlapping selection", () => {
+    const doc = "我们认为$\\sin x=1$是条件";
+    const mathFrom = doc.indexOf("$\\sin x=1$");
+    const mathTo = mathFrom + "$\\sin x=1$".length;
+    const mathRange = { from: mathFrom, to: mathTo };
+
+    // Left boundary caret: 我们认为|$\sin x=1$是条件
+    const leftCaret = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: mathFrom }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(leftCaret.shieldedRanges, [mathRange]);
+    assert.deepEqual(leftCaret.effectiveHoldRanges, []);
+
+    // Right boundary caret: 我们认为$\sin x=1$|是条件
+    const rightCaret = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: mathTo }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(rightCaret.shieldedRanges, [mathRange]);
+
+    // Non-empty selection touching left boundary (`我们认为`) -> shields adjacent formula
+    const leftSel = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: 0, head: mathFrom }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(leftSel.shieldedRanges, [mathRange]);
+
+    // Non-empty selection touching right boundary (`是条件`) -> shields adjacent formula
+    const rightSel = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: mathTo, head: doc.length }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(rightSel.shieldedRanges, [mathRange]);
+
+    // Selection overlapping formula interior -> no passive shield so native selection works
+    const overlapSel = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: 0, head: mathFrom + 3 }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(overlapSel.shieldedRanges, []);
+
+    // Multi-cursor with one cursor inside formula and one at outer boundary -> no passive shield
+    const multiOverlap = collectPassiveShieldDecorations(
+      createTestState(
+        doc,
+        EditorSelection.create([EditorSelection.cursor(mathFrom + 2), EditorSelection.cursor(mathTo)])
+      ),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.deepEqual(multiOverlap.shieldedRanges, []);
+  });
+
+  it("shields both adjacent formulas at $a$|$b$ and holds both simultaneously", () => {
+    const doc = "hello $a$$b$ world";
+    const aFrom = doc.indexOf("$a$");
+    const aTo = aFrom + "$a$".length;
+    const bFrom = doc.indexOf("$b$");
+    const bTo = bFrom + "$b$".length;
+    const both = [
+      { from: aFrom, to: aTo },
+      { from: bFrom, to: bTo },
+    ];
+
+    const between = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: aTo }),
+      null,
+      null,
+      [],
+      true
+    );
+    assert.equal(between.decos.length, 2);
+    assert.deepEqual(between.shieldedRanges, both);
+    assert.deepEqual(between.effectiveHoldRanges, []);
+
+    const heldBoth = collectPassiveShieldDecorations(
+      createTestState(doc, { anchor: 1 }),
+      null,
+      null,
+      both,
+      true
+    );
+    assert.equal(heldBoth.decos.length, 2);
+    assert.deepEqual(heldBoth.shieldedRanges, both);
+    assert.deepEqual(heldBoth.effectiveHoldRanges, both);
   });
 });
 
-describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () => {
+describe("PointerExitHoldTracker — unified shield press/release lifecycle", () => {
   function createMockTrackerEnv() {
     const scrollerListeners = new Map<string, Array<(ev: unknown) => void>>();
     const docListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
     const dispatched: Array<{ effects?: unknown; annotations?: unknown }> = [];
 
     const add = (map: Map<string, Array<(ev: unknown) => void>>, type: string, fn: (ev: unknown) => void) => {
@@ -359,7 +520,12 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
       if (idx >= 0) list.splice(idx, 1);
     };
 
+    const win = {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => add(winListeners, type, fn),
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => remove(winListeners, type, fn),
+    };
     const doc = {
+      defaultView: win,
       addEventListener: (type: string, fn: (ev: unknown) => void) => add(docListeners, type, fn),
       removeEventListener: (type: string, fn: (ev: unknown) => void) => remove(docListeners, type, fn),
     };
@@ -380,10 +546,10 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
       dispatch: (spec: { effects?: unknown; annotations?: unknown }) => dispatched.push(spec),
     } as unknown as EditorView;
 
-    const hostState = { enabled: true, active: true, hasHold: true, destroyed: false };
+    const hostState = { enabled: true, hasShield: true, hasHold: true, destroyed: false };
     const tracker = new PointerExitHoldTracker(view, {
       isEnabled: () => hostState.enabled,
-      isVisualActive: () => hostState.active,
+      hasVisualShield: () => hostState.hasShield,
       hasPassiveHold: () => hostState.hasHold,
       isViewDestroyed: () => hostState.destroyed,
     });
@@ -394,29 +560,44 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     const emitDoc = (type: string, ev: Record<string, unknown>) => {
       for (const fn of [...(docListeners.get(type) ?? [])]) fn(ev);
     };
+    const emitWin = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of [...(winListeners.get(type) ?? [])]) fn(ev);
+    };
 
-    return { tracker, hostState, state, docListeners, scrollerListeners, dispatched, emitScroller, emitDoc };
+    return {
+      tracker,
+      hostState,
+      state,
+      docListeners,
+      winListeners,
+      scrollerListeners,
+      dispatched,
+      emitScroller,
+      emitDoc,
+      emitWin,
+    };
   }
 
-  it("ignores inactive state, right clicks, scrollbar gutter, and clicks inside visual math", () => {
+  it("ignores zero-shield state, right clicks, scrollbar gutter, and clicks inside active visual math", () => {
     const env = createMockTrackerEnv();
 
-    // Non-active visual mode -> zero document listeners armed
-    env.hostState.active = false;
+    // No mounted shield -> zero document/window listeners armed
+    env.hostState.hasShield = false;
     env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), false);
     assert.equal(env.docListeners.get("mouseup")?.length ?? 0, 0);
+    assert.equal(env.winListeners.get("blur")?.length ?? 0, 0);
 
-    // Active visual mode, right-click -> ignored
-    env.hostState.active = true;
+    // Shield mounted (active or passive), right-click -> ignored
+    env.hostState.hasShield = true;
     env.emitScroller("mousedown", { button: 2, clientX: 200, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), false);
 
-    // Active visual mode, scrollbar gutter click (clientX > left + clientWidth = 800) -> ignored
+    // Scrollbar gutter click (clientX > left + clientWidth = 800) -> ignored
     env.emitScroller("mousedown", { button: 0, clientX: 810, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), false);
 
-    // Active visual mode, inside .sl-visual-math / .sl-visual-action-pill -> ignored
+    // Inside .sl-visual-math / .sl-visual-action-pill -> ignored
     env.emitScroller("mousedown", {
       button: 0,
       clientX: 200,
@@ -430,15 +611,24 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     });
     assert.equal(env.tracker.isHeld(), false);
 
+    // Clicking on a passive shield (.sl-passive-math) still arms so sibling shields stay covered
+    env.emitScroller("mousedown", {
+      button: 0,
+      clientX: 200,
+      target: { closest: (sel: string) => (sel === ".sl-passive-math" ? {} : null) },
+    });
+    assert.equal(env.tracker.isHeld(), true);
+
     env.tracker.destroy();
   });
 
-  it("arms on outside left mousedown, flushes non-history releasePassiveHoldEffect on mouseup/drag microtask, and cleans up", async () => {
+  it("arms on outside left mousedown, flushes non-history releasePassiveHoldEffect on mouseup/drag/blur, and cleans up", async () => {
     const env = createMockTrackerEnv();
 
     env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), true);
     assert.equal(env.docListeners.get("mouseup")?.length, 1);
+    assert.equal(env.winListeners.get("blur")?.length, 1);
 
     // Non-primary mouseup does not release
     env.emitDoc("mouseup", { button: 2 });
@@ -448,6 +638,7 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     env.emitDoc("mouseup", { button: 0 });
     assert.equal(env.tracker.isHeld(), false);
     assert.equal(env.docListeners.get("mouseup")?.length, 0);
+    assert.equal(env.winListeners.get("blur")?.length, 0);
     assert.equal(env.dispatched.length, 0);
 
     await flushMicrotasks();
@@ -457,6 +648,15 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     const annos = env.dispatched[0].annotations as Array<{ type: unknown; value: unknown }>;
     assert.equal(annos.some((a) => a.type === Transaction.addToHistory && a.value === false), true);
 
+    // Window blur releases and flushes (e.g. pointer released outside Electron window)
+    env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
+    assert.equal(env.tracker.isHeld(), true);
+    env.emitWin("blur", {});
+    assert.equal(env.tracker.isHeld(), false);
+    assert.equal(env.winListeners.get("blur")?.length, 0);
+    await flushMicrotasks();
+    assert.equal(env.dispatched.length, 2);
+
     // Drag release with hasHold=false skips redundant dispatch
     env.hostState.hasHold = false;
     env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
@@ -464,7 +664,7 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     env.emitDoc("drag", {});
     assert.equal(env.tracker.isHeld(), false);
     await flushMicrotasks();
-    assert.equal(env.dispatched.length, 1);
+    assert.equal(env.dispatched.length, 2);
 
     // Destroy removes all listeners and cancels pending microtask
     env.hostState.hasHold = true;
@@ -473,8 +673,9 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     env.hostState.destroyed = true;
     env.tracker.destroy();
     await flushMicrotasks();
-    assert.equal(env.dispatched.length, 1);
+    assert.equal(env.dispatched.length, 2);
     assert.equal(env.scrollerListeners.get("mousedown")?.length, 0);
+    assert.equal(env.winListeners.get("blur")?.length, 0);
   });
 
   it("clears stale held state if a subsequent mousedown arrives after a lost mouseup", () => {
@@ -482,11 +683,11 @@ describe("PointerExitHoldTracker — zero-overhead press/release lifecycle", () 
     env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), true);
 
-    // Visual mode is now inactive and previous mouseup was lost; next mousedown resets stale hold
-    env.hostState.active = false;
+    env.hostState.hasShield = false;
     env.emitScroller("mousedown", { button: 0, clientX: 200, target: { closest: () => null } });
     assert.equal(env.tracker.isHeld(), false);
     assert.equal(env.docListeners.get("mouseup")?.length, 0);
+    assert.equal(env.winListeners.get("blur")?.length, 0);
     env.tracker.destroy();
   });
 });
@@ -514,7 +715,6 @@ describe("createVisualMathExtension — sourceMode and releasePassiveHoldEffect 
       effects: enterVisualSourceModeEffect.of({ from: blockFrom, to: blockTo }),
     }).state;
     assert.equal(isVisualMathActive(state), false);
-    // Sanity check exported type remains structurally aligned
     const dummy: VisualFieldValue | null = null;
     assert.equal(dummy, null);
   });
