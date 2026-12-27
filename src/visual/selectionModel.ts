@@ -23,6 +23,7 @@ export interface VisualSelectionRange {
 
 export interface SelectableUnit {
   from: number;
+  coreTo: number;
   to: number;
   objects: LatexObject[];
   bracket?: BracketObject;
@@ -57,9 +58,10 @@ export interface ContainerPathFrame {
 function buildTextUnits(slot: Slot, source: string): SelectableUnit[] {
   return collectTextSlotSegments(slot, source).map((seg) =>
     seg.kind === "space"
-      ? { from: seg.offset, to: seg.endOffset, objects: [], spaceOffset: seg.offset }
+      ? { from: seg.offset, coreTo: seg.endOffset, to: seg.endOffset, objects: [], spaceOffset: seg.offset }
       : {
           from: seg.child.coreFrom,
+          coreTo: seg.child.to,
           to: seg.child.to,
           objects: [seg.child],
           bracket:
@@ -83,6 +85,7 @@ function buildMathUnits(objects: readonly LatexObject[], inEnv: boolean): Select
       } else {
         units.push({
           from: obj.coreFrom,
+          coreTo: obj.coreTo,
           to: obj.to,
           objects: [obj],
         });
@@ -91,6 +94,7 @@ function buildMathUnits(objects: readonly LatexObject[], inEnv: boolean): Select
     }
     units.push({
       from: obj.coreFrom,
+      coreTo: obj.coreTo,
       to: obj.to,
       objects: [obj],
       bracket: obj.kind === "bracket" ? obj : undefined,
@@ -184,9 +188,10 @@ export class VisualSelectionModel {
           const slot = bracket.slots[s];
           if (slot.mode === "raw") continue;
           const hasCloseDelim = slot.bodyTo < slot.closeTo;
+          const slotStart = slot.mode === "math" ? slot.openCoreTo : slot.bodyFrom;
           const inside = hasCloseDelim
-            ? relPos >= slot.bodyFrom && relPos <= slot.bodyTo
-            : relPos >= slot.bodyFrom && relPos < slot.bodyTo;
+            ? relPos >= slotStart && relPos <= slot.bodyTo
+            : relPos >= slotStart && relPos < slot.bodyTo;
           if (inside) {
             const next = this.makeSlotContainer(bracket, s);
             path.push({ container: next, viaUnitIdx: i });

@@ -29,6 +29,31 @@ export function skipWhitespaceTokens(tokens: readonly Token[], start: number, en
   return i;
 }
 
+/**
+ * Truncates `tok` before its final line break (`\r\n` / `\n` / `\r`) and closing-line
+ * indentation when `protectFinalNewline` is true, while preserving earlier same-line spaces
+ * and interior newlines for predecessor absorption.
+ */
+export function resolveTrailingSpaceEnd(tok: Token, protectFinalNewline: boolean): number {
+  if (!protectFinalNewline) return tok.to;
+  for (let idx = tok.text.length - 1; idx >= 0; idx--) {
+    const ch = tok.text[idx];
+    if (ch === "\n") {
+      return idx > 0 && tok.text[idx - 1] === "\r" ? tok.from + idx - 1 : tok.from + idx;
+    }
+    if (ch === "\r") return tok.from + idx;
+  }
+  return tok.to;
+}
+
+export function hasLineBreakBefore(tok: Token, offset: number): boolean {
+  const end = Math.min(tok.text.length, offset - tok.from);
+  for (let i = 0; i < end; i++) {
+    if (tok.text[i] === "\n" || tok.text[i] === "\r") return true;
+  }
+  return false;
+}
+
 export interface MatchedCommandSlot {
   openIdx: number;
   closeIdx: number;

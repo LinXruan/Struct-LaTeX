@@ -67,7 +67,8 @@ function findDeepestSlot(objects: readonly LatexObject[], relPos: number): Slot 
       if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
 
       for (const slot of obj.slots) {
-        if (relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
+        const slotStart = slot.mode === "math" ? slot.openCoreTo : slot.bodyFrom;
+        if (relPos >= slotStart && relPos <= slot.bodyTo) {
           deepest = slot;
           list = slot.children;
           descended = true;

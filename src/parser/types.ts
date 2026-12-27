@@ -14,6 +14,11 @@ export interface Slot {
   openCoreTo: number;
   bodyFrom: number;
   bodyTo: number;
+  /**
+   * Start of the closing delimiter's protected leading line break when a math-mode closing
+   * delimiter sits on its own line; omitted when equal to `bodyTo`.
+   */
+  closeFrom?: number;
   closeTo: number;
   children: LatexObject[];
   mode: SlotMode;

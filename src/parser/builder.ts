@@ -14,8 +14,9 @@ import {
   createAtom,
   createWord,
   emitDegradedAtoms,
+  resolveTrailingSpaceEnd,
 } from "./objectFactory";
-import { Token, TokenKind, tokenizeMath } from "./tokenizer";
+import { TokenKind, tokenizeMath } from "./tokenizer";
 import { BracketObject, LatexObject, MathParseOptions, MathTree, SlotMode } from "./types";
 
 const DELIMITER_TOKEN_KINDS: ReadonlySet<TokenKind> = new Set([
@@ -42,26 +43,6 @@ interface BuildFrame {
   out: LatexObject[];
   lastSibling: LatexObject | undefined;
   canAbsorbSpace: boolean;
-}
-
-/**
- * Prevents the final root-level object before a closing math delimiter (`$$` / `\]`)
- * from absorbing the closing delimiter's own line break (the last `\r\n` / `\n` / `\r`
- * and any trailing indentation on that closing line), while still absorbing earlier
- * same-line spaces and interior newlines (e.g. `\\` followed by `\n` before `\n$$`).
- */
-function resolveTrailingSpaceEnd(tok: Token, protectFinalNewline: boolean): number {
-  if (!protectFinalNewline) return tok.to;
-  for (let idx = tok.text.length - 1; idx >= 0; idx--) {
-    const ch = tok.text[idx];
-    if (ch === "\n") {
-      return idx > 0 && tok.text[idx - 1] === "\r" ? tok.from + idx - 1 : tok.from + idx;
-    }
-    if (ch === "\r") {
-      return tok.from + idx;
-    }
-  }
-  return tok.to;
 }
 
 function pushPendingSlots(stack: BuildFrame[], pending: readonly PendingSlotBuild[]): void {
@@ -106,8 +87,7 @@ function buildTreeIterative(ctx: BuildContext): LatexObject[] {
 
     if (tok.kind === "whitespace") {
       if (!textMode && frame.canAbsorbSpace && frame.lastSibling) {
-        const protectFinalNewline = frame.parent === undefined && i + 1 === frame.endIdx;
-        const absorbEnd = resolveTrailingSpaceEnd(tok, protectFinalNewline);
+        const absorbEnd = resolveTrailingSpaceEnd(tok, i + 1 === frame.endIdx);
         if (absorbEnd > tok.from) absorbTrailingSpace(frame.lastSibling, absorbEnd);
       }
       frame.i++;

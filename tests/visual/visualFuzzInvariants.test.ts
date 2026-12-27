@@ -64,14 +64,25 @@ describe("Visual Layer Fuzz Invariants (PLAN 72)", () => {
 
       for (let s = 0; s < stops.length; s++) {
         const stop = stops[s];
+        const lo = stop.rangeFrom ?? stop.offset;
+        const hi = stop.rangeTo ?? stop.offset;
         assert.ok(
           stop.offset >= 0 && stop.offset <= src.length,
           `${label}: stop#${s} offset ${stop.offset} out of [0, ${src.length}]`
         );
+        assert.ok(
+          lo >= 0 && lo <= stop.offset && stop.offset <= hi && hi <= src.length,
+          `${label}: stop#${s} invalid coverage [${lo}, ${stop.offset}, ${hi}]`
+        );
         if (s > 0) {
+          const prevHi = stops[s - 1].rangeTo ?? stops[s - 1].offset;
           assert.ok(
             stops[s - 1].offset <= stop.offset,
             `${label}: non-monotonic caret stops ${stops[s - 1].offset} > ${stop.offset}`
+          );
+          assert.ok(
+            prevHi <= lo,
+            `${label}: overlapping caret stop ranges prevHi=${prevHi} > curLo=${lo}`
           );
         }
         stopSet.add(stop.offset);

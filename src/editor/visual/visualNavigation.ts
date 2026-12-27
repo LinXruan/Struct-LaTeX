@@ -71,8 +71,25 @@ export class VisualNavigator {
 
   moveHorizontal(relPos: number, dir: -1 | 1): void {
     const { region, stops } = this.active;
+    if (stops.length === 0) {
+      this.exitHorizontally(dir);
+      return;
+    }
+
+    const curIdx = findCaretStopIndex(stops, relPos);
+    const curStop = stops[curIdx];
+    const inCurStopRange =
+      curStop !== undefined &&
+      relPos >= (curStop.rangeFrom ?? curStop.offset) &&
+      relPos <= (curStop.rangeTo ?? curStop.offset);
+
     let targetRelPos: number | null = null;
-    if (dir === 1) {
+    if (inCurStopRange) {
+      const targetIdx = curIdx + dir;
+      if (targetIdx >= 0 && targetIdx < stops.length) {
+        targetRelPos = stops[targetIdx].offset;
+      }
+    } else if (dir === 1) {
       for (let i = 0; i < stops.length; i++) {
         if (stops[i].offset > relPos) {
           targetRelPos = stops[i].offset;
@@ -207,11 +224,12 @@ export class VisualNavigator {
     const targetIdx = findVerticalCaretStop(stops, curIdx, this.geom, key === "ArrowUp" ? -1 : 1);
     if (targetIdx === null) return true;
 
+    const effectiveAnchor = sel.empty && stops[curIdx] ? stops[curIdx].offset : relAnchor;
     const targetOffset = stops[targetIdx].offset;
-    if (targetOffset === relAnchor) {
-      this.dispatchCursor(contentFrom + relAnchor);
+    if (targetOffset === effectiveAnchor) {
+      this.dispatchCursor(contentFrom + effectiveAnchor);
     } else {
-      const norm = resolveStructuralSelection(tree, relAnchor, targetOffset);
+      const norm = resolveStructuralSelection(tree, effectiveAnchor, targetOffset);
       if (norm) this.dispatchSelection(contentFrom + norm.anchor, contentFrom + norm.head);
     }
     return true;

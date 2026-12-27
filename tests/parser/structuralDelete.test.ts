@@ -508,4 +508,51 @@ describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Trig
       kind: "fallback",
     });
   });
+
+  it("[PLAN 101 / Issue #5] protects closing newlines inside multiline environments/brackets and skips math whitespace on forward Delete", () => {
+    // Issue #5: Backspace inside `\begin{align}\n&123456789|\n\end{align}` keeps `\n\end{align}` intact
+    expectNative("\\begin{align}\n&123456789▮\n\\end{align}");
+    expectNative("\\begin{align}\n&123456789▮\r\n\\end{align}");
+    expectNative("\\begin{align}\n&123456789▮\n  \\end{align}");
+    expectNative("\\begin{align}\n&12345678\n▮\\end{align}");
+    expectDelete("\\begin{align}\n&\\alpha▮\n\\end{align}", "\\begin{align}\n&▮\n\\end{align}");
+    expectDelete("\\begin{align}\na + b▮\n\\end{align}", "\\begin{align}\na +▮\n\\end{align}");
+    // Interior `\\\n` before `\n\end{align}` still deletes atomically while preserving closing `\n\end{align}`
+    expectDelete("\\begin{align}\n&123\\\\\n▮\n\\end{align}", "\\begin{align}\n&123▮\n\\end{align}");
+    expectDelete("\\begin{align}\n&123\\\\▮\n\n\\end{align}", "\\begin{align}\n&123▮\n\\end{align}");
+    // Empty multiline env deletes cleanly from its blank body line, and multiline `\left(...\right)` also protects closing `\n`
+    expectDelete("\\begin{align}\n▮\n\\end{align}", "▮");
+    expectNative("\\begin{align}\n\n▮\\end{align}");
+    expectNative("\\left(\n  x▮\n\\right)");
+    expectDelete("\\left(\n  \\alpha▮\n\\right)", "\\left(\n  ▮\n\\right)");
+
+    // Forward Delete in math mode skips pure trailing/leading whitespace to remove the next visible object
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("a + y"), 1), {
+      kind: "delete",
+      span: { from: 2, to: 4 },
+    });
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("\\sin + b"), 4), {
+      kind: "delete",
+      span: { from: 5, to: 7 },
+    });
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("a + b"), 3), {
+      kind: "delete",
+      span: { from: 3, to: 5 },
+    });
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("\\lim\\limits_{x \\to }"), 14), {
+      kind: "delete",
+      span: { from: 14, to: 19 },
+    });
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("( a)"), 1), {
+      kind: "delete",
+      span: { from: 2, to: 3 },
+    });
+    // Still blocks before closing delimiters, closing newlines, and comments
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("\\begin{align}\n&123\n\\end{align}"), 18), {
+      kind: "block",
+    });
+    assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("a % c\n b"), 2), {
+      kind: "block",
+    });
+  });
 });

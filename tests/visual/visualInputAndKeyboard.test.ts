@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { EditorState, Text } from "@codemirror/state";
+import { EditorState, Extension, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { createFullHyperMdLanguage } from "../helpers/mockHyperMdLang";
 import { findMathRegion, MathRegion } from "../../src/editor/mathRegion";
 import { executeSmartJump } from "../../src/editor/smartJump";
 import {
@@ -32,10 +33,11 @@ import { compileTriggerRules } from "../../src/input/triggerEngine";
 import { buildMathTree } from "../../src/parser/builder";
 import { collectCaretStops } from "../../src/visual/caretModel";
 
-function makeMockView(docStr: string, anchor: number, head = anchor) {
+function makeMockView(docStr: string, anchor: number, head = anchor, extensions: Extension[] = []) {
   let state = EditorState.create({
     doc: docStr,
     selection: { anchor, head },
+    extensions,
   });
   const dispatches: unknown[] = [];
   const verticalMoves: Array<{ pos: number; forward: boolean }> = [];
@@ -894,5 +896,86 @@ describe("VisualNavigator & VisualKeyboardController — skip, trigger suppressi
       .moveHorizontal(calloutBlock.source.length, 1);
     assert.equal(mCallout.getState().doc.toString(), "> $$\\sum$$\n> ");
     assert.equal(mCallout.getState().selection.main.head, "> $$\\sum$$\n> ".length);
+  });
+
+  it("[PLAN 101 / Issue #5] avoids swallowed ArrowRight across whitespace gaps and keeps \\end{align} newline intact through Enter/Backspace", () => {
+    const makeActive = (docStr: string, src: string, isBlock: boolean) => {
+      const delim = isBlock ? "$$" : "$";
+      const blockFrom = docStr.indexOf(delim);
+      const blockTo = blockFrom + delim.length + src.length + delim.length;
+      const region: MathRegion = {
+        blockFrom,
+        blockTo,
+        contentFrom: blockFrom + delim.length,
+        contentTo: blockTo - delim.length,
+        isBlock,
+        isClosed: true,
+      };
+      return {
+        region,
+        source: src,
+        stops: collectCaretStops(buildMathTree(src, { parseAmbiguousBars: true })),
+      };
+    };
+
+    // 1. Empty `mb22` Cell 0 (`rel=18`, placeholder at `19`): ArrowRight steps immediately to Cell 1 (`22`), never stalls on `19`
+    const mbSrc = "\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}";
+    const mbDoc = `$$${mbSrc}$$`;
+    const mbActive = makeActive(mbDoc, mbSrc, true);
+    const mbMock = makeMockView(mbDoc, mbActive.region.contentFrom + "\\begin{bmatrix}\n  ".length);
+    new VisualNavigator(mbMock.view, mbActive, null, true, () => undefined).moveHorizontal(
+      "\\begin{bmatrix}\n  ".length,
+      1
+    );
+    assert.equal(mbMock.getState().selection.main.head - mbActive.region.contentFrom, 22);
+
+    // 2. Inline `\begin{cases} c| \end{cases}` (`rel=15`, stop at `16`): ArrowRight exits cases to `27`, ArrowLeft goes to `14`
+    const inlineCases = "\\begin{cases} c \\end{cases}";
+    const icDoc = `$${inlineCases}$`;
+    const icActive = makeActive(icDoc, inlineCases, false);
+    const icRight = makeMockView(icDoc, icActive.region.contentFrom + 15);
+    new VisualNavigator(icRight.view, icActive, null, true, () => undefined).moveHorizontal(15, 1);
+    assert.equal(icRight.getState().selection.main.head - icActive.region.contentFrom, inlineCases.length);
+    const icLeft = makeMockView(icDoc, icActive.region.contentFrom + 15);
+    new VisualNavigator(icLeft.view, icActive, null, true, () => undefined).moveHorizontal(15, -1);
+    assert.equal(icLeft.getState().selection.main.head - icActive.region.contentFrom, 14);
+
+    // 3. Selection-replace `$a| + y$` (`rel=1`, stop at `2`): ArrowRight steps to `4` (after `+ `), ArrowLeft goes to `0`
+    const plusActive = makeActive("$a + y$", "a + y", false);
+    const pRight = makeMockView("$a + y$", plusActive.region.contentFrom + 1);
+    new VisualNavigator(pRight.view, plusActive, null, true, () => undefined).moveHorizontal(1, 1);
+    assert.equal(pRight.getState().selection.main.head - plusActive.region.contentFrom, 4);
+    const pLeft = makeMockView("$a + y$", plusActive.region.contentFrom + 1);
+    new VisualNavigator(pLeft.view, plusActive, null, true, () => undefined).moveHorizontal(1, -1);
+    assert.equal(pLeft.getState().selection.main.head - plusActive.region.contentFrom, 0);
+
+    // 4. End-to-end Issue #5 sequence: Enter + type `&98765` + Backspace x8 keeps `\n\end{align}` cleanly on its own line
+    const initDoc = "$$\n\\begin{align}\n&123456789\n\\end{align}\n$$";
+    const cursorAfter9 = initDoc.indexOf("9") + 1;
+    const mock = makeMockView(initDoc, cursorAfter9, cursorAfter9, [createFullHyperMdLanguage()]);
+    const cfg: VisualBridgeConfig = {
+      getParseAmbiguousBars: () => true,
+      smartInput: { isEnabled: () => false, getCompiledRules: () => compileRules([]), getDialect: () => "latex" },
+      smartJumps: [],
+      smartBackspace: { isEnabled: () => true },
+    };
+    const makeLiveSession = () => {
+      const docStr = mock.getState().doc.toString();
+      const src = docStr.slice(2, docStr.length - 2);
+      return new VisualEditSession(mock.view, makeActive(docStr, src, true), cfg);
+    };
+
+    makeLiveSession().insertEnter();
+    makeLiveSession().commitTextInput("&98765", false);
+    assert.equal(
+      mock.getState().doc.toString(),
+      "$$\n\\begin{align}\n&123456789\\\\\n&98765\n\\end{align}\n$$"
+    );
+    // 6 backspaces remove `&98765`, 7th removes `\\\n`, 8th removes `9` — never touching `\n\end{align}`
+    for (let k = 0; k < 8; k++) makeLiveSession().backspace();
+    assert.equal(
+      mock.getState().doc.toString(),
+      "$$\n\\begin{align}\n&12345678\n\\end{align}\n$$"
+    );
   });
 });

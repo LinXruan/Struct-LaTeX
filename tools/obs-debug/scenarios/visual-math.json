@@ -336,7 +336,7 @@
       "label": "assert-matrix-cells-filled",
       "action": "assert",
       "expect": {
-        "docEquals": "$$\\begin{bmatrix}\n  1 &  2\\\\\n   3& \n4\\end{bmatrix}$$",
+        "docEquals": "$$\\begin{bmatrix}\n  1 &  2\\\\\n   3& 4\n\\end{bmatrix}$$",
         "visualActive": true,
         "visualKind": "block",
         "doubleRenderDetected": false,

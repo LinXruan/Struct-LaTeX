@@ -165,11 +165,11 @@ describe("Structural Jump — Unified Newlines, Multiline Envs & Block Exit", ()
       "\\begin{cases}\n  ▮x \\\\\n  y\n\\end{cases}",
       "\\begin{cases}\n  x ▮\\\\\n  y\n\\end{cases}",
       "\\begin{cases}\n  x \\\\\n  ▮y\n\\end{cases}",
-      "\\begin{cases}\n  x \\\\\n  y\n▮\\end{cases}",
+      "\\begin{cases}\n  x \\\\\n  y▮\n\\end{cases}",
       "\\begin{cases}\n  x \\\\\n  y\n\\end{cases}▮",
     ]);
-    expectJump("\\begin{cases}\n  x \\\\▮\n  y\n\\end{cases}", "\\begin{cases}\n  x \\\\\n  y\n▮\\end{cases}");
-    expectJump("\\begin{cases}\n  x \\\\\n ▮ y\n\\end{cases}", "\\begin{cases}\n  x \\\\\n  y\n▮\\end{cases}");
+    expectJump("\\begin{cases}\n  x \\\\▮\n  y\n\\end{cases}", "\\begin{cases}\n  x \\\\\n  y▮\n\\end{cases}");
+    expectJump("\\begin{cases}\n  x \\\\\n ▮ y\n\\end{cases}", "\\begin{cases}\n  x \\\\\n  y▮\n\\end{cases}");
   });
 
   it("handles environment header args like \\begin{array}{cc}", () => {
@@ -306,7 +306,7 @@ describe("Structural Jump — Right Multi-Object (Solid Run Without Crossing Nes
       "▮\\begin{cases}\n  x = 1 \\\\\n  y = 2\n\\end{cases}",
       [
         "\\begin{cases}\n  ▮x = 1 \\\\\n  y = 2\n\\end{cases}",
-        "\\begin{cases}\n  x = 1 \\\\\n  y = 2\n▮\\end{cases}",
+        "\\begin{cases}\n  x = 1 \\\\\n  y = 2▮\n\\end{cases}",
         "\\begin{cases}\n  x = 1 \\\\\n  y = 2\n\\end{cases}▮",
       ],
       true,
@@ -389,7 +389,7 @@ describe("Structural Jump — Left Single-Object & Exact Inverse Symmetry", () =
     expectJumpSequence(
       "\\begin{cases}\n  x \\\\\n  y\n\\end{cases}▮",
       [
-        "\\begin{cases}\n  x \\\\\n  y\n▮\\end{cases}",
+        "\\begin{cases}\n  x \\\\\n  y▮\n\\end{cases}",
         "\\begin{cases}\n  x \\\\\n  ▮y\n\\end{cases}",
         "\\begin{cases}\n  x ▮\\\\\n  y\n\\end{cases}",
         "\\begin{cases}\n  ▮x \\\\\n  y\n\\end{cases}",
@@ -449,12 +449,50 @@ describe("Structural Jump — Left Multi-Object (Solid Run Start Without Crossin
     expectJumpSequence(
       "\\begin{cases}\n  x = 1 \\\\\n  y = 2\n\\end{cases}▮",
       [
-        "\\begin{cases}\n  x = 1 \\\\\n  y = 2\n▮\\end{cases}",
+        "\\begin{cases}\n  x = 1 \\\\\n  y = 2▮\n\\end{cases}",
         "\\begin{cases}\n  ▮x = 1 \\\\\n  y = 2\n\\end{cases}",
         "▮\\begin{cases}\n  x = 1 \\\\\n  y = 2\n\\end{cases}",
       ],
       true,
       "leftMulti"
+    );
+
+    // PLAN 101: empty multiline envs land on the blank body line symmetrically, and multiline fractions protect closing lines
+    expectJumpSequence(
+      "▮\\begin{align}\n\n\\end{align}",
+      ["\\begin{align}\n▮\n\\end{align}", "\\begin{align}\n\n\\end{align}▮"],
+      true,
+      "rightSingle"
+    );
+    expectJumpSequence(
+      "\\begin{align}\n\n\\end{align}▮",
+      ["\\begin{align}\n▮\n\\end{align}", "▮\\begin{align}\n\n\\end{align}"],
+      true,
+      "leftSingle"
+    );
+    expectJumpSequence(
+      "▮\\frac{\n  a\n}{\n  b\n}",
+      [
+        "\\frac{\n  ▮a\n}{\n  b\n}",
+        "\\frac{\n  a▮\n}{\n  b\n}",
+        "\\frac{\n  a\n}{\n  ▮b\n}",
+        "\\frac{\n  a\n}{\n  b▮\n}",
+        "\\frac{\n  a\n}{\n  b\n}▮",
+      ],
+      true,
+      "rightSingle"
+    );
+    expectJumpSequence(
+      "\\frac{\n  a\n}{\n  b\n}▮",
+      [
+        "\\frac{\n  a\n}{\n  b▮\n}",
+        "\\frac{\n  a\n}{\n  ▮b\n}",
+        "\\frac{\n  a▮\n}{\n  b\n}",
+        "\\frac{\n  ▮a\n}{\n  b\n}",
+        "▮\\frac{\n  a\n}{\n  b\n}",
+      ],
+      true,
+      "leftSingle"
     );
 
     expectJumpSequence(

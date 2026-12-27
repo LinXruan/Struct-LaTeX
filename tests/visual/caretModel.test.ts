@@ -590,3 +590,71 @@ test("[BUG 6 / VM-04, VM-05, VM-06, VM-12] eliminates ghost/dangling stops and c
     [0, 6, 7, 9, 10, 11]
   );
 });
+
+test("[PLAN 101] CaretStop equivalence ranges resolve trailing/leading whitespace, invisible modifiers, and comments without left-bias", () => {
+  const assertStopMatches = (
+    src: string,
+    relPos: number,
+    expected: { offset?: number; hasLeft?: boolean; isPlaceholder?: boolean; rightMarker?: string }
+  ): void => {
+    const stops = collectCaretStops(buildMathTree(src));
+    const idx = findCaretStopIndex(stops, relPos);
+    const stop = stops[idx];
+    assert.ok(stop, `${JSON.stringify(src)}@${relPos}: expected valid stop`);
+    if (expected.offset !== undefined) {
+      assert.equal(stop.offset, expected.offset, `${JSON.stringify(src)}@${relPos}: wrong stop offset`);
+    }
+    if (expected.hasLeft !== undefined) {
+      assert.equal(
+        stop.leftMarkers.length > 0,
+        expected.hasLeft,
+        `${JSON.stringify(src)}@${relPos}: leftMarkers=${JSON.stringify(stop.leftMarkers)}`
+      );
+    }
+    if (expected.isPlaceholder !== undefined) {
+      assert.equal(
+        stop.placeholderMarker !== undefined,
+        expected.isPlaceholder,
+        `${JSON.stringify(src)}@${relPos}: placeholderMarker=${stop.placeholderMarker}`
+      );
+    }
+    if (expected.rightMarker !== undefined) {
+      assert.equal(stop.rightMarker, expected.rightMarker, `${JSON.stringify(src)}@${relPos}: wrong rightMarker`);
+    }
+  };
+
+  // Block & inline cases / align / multi-whitespace cases
+  assertStopMatches("\\begin{cases}\nc\n\\end{cases}", "\\begin{cases}\nc".length, { offset: 15, hasLeft: true });
+  assertStopMatches("\\begin{cases}\nabc\n\\end{cases}", "\\begin{cases}\nabc".length, { offset: 17, hasLeft: true });
+  assertStopMatches("\\begin{cases}\n\n\\end{cases}", "\\begin{cases}\n".length, { offset: 14, isPlaceholder: true });
+  assertStopMatches("\\begin{cases} c \\end{cases}", "\\begin{cases} c".length, { offset: 16, hasLeft: true });
+  assertStopMatches("\\begin{cases}\nc  \n\\end{cases}", "\\begin{cases}\nc".length, { offset: 17, hasLeft: true });
+  assertStopMatches("\\begin{align}\n&12345678\n\\end{align}", "\\begin{align}\n&12345678".length, {
+    offset: 23,
+    hasLeft: true,
+  });
+
+  // Matrix grid, limit, spaced delimiters, and selection-replace trailing space
+  assertStopMatches("\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}", "\\begin{bmatrix}\n  ".length, {
+    offset: 19,
+    isPlaceholder: true,
+  });
+  assertStopMatches("\\begin{bmatrix}\n  c &  \\\\\n   & \n\\end{bmatrix}", "\\begin{bmatrix}\n  c".length, {
+    offset: 20,
+    hasLeft: true,
+  });
+  assertStopMatches("\\lim\\limits_{x \\to }", "\\lim\\limits_{x".length, { offset: 15, hasLeft: true });
+  assertStopMatches("\\langle x \\rangle", "\\langle x".length, { offset: 10, hasLeft: true });
+  assertStopMatches("a + y", 1, { offset: 2, hasLeft: true });
+
+  // Leading whitespace inside brackets/slots never escapes outward
+  assertStopMatches("(  )", 1, { offset: 3, isPlaceholder: true });
+  assertStopMatches("\\frac{a}{   }", "\\frac{a}{".length, { offset: 12, isPlaceholder: true });
+
+  // Root trailing extra whitespace/newline, invisible modifiers, and comments
+  assertStopMatches("\na\n\n", 2, { offset: 3, hasLeft: true });
+  assertStopMatches("\na \n", 2, { offset: 3, hasLeft: true });
+  assertStopMatches("\\sum\\limits_{i}^{n}", 4, { offset: 11, hasLeft: true });
+  assertStopMatches("a % c\n b", 7, { offset: 2, hasLeft: true });
+  assertStopMatches("\\text{a\\color{red}b}", 7, { offset: 18, hasLeft: true });
+});

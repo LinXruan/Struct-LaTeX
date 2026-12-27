@@ -26,8 +26,9 @@ function enqueueBracketTasks(node: BracketObject, stack: JumpTask[]): void {
 
   // Closing segment (pushed first so it executes last)
   const lastSlot = slots[slots.length - 1];
-  if (node.coreTo > lastSlot.bodyTo) {
-    stack.push({ kind: "seg", coreFrom: lastSlot.bodyTo, coreTo: node.coreTo, to: node.to, isSolid: false });
+  const closeCoreFrom = lastSlot.closeFrom ?? lastSlot.bodyTo;
+  if (node.coreTo > closeCoreFrom) {
+    stack.push({ kind: "seg", coreFrom: closeCoreFrom, coreTo: node.coreTo, to: node.to, isSolid: false });
   } else if (node.to > node.coreTo) {
     stack.push({ kind: "extend_to", to: node.to });
   }
@@ -47,7 +48,7 @@ function enqueueBracketTasks(node: BracketObject, stack: JumpTask[]): void {
       const prevSlot = slots[s - 1];
       stack.push({
         kind: "seg",
-        coreFrom: prevSlot.bodyTo,
+        coreFrom: prevSlot.closeFrom ?? prevSlot.bodyTo,
         coreTo: slot.openCoreTo,
         to: slot.bodyFrom,
         isSolid: false,

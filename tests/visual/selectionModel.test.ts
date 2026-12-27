@@ -397,4 +397,58 @@ describe("Visual selection operations (delete, replace, clipboard, highlight run
     assert.equal(crlfSel.from, 7);
     assert.equal(crlfSel.to, 9);
   });
+
+  it("[PLAN 101] aligns Shift+Arrow, Shift+Home/End, and selection delete cleanly across trailing/leading whitespace and closing newlines", () => {
+    // Inline spaced `cases`: Shift+Left selects only `c` (never lifts whole env or grabs `bc`); Shift+Right lifts cleanly
+    const casesSingle = "\\begin{cases} c \\end{cases}";
+    const csTree = buildMathTree(casesSingle);
+    const csPos = "\\begin{cases} c".length;
+    const csLeft = stepStructuralSelection(csTree, csPos, csPos, -1);
+    assert.ok(csLeft);
+    assert.equal(extractSelectionLatex(csTree, csLeft.head, csLeft.anchor), "c");
+    const csRight = stepStructuralSelection(csTree, csPos, csPos, 1);
+    assert.ok(csRight?.lifted);
+    assert.equal(extractSelectionLatex(csTree, csRight.anchor, csRight.head), casesSingle);
+
+    const casesAbc = "\\begin{cases} abc \\end{cases}";
+    const caTree = buildMathTree(casesAbc);
+    const caPos = "\\begin{cases} abc".length;
+    const caLeft = stepStructuralSelection(caTree, caPos, caPos, -1);
+    assert.ok(caLeft);
+    assert.equal(extractSelectionLatex(caTree, caLeft.head, caLeft.anchor), "c");
+
+    // Selection-replace state `$a| + y$`: Shift+Left selects `a`, Shift+Right selects `+`, Shift+End selects `+ y`
+    const plusTree = buildMathTree("a + y");
+    const plusStops = collectCaretStops(plusTree);
+    const leftA = stepStructuralSelection(plusTree, 1, 1, -1);
+    assert.ok(leftA);
+    assert.equal(extractSelectionLatex(plusTree, leftA.head, leftA.anchor), "a");
+    const rightPlus = stepStructuralSelection(plusTree, 1, 1, 1);
+    assert.ok(rightPlus);
+    assert.equal(extractSelectionLatex(plusTree, rightPlus.anchor, rightPlus.head), "+");
+    const shiftEnd = resolveShiftHomeEnd(plusTree, plusStops, 1, 1, true);
+    assert.ok(shiftEnd);
+    assert.equal(extractSelectionLatex(plusTree, shiftEnd.anchor, shiftEnd.head), "+ y");
+    const shiftHome = resolveShiftHomeEnd(plusTree, plusStops, 1, 1, false);
+    assert.ok(shiftHome);
+    assert.equal(extractSelectionLatex(plusTree, shiftHome.head, shiftHome.anchor), "a");
+
+    // Leading whitespace inside empty matrix cell stays inside matrix slot
+    const mb22 = "\\begin{bmatrix}\n   &  \\\\\n   & \n\\end{bmatrix}";
+    const mbTree = buildMathTree(mb22);
+    const cell0Pos = "\\begin{bmatrix}\n  ".length;
+    const mbRight = stepStructuralSelection(mbTree, cell0Pos, cell0Pos, 1);
+    assert.ok(mbRight?.lifted);
+
+    // Issue #5: deleting selected trailing digit inside `\begin{align}` preserves `\n\end{align}`
+    const alignSrc = "\\begin{align}\n&123456789\n\\end{align}";
+    const alignTree = buildMathTree(alignSrc);
+    const ninePos = alignSrc.indexOf("9");
+    const delSpan = resolveSelectionDeleteSpan(alignTree, ninePos, ninePos + 1);
+    assert.ok(delSpan);
+    assert.equal(
+      alignSrc.slice(0, delSpan.from) + alignSrc.slice(delSpan.to),
+      "\\begin{align}\n&12345678\n\\end{align}"
+    );
+  });
 });

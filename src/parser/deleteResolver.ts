@@ -191,10 +191,13 @@ export function resolveForwardStructuralDelete(
     let descended = false;
 
     for (const obj of objects) {
-      if (relPos < obj.coreFrom) {
-        return textMode ? { kind: "fallback" } : { kind: "block" };
-      }
-      if (relPos === obj.coreFrom) {
+      if (relPos <= obj.coreFrom) {
+        if (relPos < obj.coreFrom) {
+          if (textMode) return { kind: "fallback" };
+          if (/\S/.test(tree.source.slice(relPos, obj.coreFrom))) {
+            return { kind: "block" };
+          }
+        }
         const target =
           obj.parent && isBracelessScriptBracket(obj.parent) ? obj.parent : obj;
         const span = absorbDanglingSeparator(tree, target, computeDeleteClosureSpan(target));
@@ -202,13 +205,18 @@ export function resolveForwardStructuralDelete(
       }
       if (relPos < obj.coreTo && obj.kind === "bracket") {
         for (const slot of obj.slots) {
-          if (relPos >= slot.bodyFrom && relPos < slot.bodyTo) {
+          const slotStart = slot.mode === "math" ? slot.openCoreTo : slot.bodyFrom;
+          const closeBoundary = slot.closeFrom ?? slot.bodyTo;
+          if (relPos >= slotStart && relPos < closeBoundary) {
             objects = slot.children;
             textMode = slot.mode === "text";
             descended = true;
             break;
           }
-          if (relPos === slot.bodyTo || (relPos >= slot.openFrom && relPos < slot.bodyFrom)) {
+          if (
+            (relPos >= closeBoundary && relPos <= slot.bodyTo) ||
+            (relPos >= slot.openFrom && relPos < slotStart)
+          ) {
             return { kind: "block" };
           }
         }

@@ -6,9 +6,11 @@ import {
   buildBracketTriggers,
   BuildContext,
   createWord,
+  hasLineBreakBefore,
   matchCommandSignatureSlots,
   MatchedCommandSlot,
   resolveEnvHeader,
+  resolveTrailingSpaceEnd,
   skipWhitespaceTokens,
 } from "./objectFactory";
 import {
@@ -58,8 +60,25 @@ function createSlotDraft(
     mode !== "math"
       ? bodyCandidateIdx
       : skipWhitespaceTokens(ctx.tokens, bodyCandidateIdx, closeIdx);
-  const bodyFrom =
+  let bodyFrom =
     bodyStartIdx > bodyCandidateIdx ? ctx.tokens[bodyStartIdx - 1].to : openCoreTo;
+  let closeFrom = closeTok.from;
+
+  if (mode === "math") {
+    if (bodyStartIdx === closeIdx && bodyStartIdx > bodyCandidateIdx) {
+      const wsTok = ctx.tokens[bodyStartIdx - 1];
+      const protectedEnd = resolveTrailingSpaceEnd(wsTok, true);
+      if (hasLineBreakBefore(wsTok, protectedEnd)) {
+        bodyFrom = protectedEnd;
+        closeFrom = protectedEnd;
+      }
+    } else if (bodyStartIdx < closeIdx) {
+      const prevTok = ctx.tokens[closeIdx - 1];
+      if (prevTok.kind === "whitespace") {
+        closeFrom = resolveTrailingSpaceEnd(prevTok, true);
+      }
+    }
+  }
 
   return {
     slot: {
@@ -67,6 +86,7 @@ function createSlotDraft(
       openCoreTo,
       bodyFrom,
       bodyTo: closeTok.from,
+      ...(closeFrom < closeTok.from ? { closeFrom } : {}),
       closeTo: closeTok.to,
       children: [],
       mode,

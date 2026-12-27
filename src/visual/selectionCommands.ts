@@ -19,12 +19,25 @@ function getUnitBoundaries(units: readonly SelectableUnit[]): number[] {
   return out;
 }
 
-function findNearestBoundaryIdx(boundaries: readonly number[], offset: number): number {
+function findUnitBoundaryIdx(
+  units: readonly SelectableUnit[],
+  boundaries: readonly number[],
+  offset: number
+): number {
+  for (let i = 0; i < boundaries.length; i++) {
+    if (boundaries[i] === offset) return i;
+  }
+  if (units.length > 0) {
+    if (offset < units[0].from) return 0;
+    if (offset > units[units.length - 1].to) return units.length;
+    for (let i = 0; i < units.length; i++) {
+      if (offset >= units[i].coreTo && offset <= units[i].to) return i + 1;
+    }
+  }
   let best = 0;
   let bestDist = Infinity;
   for (let i = 0; i < boundaries.length; i++) {
     const dist = Math.abs(boundaries[i] - offset);
-    if (dist === 0) return i;
     if (dist < bestDist) { bestDist = dist; best = i; }
   }
   return best;
@@ -110,12 +123,14 @@ export function stepStructuralSelection(
 
   const boundaries = getUnitBoundaries(container.units);
   if (boundaries.length > 0) {
-    let nextIdx = findNearestBoundaryIdx(boundaries, head) + dir;
+    const curBoundaryIdx = findUnitBoundaryIdx(container.units, boundaries, head);
+    const effectiveAnchor = anchor === head ? boundaries[curBoundaryIdx] : anchor;
+    let nextIdx = curBoundaryIdx + dir;
     while (nextIdx >= 0 && nextIdx < boundaries.length) {
       const nextHead = boundaries[nextIdx];
-      if (nextHead === anchor) return { anchor, head: anchor };
-      const nextSpan = model.resolveContainerSpan(anchor, nextHead);
-      if (!nextSpan) return { anchor, head: anchor };
+      if (nextHead === effectiveAnchor) return { anchor: effectiveAnchor, head: effectiveAnchor };
+      const nextSpan = model.resolveContainerSpan(effectiveAnchor, nextHead);
+      if (!nextSpan) return { anchor: effectiveAnchor, head: effectiveAnchor };
       if (isSeparatorOnlySpan(nextSpan.container.units, nextSpan.firstIdx, nextSpan.lastIdx)) {
         nextIdx += dir;
         continue;
@@ -124,7 +139,9 @@ export function stepStructuralSelection(
       const to = nextSpan.container.units[nextSpan.lastIdx].to;
       const nextAnchor = nextSpan.forward ? from : to;
       const resolvedHead = nextSpan.forward ? to : from;
-      if (nextAnchor !== anchor || resolvedHead !== head) return { anchor: nextAnchor, head: resolvedHead };
+      if (nextAnchor !== effectiveAnchor || resolvedHead !== head) {
+        return { anchor: nextAnchor, head: resolvedHead };
+      }
       nextIdx += dir;
     }
   }
@@ -160,15 +177,17 @@ export function resolveShiftHomeEnd(
     for (let i = curIdx; i >= 0; i--) if (stops[i].slotKey === slotKey) slotEdgeIdx = i;
   }
 
+  const curOffset = stops[curIdx].offset;
+  const effectiveAnchor = anchor === head ? curOffset : anchor;
   const edgeOffset = stops[slotEdgeIdx].offset;
   const formulaEdge = isEnd ? stops[stops.length - 1].offset : stops[0].offset;
-  const candidates = edgeOffset !== head ? [edgeOffset, formulaEdge] : [formulaEdge];
+  const candidates = edgeOffset !== curOffset ? [edgeOffset, formulaEdge] : [formulaEdge];
   const model = new VisualSelectionModel(tree);
 
   for (const targetOffset of candidates) {
-    if (targetOffset === head) continue;
-    if (targetOffset === anchor) return { anchor, head: anchor };
-    const span = model.resolveContainerSpan(anchor, targetOffset);
+    if (targetOffset === curOffset) continue;
+    if (targetOffset === effectiveAnchor) return { anchor: effectiveAnchor, head: effectiveAnchor };
+    const span = model.resolveContainerSpan(effectiveAnchor, targetOffset);
     if (!span || isSeparatorOnlySpan(span.container.units, span.firstIdx, span.lastIdx)) continue;
     const from = span.container.units[span.firstIdx].from;
     const to = span.container.units[span.lastIdx].to;

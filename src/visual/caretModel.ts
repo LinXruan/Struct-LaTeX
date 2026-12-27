@@ -20,6 +20,12 @@ import { getRenderedEdgeMarker } from "./visualTreeModel";
 
 export interface CaretStop {
   offset: number;
+  /**
+   * Inclusive source-offset range visually represented by this stop (e.g. trailing
+   * math whitespace, slot leading whitespace, or invisible modifiers). Defaults to `[offset, offset]`.
+   */
+  rangeFrom?: number;
+  rangeTo?: number;
   slotKey: string;
   leftMarkers: readonly string[];
   hostMarker?: string;
@@ -68,18 +74,34 @@ export class CaretStopCollector {
   constructor(private readonly tree: MathTree) {}
 
   collect(): CaretStop[] {
-    this.collectMathList(this.tree.roots, "root", resolveEmptyRootOffset(this.tree.source), ROOT_SLOT_CONTEXT);
+    this.collectMathList(
+      this.tree.roots,
+      "root",
+      resolveEmptyRootOffset(this.tree.source),
+      ROOT_SLOT_CONTEXT,
+      0,
+      this.tree.source.length
+    );
     return this.stops;
   }
 
-  private pushPlaceholder(offset: number, slotKey: string, marker: string): void {
-    this.stops.push({ offset, slotKey, leftMarkers: [], placeholderMarker: marker });
+  private pushPlaceholder(offset: number, slotKey: string, marker: string, rangeFrom = offset, rangeTo = offset): void {
+    this.stops.push({
+      offset,
+      rangeFrom: Math.min(rangeFrom, offset),
+      rangeTo: Math.max(rangeTo, offset),
+      slotKey,
+      leftMarkers: [],
+      placeholderMarker: marker,
+    });
   }
 
-  private advanceInvisibleStop(slotKey: string, endOffset: number, rightMarker?: string): void {
+  private advanceInvisibleStop(slotKey: string, endOffset: number, rangeTo: number, rightMarker?: string): void {
     const last = this.stops[this.stops.length - 1];
     if (last && last.slotKey === slotKey) {
-      last.offset = endOffset;
+      if (last.rangeFrom === undefined) last.rangeFrom = last.offset;
+      last.offset = Math.max(last.offset, endOffset);
+      last.rangeTo = Math.max(last.rangeTo ?? endOffset, rangeTo);
       last.rightMarker = rightMarker;
     }
   }
@@ -87,7 +109,7 @@ export class CaretStopCollector {
   private collectTextSlot(slot: Slot, slotKey: string): void {
     const plan = planVisualTextSlot(slot, slotKey, this.tree.source);
     if (plan.isVisuallyEmpty && plan.placeholderMarker) {
-      this.pushPlaceholder(plan.emptyOffset, slotKey, plan.placeholderMarker);
+      this.pushPlaceholder(plan.emptyOffset, slotKey, plan.placeholderMarker, slot.openCoreTo, slot.bodyTo);
       return;
     }
 
@@ -95,8 +117,11 @@ export class CaretStopCollector {
     if (firstVisibleIdx >= 0) {
       const rightMarker = findNextVisibleTextMarker(plan.items, firstVisibleIdx);
       if (rightMarker) {
+        const firstOffset = getTextItemStartOffset(plan.items[firstVisibleIdx]);
         this.stops.push({
-          offset: getTextItemStartOffset(plan.items[firstVisibleIdx]),
+          offset: firstOffset,
+          rangeFrom: firstVisibleIdx > 0 ? Math.min(slot.openCoreTo, firstOffset) : firstOffset,
+          rangeTo: firstOffset,
           slotKey,
           leftMarkers: [],
           rightMarker,
@@ -108,7 +133,7 @@ export class CaretStopCollector {
       const item = plan.items[i];
       const rightMarker = findNextVisibleTextMarker(plan.items, i + 1);
       if (item.kind === "invisible") {
-        this.advanceInvisibleStop(slotKey, item.obj.to, rightMarker);
+        this.advanceInvisibleStop(slotKey, item.obj.to, item.obj.to, rightMarker);
       } else if (item.kind === "space") {
         this.stops.push({ offset: item.to, slotKey, leftMarkers: [item.marker], rightMarker });
       } else if (item.kind === "bracket") {
@@ -127,7 +152,7 @@ export class CaretStopCollector {
       if (slot.mode === "raw") continue;
       const slotKey = `${node.id}:${s}`;
       if (slot.mode === "text") this.collectTextSlot(slot, slotKey);
-      else this.collectMathList(slot.children, slotKey, slot.bodyFrom, childCtx);
+      else this.collectMathList(slot.children, slotKey, slot.bodyFrom, childCtx, slot.openCoreTo, slot.bodyTo);
     }
   }
 
@@ -152,26 +177,41 @@ export class CaretStopCollector {
     return { leftMarkers: [...cluster.markers], hostMarker };
   }
 
-  private collectMathItems(items: readonly VisualMathItem[], slotKey: string): void {
+  private collectMathItems(
+    items: readonly VisualMathItem[],
+    slotKey: string,
+    leadRangeFrom: number,
+    tailRangeTo: number
+  ): void {
     const cluster: HostClusterState = { markers: [] };
     const firstRight = findNextVisibleMathMarker(items, 0);
     if (firstRight !== undefined && items.length > 0) {
-      this.stops.push({ offset: items[0].obj.coreFrom, slotKey, leftMarkers: [], rightMarker: firstRight });
+      const firstOffset = items[0].obj.coreFrom;
+      this.stops.push({
+        offset: firstOffset,
+        rangeFrom: Math.min(leadRangeFrom, firstOffset),
+        rangeTo: firstOffset,
+        slotKey, leftMarkers: [], rightMarker: firstRight,
+      });
     }
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const rightMarker = findNextVisibleMathMarker(items, i + 1);
+      const nextRangeLimit = i + 1 < items.length ? items[i + 1].obj.coreFrom : tailRangeTo;
 
       if (item.kind === "invisible") {
-        this.advanceInvisibleStop(slotKey, item.obj.to, rightMarker);
+        this.advanceInvisibleStop(slotKey, item.obj.to, Math.max(item.obj.to, nextRangeLimit), rightMarker);
         continue;
       }
       if (item.kind === "middle") {
         cluster.host = undefined;
         cluster.markers = [];
         if (rightMarker !== undefined) {
-          this.stops.push({ offset: item.obj.to, slotKey, leftMarkers: [], rightMarker });
+          this.stops.push({
+            offset: item.obj.to, rangeFrom: item.obj.coreTo, rangeTo: Math.max(item.obj.to, nextRangeLimit),
+            slotKey, leftMarkers: [], rightMarker,
+          });
         }
         continue;
       }
@@ -179,11 +219,18 @@ export class CaretStopCollector {
       const obj = item.obj;
       if (obj.kind === "bracket" && !item.isRawLiteral) this.collectBracketInner(obj);
       const { leftMarkers, hostMarker } = this.advanceHostCluster(cluster, obj, item.endMarker);
+      let rangeFrom = obj.coreTo;
       if (obj.kind === "bracket" && !item.isRawLiteral && this.stops.length > 0) {
-        const lastOffset = this.stops[this.stops.length - 1].offset;
-        if (lastOffset === obj.to || lastOffset === obj.coreTo) this.stops.pop();
+        const last = this.stops[this.stops.length - 1];
+        if (last.offset === obj.to || last.offset === obj.coreTo) {
+          rangeFrom = Math.min(rangeFrom, last.rangeFrom ?? last.offset);
+          this.stops.pop();
+        }
       }
-      this.stops.push({ offset: obj.to, slotKey, leftMarkers, hostMarker, rightMarker });
+      this.stops.push({
+        offset: obj.to, rangeFrom, rangeTo: Math.max(obj.to, nextRangeLimit),
+        slotKey, leftMarkers, hostMarker, rightMarker,
+      });
     }
   }
 
@@ -191,15 +238,23 @@ export class CaretStopCollector {
     objects: readonly LatexObject[],
     slotKey: string,
     emptyOffset: number,
-    ctx: VisualSlotContext
+    ctx: VisualSlotContext,
+    leadRangeFrom = emptyOffset,
+    tailRangeTo = emptyOffset
   ): void {
     const plan = planVisualMathList(objects, slotKey, emptyOffset, ctx, this.tree.source);
-    for (const cell of plan.cells) {
+    let prevSepCoreTo: number | undefined;
+    for (let c = 0; c < plan.cells.length; c++) {
+      const cell = plan.cells[c];
+      const cellLeadFrom = c === 0 ? leadRangeFrom : (prevSepCoreTo ?? cell.emptyOffset);
+      const cellTailTo = cell.separatorAfter ? cell.separatorAfter.coreFrom : tailRangeTo;
+      prevSepCoreTo = cell.separatorAfter?.coreTo;
+
       if (cell.isTrailingTableRule) continue;
       if (cell.isVisuallyEmpty && cell.placeholderMarker) {
-        this.pushPlaceholder(cell.emptyOffset, cell.slotKey, cell.placeholderMarker);
+        this.pushPlaceholder(cell.emptyOffset, cell.slotKey, cell.placeholderMarker, cellLeadFrom, cellTailTo);
       } else {
-        this.collectMathItems(cell.items, cell.slotKey);
+        this.collectMathItems(cell.items, cell.slotKey, cellLeadFrom, cellTailTo);
       }
     }
   }
@@ -211,14 +266,19 @@ export function collectCaretStops(tree: MathTree): CaretStop[] {
 
 export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
   if (stops.length === 0) return -1;
+  let rangeMatch = -1;
   let bestIdx = 0;
   let bestDist = Infinity;
   for (let i = 0; i < stops.length; i++) {
-    const dist = Math.abs(stops[i].offset - relPos);
-    if (dist === 0) return i;
+    const stop = stops[i];
+    if (stop.offset === relPos) return i;
+    const lo = stop.rangeFrom ?? stop.offset;
+    const hi = stop.rangeTo ?? stop.offset;
+    if (relPos >= lo && relPos <= hi) rangeMatch = i;
+    const dist = Math.abs(stop.offset - relPos);
     if (dist < bestDist) { bestDist = dist; bestIdx = i; }
   }
-  return bestIdx;
+  return rangeMatch !== -1 ? rangeMatch : bestIdx;
 }
 
 export function resolveVisualJumpTarget(
