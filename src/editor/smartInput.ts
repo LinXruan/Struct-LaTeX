@@ -18,6 +18,10 @@ import {
 import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import {
+  adaptTopLevelBlockMathInsert,
+  isPosInMarkdownListItem,
+} from "./blockMathContainer";
+import {
   flattenMultilineInsert,
   getLineBlockquoteInfo,
   isPosInBlockquote,
@@ -111,9 +115,9 @@ function buildContextPair(
 
 /**
  * Returns true when `[from, to]` stays strictly inside a single-line constrained container:
- * inline `$...$` math content, a Markdown blockquote/callout, or a Markdown table row.
- * Delimiter-spanning upgrades (e.g. `$|$` -> `$$\n\n$$`) cross `contentFrom`/`contentTo`
- * and are naturally unaffected.
+ * inline `$...$` math content, a Markdown blockquote/callout, a Markdown table row,
+ * or a Markdown list item. Delimiter-spanning upgrades (e.g. `$|$` -> `$$\n\n$$`) cross
+ * `contentFrom`/`contentTo` and remain unaffected on top-level prose lines.
  */
 export function mustStaySingleLine(
   state: EditorState,
@@ -139,7 +143,8 @@ export function mustStaySingleLine(
     return true;
   }
 
-  return isPosInMarkdownTable(state, from);
+  if (isPosInMarkdownTable(state, from)) return true;
+  return isPosInMarkdownListItem(state, from);
 }
 
 function computeSmartInputEdit(
@@ -162,15 +167,29 @@ function computeSmartInputEdit(
 
   const rawInsert = unmatchedPrefix + action.insert;
   const rawCursor = unmatchedPrefix.length + action.cursorOffset;
-  const effective = mustStaySingleLine(baseState, from, baseTo, analyzed)
-    ? flattenMultilineInsert(rawInsert, rawCursor)
-    : { insert: rawInsert, cursorOffset: rawCursor };
+  if (mustStaySingleLine(baseState, from, baseTo, analyzed)) {
+    const flattened = flattenMultilineInsert(rawInsert, rawCursor);
+    return {
+      from,
+      to,
+      insert: flattened.insert,
+      anchor: from + flattened.cursorOffset,
+    };
+  }
 
-  return {
+  const adapted = adaptTopLevelBlockMathInsert(
+    baseState,
     from,
+    baseTo,
     to,
-    insert: effective.insert,
-    anchor: from + effective.cursorOffset,
+    rawInsert,
+    rawCursor
+  );
+  return {
+    from: adapted.from,
+    to: adapted.to,
+    insert: adapted.insert,
+    anchor: adapted.from + adapted.cursorOffset,
   };
 }
 

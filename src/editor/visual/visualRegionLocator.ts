@@ -5,6 +5,7 @@ import { isPosInBlockquote } from "../blockquoteContext";
 import {
   findEmptyInlinePairRegion,
   findMathRegion,
+  getActiveEmptyInlinePairPos,
   isExcludedMarkdownRegion,
   isMathBeginName,
   isMathEndName,
@@ -29,12 +30,18 @@ export function isVisualMathActive(state: EditorState): boolean {
   return state.facet(visualMathActiveFacet);
 }
 
+export type VisualRegionEligibilityPredicate = (
+  state: EditorState,
+  region: MathRegion | null
+) => region is MathRegion;
+
 /**
  * Single eligibility gatekeeper for WYSIWYG visual math editing (both active and passive
  * widgets). Excludes blockquotes/callouts (avoiding Live Preview callout collapse on proxy
- * focus transfer) and all non-standalone block math (e.g. `> $$...$$`, `- $$...$$`,
+ * focus transfer), all non-standalone block math (e.g. `> $$...$$`, `- $$...$$`,
  * indented or mid-line `$$...$$`) so `<mjx-container display="true">` is never mounted
- * as an inline widget next to Obsidian's own `.math-block` preview.
+ * as an inline widget next to Obsidian's own `.math-block` preview, and pre-existing raw
+ * `$$` pairs not backed by an active in-flight empty inline `$|$` state.
  */
 export function isVisualEligibleRegion(
   state: EditorState,
@@ -43,6 +50,12 @@ export function isVisualEligibleRegion(
   if (!region || !region.isClosed) return false;
   if (isPosInBlockquote(state, region.blockFrom)) return false;
   if (region.isBlock && !isStandaloneBlockMath(state.doc, region)) return false;
+  if (!region.isBlock && region.contentFrom === region.contentTo) {
+    const activeEmptyPos = getActiveEmptyInlinePairPos(state);
+    if (activeEmptyPos !== undefined && activeEmptyPos !== region.contentFrom) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -61,7 +74,8 @@ export function findActiveVisualRegion(state: EditorState, pos: number): MathReg
 export function findAdjacentClosedMathRegion(
   state: EditorState,
   pos: number,
-  dir: -1 | 1
+  dir: -1 | 1,
+  isEligible: VisualRegionEligibilityPredicate = isVisualEligibleRegion
 ): MathRegion | null {
   if (pos < 0 || pos > state.doc.length || isExcludedMarkdownRegion(state, pos)) return null;
   if (isPosInBlockquote(state, pos)) return null;
@@ -71,13 +85,13 @@ export function findAdjacentClosedMathRegion(
     const node = tree.resolveInner(pos, 1);
     if (!isMathBeginName(node.name) || node.from !== pos) return null;
     const region = findMathRegion(state, node.to);
-    return isVisualEligibleRegion(state, region) && region.blockFrom === pos ? region : null;
+    return isEligible(state, region) && region.blockFrom === pos ? region : null;
   }
 
   const node = tree.resolveInner(pos, -1);
   if (!isMathEndName(node.name) || node.to !== pos) return null;
   const region = findMathRegion(state, node.from);
-  return isVisualEligibleRegion(state, region) && region.blockTo === pos ? region : null;
+  return isEligible(state, region) && region.blockTo === pos ? region : null;
 }
 
 /**
@@ -87,20 +101,21 @@ export function findAdjacentClosedMathRegion(
 export function findEntryRegionForArrow(
   state: EditorState,
   pos: number,
-  dir: -1 | 1
+  dir: -1 | 1,
+  isEligible: VisualRegionEligibilityPredicate = isVisualEligibleRegion
 ): MathRegion | null {
-  const direct = findAdjacentClosedMathRegion(state, pos, dir);
+  const direct = findAdjacentClosedMathRegion(state, pos, dir, isEligible);
   if (direct) return direct;
 
   const line = state.doc.lineAt(pos);
   if (dir === 1 && pos === line.to && pos < state.doc.length) {
-    const nextLineBlock = findAdjacentClosedMathRegion(state, pos + 1, 1);
-    if (nextLineBlock && isStandaloneBlockMath(state.doc, nextLineBlock)) {
+    const nextLineBlock = findAdjacentClosedMathRegion(state, pos + 1, 1, isEligible);
+    if (nextLineBlock && nextLineBlock.isBlock && nextLineBlock.blockFrom === pos + 1) {
       return nextLineBlock;
     }
   } else if (dir === -1 && pos === line.from && pos > 0) {
-    const prevLineBlock = findAdjacentClosedMathRegion(state, pos - 1, -1);
-    if (prevLineBlock && isStandaloneBlockMath(state.doc, prevLineBlock)) {
+    const prevLineBlock = findAdjacentClosedMathRegion(state, pos - 1, -1, isEligible);
+    if (prevLineBlock && prevLineBlock.isBlock && prevLineBlock.blockTo === pos - 1) {
       return prevLineBlock;
     }
   }
@@ -114,7 +129,8 @@ export function resolveRegionFromClickedMathEl(
   view: EditorView,
   mathEl: Element,
   clientX: number,
-  clientY: number
+  clientY: number,
+  isEligible: VisualRegionEligibilityPredicate = isVisualEligibleRegion
 ): MathRegion | null {
   if (typeof mathEl.closest === "function" && mathEl.closest(".cm-callout")) {
     return null;
@@ -124,12 +140,12 @@ export function resolveRegionFromClickedMathEl(
   const probe = (pos: number): MathRegion | null => {
     if (isPosInBlockquote(state, pos)) return null;
     const inside = findMathRegion(state, pos);
-    if (isVisualEligibleRegion(state, inside)) {
+    if (isEligible(state, inside)) {
       return inside;
     }
     return (
-      findAdjacentClosedMathRegion(state, pos, 1) ??
-      findAdjacentClosedMathRegion(state, pos, -1)
+      findAdjacentClosedMathRegion(state, pos, 1, isEligible) ??
+      findAdjacentClosedMathRegion(state, pos, -1, isEligible)
     );
   };
 

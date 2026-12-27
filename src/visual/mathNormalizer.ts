@@ -21,11 +21,17 @@ export interface MathNormalizationInput {
   readonly contentTo: number;
   readonly isBlock: boolean;
   readonly isStandaloneBlock: boolean;
+  /** True when a top-level block math region is safe for outer standalone-line breaks. */
+  readonly canNormalizeBlockOuterLines?: boolean;
   readonly isClosed: boolean;
   /** Inner content between `contentFrom` and `contentTo`. */
   readonly content: string;
   /** Parsed math tree for `content` (required when `bracelessScripts` is enabled). */
   readonly tree: MathTree | null;
+  /** Text on the opening line strictly before `blockFrom` (used for outer block breaks). */
+  readonly lineBeforeBlock?: string;
+  /** Text on the closing line strictly after `blockTo` (used for outer block breaks). */
+  readonly lineAfterBlock?: string;
   /** Single Unicode code point immediately before `blockFrom` on the same line, or `""`. */
   readonly charBeforeBlock: string;
   /** Single Unicode code point immediately after `blockTo` on the same line, or `""`. */
@@ -139,12 +145,79 @@ function mergeTouchingEdits(edits: readonly InternalEdit[]): TextRangeEdit[] {
   return merged;
 }
 
+function collectBlockOuterLineEdits(input: MathNormalizationInput): {
+  outerLeft: InternalEdit | null;
+  outerRight: InternalEdit | null;
+  leftDelta: number;
+  rightDelta: number;
+} {
+  if (
+    !input.isBlock ||
+    !input.canNormalizeBlockOuterLines ||
+    input.contentFrom - input.blockFrom !== 2 ||
+    input.blockTo - input.contentTo !== 2 ||
+    (input.content.trim().length === 0 && !input.content.includes("\n"))
+  ) {
+    return { outerLeft: null, outerRight: null, leftDelta: 0, rightDelta: 0 };
+  }
+
+  let outerLeft: InternalEdit | null = null;
+  let leftDelta = 0;
+  const before = input.lineBeforeBlock ?? "";
+  if (before.length > 0) {
+    if (before.trim().length > 0) {
+      const trailSpaces = TRAILING_HSPACE_RE.exec(before)?.[0].length ?? 0;
+      outerLeft = {
+        from: input.blockFrom - trailSpaces,
+        to: input.blockFrom,
+        insert: "\n",
+        bias: "after",
+      };
+      leftDelta = 1 - trailSpaces;
+    } else {
+      outerLeft = {
+        from: input.blockFrom - before.length,
+        to: input.blockFrom,
+        insert: "",
+        bias: "after",
+      };
+      leftDelta = -before.length;
+    }
+  }
+
+  let outerRight: InternalEdit | null = null;
+  let rightDelta = 0;
+  const after = input.lineAfterBlock ?? "";
+  if (after.length > 0) {
+    if (after.trim().length > 0) {
+      const leadSpaces = LEADING_HSPACE_RE.exec(after)?.[0].length ?? 0;
+      outerRight = {
+        from: input.blockTo,
+        to: input.blockTo + leadSpaces,
+        insert: "\n",
+        bias: "before",
+      };
+      rightDelta = 1 - leadSpaces;
+    } else {
+      outerRight = {
+        from: input.blockTo,
+        to: input.blockTo + after.length,
+        insert: "",
+        bias: "before",
+      };
+      rightDelta = -after.length;
+    }
+  }
+
+  return { outerLeft, outerRight, leftDelta, rightDelta };
+}
+
 function collectBlockNewlineEdits(
   input: MathNormalizationInput
 ): { leading: InternalEdit | null; trailing: InternalEdit | null } {
   if (
     !input.isBlock ||
-    !input.isStandaloneBlock ||
+    (!input.isStandaloneBlock && !input.canNormalizeBlockOuterLines) ||
     input.contentFrom - input.blockFrom !== 2 ||
     input.blockTo - input.contentTo !== 2 ||
     input.content.trim().length === 0
@@ -212,8 +285,10 @@ export function planMathNormalization(
   const logicalEdits: InternalEdit[] = [];
   let leftOuterDelta = 0;
   let rightOuterDelta = 0;
+  const allowInlineOuterSpaces =
+    options.inlineMathOuterSpaces && !input.isBlock && input.content.trim().length > 0;
 
-  if (options.inlineMathOuterSpaces && !input.isBlock) {
+  if (allowInlineOuterSpaces) {
     if (needsInlineMathOuterSpace(input.charBeforeBlock)) {
       logicalEdits.push({
         from: input.blockFrom,
@@ -223,6 +298,15 @@ export function planMathNormalization(
       });
       leftOuterDelta = 1;
     }
+  }
+
+  const blockOuterEdits = options.blockMathNewlines
+    ? collectBlockOuterLineEdits(input)
+    : { outerLeft: null, outerRight: null, leftDelta: 0, rightDelta: 0 };
+
+  if (blockOuterEdits.outerLeft) {
+    logicalEdits.push(blockOuterEdits.outerLeft);
+    leftOuterDelta += blockOuterEdits.leftDelta;
   }
 
   const blockEdits = options.blockMathNewlines
@@ -239,7 +323,12 @@ export function planMathNormalization(
 
   if (blockEdits.trailing) logicalEdits.push(blockEdits.trailing);
 
-  if (options.inlineMathOuterSpaces && !input.isBlock) {
+  if (blockOuterEdits.outerRight) {
+    logicalEdits.push(blockOuterEdits.outerRight);
+    rightOuterDelta += blockOuterEdits.rightDelta;
+  }
+
+  if (allowInlineOuterSpaces) {
     if (needsInlineMathOuterSpace(input.charAfterBlock)) {
       logicalEdits.push({
         from: input.blockTo,

@@ -2,9 +2,10 @@ import { Extension, StateField } from "@codemirror/state";
 import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { ensureMathJax } from "../mathJaxCache";
-import { analyzeMathRegion } from "../mathRegion";
+import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import {
   enterVisualRegionAtBoundary,
+  isVisualEntryEligibleRegion,
   resolveVisualRenderTex,
   VisualNormalizationScheduler,
 } from "./visualBoundaryEntry";
@@ -182,7 +183,14 @@ export class VisualMathInteractionPlugin {
       : target.closest(".sl-passive-math, .math, .math-block");
     if (!mathEl) return;
 
-    const region = resolveRegionFromClickedMathEl(this.view, mathEl, event.clientX, event.clientY);
+    const region = resolveRegionFromClickedMathEl(
+      this.view,
+      mathEl,
+      event.clientX,
+      event.clientY,
+      (st, candidate): candidate is MathRegion =>
+        isVisualEntryEligibleRegion(st, candidate, this.options)
+    );
     if (!region) return;
     const activeSourceRange = this.view.state.field(this.visualField, false)?.sourceRange ?? null;
     if (isRegionCoveredBySourceRange(region, activeSourceRange)) return;

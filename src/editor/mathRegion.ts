@@ -10,9 +10,13 @@ import {
   maskContinuationQuotePrefixes,
 } from "./blockquoteContext";
 import {
+  emptyInlinePairField,
+  getActiveEmptyInlinePairPos,
+  isActiveEmptyInlinePair,
+} from "./emptyInlineMathField";
+import {
   collectVisibleMathRegions as collectVisibleMathRegionsImpl,
   finalizeMathRegion,
-  findTreeMathRegion,
   hasNameFragment,
   isExcludedMarkdownRegion,
   isInCodeContext,
@@ -31,6 +35,9 @@ import {
 export {
   MAX_MATH_BLOCK_CHARS,
   MAX_MATH_BLOCK_LINES,
+  emptyInlinePairField,
+  getActiveEmptyInlinePairPos,
+  isActiveEmptyInlinePair,
   isInCodeContext,
   isInFrontmatterContext,
   isInCommentContext,
@@ -65,9 +72,15 @@ function isBlockMathDelimAt(state: EditorState, pos: number): boolean {
 
   if (isMathEndName(delimNode.name)) return true;
   if (isMathBeginName(delimNode.name)) {
-    const region = findTreeMathRegion(state, delimNode.to);
-    if (region && region.blockFrom === delimNode.from && region.isClosed) {
-      return true;
+    const scan = scanTreeMathRegion(state, delimNode.to);
+    if (scan.status === "fuse-exceeded") return true;
+    if (scan.status === "found" && scan.region.blockFrom === delimNode.from) {
+      if (scan.region.isClosed) return true;
+      const line = state.doc.lineAt(delimNode.from);
+      const body = line.text.slice(getLineBlockquoteInfo(line.text).prefixLen);
+      if (body.trim() === "$$" && line.number < state.doc.lines) {
+        return true;
+      }
     }
   }
   return false;
@@ -199,6 +212,16 @@ function hasBlockingMathTokenAtEmptyPair(
  * Detects an empty inline math pair `$|$` when cursor sits strictly between the two `$`.
  */
 export function findEmptyInlinePairRegion(state: EditorState, pos: number): MathRegion | null {
+  if (isActiveEmptyInlinePair(state, pos)) {
+    return {
+      blockFrom: pos - 1,
+      blockTo: pos + 1,
+      contentFrom: pos,
+      contentTo: pos,
+      isBlock: false,
+      isClosed: true,
+    };
+  }
   const doc = state.doc;
   const docLen = doc.length;
   if (pos < 1 || pos >= docLen) return null;
@@ -249,6 +272,16 @@ export function findEmptyBlockPairRegion(state: EditorState, pos: number): MathR
  * falls back uniformly to empty inline pairs `$|$` / block pairs `$$|$$` outside excluded regions.
  */
 export function findMathRegion(state: EditorState, pos: number): MathRegion | null {
+  if (isActiveEmptyInlinePair(state, pos)) {
+    return {
+      blockFrom: pos - 1,
+      blockTo: pos + 1,
+      contentFrom: pos,
+      contentTo: pos,
+      isBlock: false,
+      isClosed: true,
+    };
+  }
   const scan = scanTreeMathRegion(state, pos);
   if (scan.status === "found") return scan.region;
   if (scan.status === "fuse-exceeded") return null;

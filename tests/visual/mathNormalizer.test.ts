@@ -352,5 +352,168 @@ describe("Math Normalizer — Inline Outer Spaces Combined With Inner Edits", ()
       { blockMathNewlines: false, inlineMathOuterSpaces: true, bracelessScripts: false }
     );
     assert.equal(emphPlan, null);
+
+    // Empty inline math `$|$` must never receive outer spaces
+    const emptyInlinePlan = planMathNormalization(
+      {
+        blockFrom: 1,
+        blockTo: 3,
+        contentFrom: 2,
+        contentTo: 2,
+        isBlock: false,
+        isStandaloneBlock: false,
+        isClosed: true,
+        content: "",
+        tree: null,
+        charBeforeBlock: "我",
+        charAfterBlock: "你",
+        anchor: 2,
+        head: 2,
+      },
+      ALL_ON
+    );
+    assert.equal(emptyInlinePlan, null);
+  });
+
+  it("normalizes top-level outer standalone lines alongside inner block newlines and scripts", () => {
+    // Mid-line prose + space before `$$` -> breaks onto standalone lines and strips trailing prose space
+    const midLine = "设 $y_2$ ， $$x_1$$";
+    const midStart = midLine.indexOf("$$");
+    const midContent = midLine.slice(midStart + 2, -2);
+    const pMid = planMathNormalization(
+      {
+        blockFrom: midStart,
+        blockTo: midLine.length,
+        contentFrom: midStart + 2,
+        contentTo: midLine.length - 2,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        isClosed: true,
+        content: midContent,
+        tree: buildMathTree(midContent),
+        lineBeforeBlock: midLine.slice(0, midStart),
+        lineAfterBlock: "",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: midStart + 2,
+        head: midStart + 2,
+      },
+      ALL_ON
+    );
+    assert.ok(pMid);
+    const midOut = applyEdits(midLine, pMid.edits);
+    assert.equal(midOut, "设 $y_2$ ，\n$$\nx_{1}\n$$");
+    assert.equal(midOut.slice(pMid.nextBlockFrom, pMid.nextBlockTo), "$$\nx_{1}\n$$");
+    assert.equal(midOut.slice(pMid.mappedHead, pMid.mappedHead + 1), "x");
+
+    // Both prose before and prose after without spaces (`前文$$x_1$$后文`)
+    const both = "前文$$x_1$$后文";
+    const pBoth = planMathNormalization(
+      {
+        blockFrom: 2,
+        blockTo: 9,
+        contentFrom: 4,
+        contentTo: 7,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        isClosed: true,
+        content: "x_1",
+        tree: buildMathTree("x_1"),
+        lineBeforeBlock: "前文",
+        lineAfterBlock: "后文",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: 4,
+        head: 7,
+      },
+      ALL_ON
+    );
+    assert.ok(pBoth);
+    const bothOut = applyEdits(both, pBoth.edits);
+    assert.equal(bothOut, "前文\n$$\nx_{1}\n$$\n后文");
+    assert.equal(bothOut.slice(pBoth.nextBlockFrom, pBoth.nextBlockTo), "$$\nx_{1}\n$$");
+    assert.equal(bothOut.slice(pBoth.mappedAnchor, pBoth.mappedHead), "x_{1}");
+
+    // Stray leading/trailing horizontal spaces around an already-multiline block (` $$\nx\n$$   `)
+    const spaced = " $$\nx\n$$   ";
+    const pSpaced = planMathNormalization(
+      {
+        blockFrom: 1,
+        blockTo: 8,
+        contentFrom: 3,
+        contentTo: 6,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        isClosed: true,
+        content: "\nx\n",
+        tree: null,
+        lineBeforeBlock: " ",
+        lineAfterBlock: "   ",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: 4,
+        head: 4,
+      },
+      { blockMathNewlines: true, inlineMathOuterSpaces: false, bracelessScripts: false }
+    );
+    assert.ok(pSpaced);
+    assert.equal(applyEdits(spaced, pSpaced.edits), "$$\nx\n$$");
+    assert.equal(pSpaced.nextBlockFrom, 0);
+    assert.equal(pSpaced.nextBlockTo, 7);
+    assert.equal(pSpaced.mappedHead, 3);
+
+    // Non-standalone empty multiline block (`前文 $$\n\n$$`) breaks onto standalone lines
+    const emptyMulti = "前文 $$\n\n$$";
+    const pEmptyMulti = planMathNormalization(
+      {
+        blockFrom: 3,
+        blockTo: 9,
+        contentFrom: 5,
+        contentTo: 7,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        isClosed: true,
+        content: "\n\n",
+        tree: null,
+        lineBeforeBlock: "前文 ",
+        lineAfterBlock: "",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: 6,
+        head: 6,
+      },
+      ALL_ON
+    );
+    assert.ok(pEmptyMulti);
+    assert.equal(applyEdits(emptyMulti, pEmptyMulti.edits), "前文\n$$\n\n$$");
+    assert.equal(pEmptyMulti.mappedHead, 6);
+
+    // Non-standalone empty single-line block (`前文 $$$$`) is skipped
+    const emptySingle = planMathNormalization(
+      {
+        blockFrom: 3,
+        blockTo: 7,
+        contentFrom: 5,
+        contentTo: 5,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        isClosed: true,
+        content: "",
+        tree: null,
+        lineBeforeBlock: "前文 ",
+        lineAfterBlock: "",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: 5,
+        head: 5,
+      },
+      ALL_ON
+    );
+    assert.equal(emptySingle, null);
   });
 });

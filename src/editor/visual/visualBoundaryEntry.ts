@@ -1,4 +1,4 @@
-import { Extension, Prec, StateField, Transaction } from "@codemirror/state";
+import { EditorState, Extension, Prec, StateField, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { MathTree } from "../../parser/types";
@@ -7,7 +7,7 @@ import { CaretStop, collectCaretStops } from "../../visual/caretModel";
 import { resolveEffectiveNormalizationOptions } from "../../visual/mathNormalizer";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
-import { planEditorMathNormalization } from "../mathNormalization";
+import { canPromoteBlockMathToVisual, planEditorMathNormalization } from "../mathNormalization";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { hitTestCaretStop } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
@@ -17,8 +17,27 @@ import type {
   VisualMathExtensionOptions,
   VisualMathRuntime,
 } from "./visualMathField";
-import { resolveArrowSkipTarget } from "./visualNavigation";
-import { findEntryRegionForArrow } from "./visualRegionLocator";
+import { isStandaloneBlockMath, resolveArrowSkipTarget } from "./visualNavigation";
+import { findEntryRegionForArrow, isVisualEligibleRegion } from "./visualRegionLocator";
+
+/**
+ * Eligibility predicate for explicit visual entry (click / horizontal arrow): accepts
+ * already visual-eligible regions plus top-level block math regions that will be
+ * atomically promoted onto standalone lines by `enterVisualRegionAtBoundary`.
+ */
+export function isVisualEntryEligibleRegion(
+  state: EditorState,
+  region: MathRegion | null,
+  options: Pick<VisualMathExtensionOptions, "isEnabled" | "getNormalizationConfig">
+): region is MathRegion {
+  if (isVisualEligibleRegion(state, region)) return true;
+  return canPromoteBlockMathToVisual(
+    state,
+    region,
+    options.getNormalizationConfig?.(),
+    options.isEnabled()
+  );
+}
 
 /**
  * Builds annotated TeX for `tree` and synchronously verifies MathJax renderability when
@@ -49,15 +68,34 @@ export function enterVisualRegionAtBoundary(
   const initialRelPos = preferEnd ? stops[stops.length - 1].offset : stops[0].offset;
   const initialAbsPos = region.contentFrom + initialRelPos;
   const normOpts = resolveEffectiveNormalizationOptions(options.getNormalizationConfig?.(), true);
+  const needsBlockPromotion = region.isBlock && !isStandaloneBlockMath(view.state.doc, region);
+  if (
+    needsBlockPromotion &&
+    !canPromoteBlockMathToVisual(
+      view.state,
+      region,
+      options.getNormalizationConfig?.(),
+      options.isEnabled()
+    )
+  ) {
+    return false;
+  }
   const norm = !view.state.readOnly
     ? planEditorMathNormalization(view.state, region, initialAbsPos, initialAbsPos, normOpts, parseAmbiguousBars, tree)
     : null;
+  if (needsBlockPromotion && !norm) {
+    return false;
+  }
 
   runtime.setWantsFocus(view, true);
   if (norm) {
     const pending = runtime.getPendingClick(view);
     if (pending && pending.regionBlockFrom === region.blockFrom) {
-      pending.regionBlockFrom = norm.nextBlockFrom;
+      if (norm.edits.some((e) => e.from <= region.blockFrom && e.insert.includes("\n"))) {
+        runtime.clearPendingClick(view);
+      } else {
+        pending.regionBlockFrom = norm.nextBlockFrom;
+      }
     }
     view.dispatch({
       changes: norm.edits.map((e) => ({ from: e.from, to: e.to, insert: e.insert })),
@@ -101,10 +139,19 @@ export function createBoundaryArrowExtension(
 
         const dir: -1 | 1 = event.key === "ArrowRight" ? 1 : -1;
         const head = state.selection.main.head;
-        const region = findEntryRegionForArrow(state, head, dir);
+        const arrowEntryEnabled = options.isArrowEntryEnabled?.() ?? true;
+        const region = findEntryRegionForArrow(
+          state,
+          head,
+          dir,
+          arrowEntryEnabled
+            ? (st, candidate): candidate is MathRegion =>
+                isVisualEntryEligibleRegion(st, candidate, options)
+            : isVisualEligibleRegion
+        );
         if (!region) return false;
 
-        if (!(options.isArrowEntryEnabled?.() ?? true)) {
+        if (!arrowEntryEnabled) {
           const skipTarget = resolveArrowSkipTarget(state.doc, region, dir);
           if (skipTarget === head) return false;
           view.dispatch({

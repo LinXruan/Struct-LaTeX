@@ -1,5 +1,6 @@
 import { EditorState, Extension, Text, Transaction } from "@codemirror/state";
 import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
+import { editorLivePreviewField } from "obsidian";
 import { MathNormalizationConfig } from "../input/types";
 import { MathTree } from "../parser/types";
 import {
@@ -8,6 +9,7 @@ import {
   planMathNormalization,
   resolveEffectiveNormalizationOptions,
 } from "../visual/mathNormalizer";
+import { isBlockMathNormalizableTopLevel } from "./blockMathContainer";
 import { isPosInBlockquote, isPosInMarkdownTable } from "./blockquoteContext";
 import {
   analyzeMathRegion,
@@ -21,6 +23,7 @@ import { isVisualMathActive } from "./visual/visualRegionLocator";
 export interface MathNormalizationExtensionOptions {
   getConfig: () => MathNormalizationConfig;
   getParseAmbiguousBars: () => boolean;
+  isVisualEnabled?: () => boolean;
 }
 
 function isHighSurrogate(code: number): boolean {
@@ -56,8 +59,31 @@ function extractCharAfterOnLine(doc: Text, pos: number): string {
 }
 
 /**
+ * Returns true when a non-standalone closed block math region on a top-level prose line
+ * can be atomically normalized onto standalone lines and promoted into visual block editing.
+ */
+export function canPromoteBlockMathToVisual(
+  state: EditorState,
+  region: MathRegion | null,
+  config: MathNormalizationConfig | null | undefined,
+  isVisualEnabled: boolean
+): region is MathRegion {
+  if (!isVisualEnabled || !region || !region.isBlock || !region.isClosed) return false;
+  if (state.readOnly || !state.field(editorLivePreviewField, false)) return false;
+  if (isStandaloneBlockMath(state.doc, region)) return false;
+  if (region.contentFrom - region.blockFrom !== 2 || region.blockTo - region.contentTo !== 2) {
+    return false;
+  }
+  if (!resolveEffectiveNormalizationOptions(config, true).blockMathNewlines) return false;
+  if (!isBlockMathNormalizableTopLevel(state, region.blockFrom, region.blockTo)) return false;
+  const content = state.doc.sliceString(region.contentFrom, region.contentTo);
+  return content.trim().length > 0 || content.includes("\n");
+}
+
+/**
  * Plans an atomic normalization edit for `region` using CM6 document context and safety
- * guards (excluding blockquotes, callouts, and Markdown tables from block newline expansion).
+ * guards (excluding blockquotes, callouts, lists, headings, indented blocks, and Markdown
+ * tables from block newline expansion).
  */
 export function planEditorMathNormalization(
   state: EditorState,
@@ -82,6 +108,12 @@ export function planEditorMathNormalization(
     !isPosInBlockquote(state, region.blockFrom) &&
     !isPosInMarkdownTable(state, region.blockFrom) &&
     isStandaloneBlockMath(doc, region);
+  const canNormalizeBlockOuterLines =
+    region.isBlock &&
+    options.blockMathNewlines &&
+    isBlockMathNormalizableTopLevel(state, region.blockFrom, region.blockTo);
+  const startLine = canNormalizeBlockOuterLines ? doc.lineAt(region.blockFrom) : null;
+  const endLine = canNormalizeBlockOuterLines ? doc.lineAt(region.blockTo) : null;
 
   const tree = options.bracelessScripts
     ? (precomputedTree ??
@@ -96,9 +128,12 @@ export function planEditorMathNormalization(
       contentTo: region.contentTo,
       isBlock: region.isBlock,
       isStandaloneBlock,
+      canNormalizeBlockOuterLines,
       isClosed: region.isClosed,
       content,
       tree,
+      lineBeforeBlock: startLine ? doc.sliceString(startLine.from, region.blockFrom) : "",
+      lineAfterBlock: endLine ? doc.sliceString(region.blockTo, endLine.to) : "",
       charBeforeBlock:
         !region.isBlock && options.inlineMathOuterSpaces
           ? extractCharBeforeOnLine(doc, region.blockFrom)
@@ -166,10 +201,16 @@ export class MathNormalizationPlugin {
     if (!curRegion || curBlockFrom === prevBlockFrom) return;
     if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return;
 
-    const normOpts = resolveEffectiveNormalizationOptions(
-      this.options.getConfig(),
-      isVisualMathActive(state)
-    );
+    const config = this.options.getConfig();
+    const isVisualContext =
+      isVisualMathActive(state) ||
+      canPromoteBlockMathToVisual(
+        state,
+        curRegion,
+        config,
+        this.options.isVisualEnabled?.() ?? false
+      );
+    const normOpts = resolveEffectiveNormalizationOptions(config, isVisualContext);
     const head = state.selection.main.head;
     const parseBars = this.options.getParseAmbiguousBars();
     const previewPlan = planEditorMathNormalization(
@@ -193,10 +234,16 @@ export class MathNormalizationPlugin {
       const liveRegion = resolveEnclosingClosedRegion(view.state);
       if (!liveRegion || liveRegion.blockFrom !== expectedBlockFrom) return;
 
-      const liveOpts = resolveEffectiveNormalizationOptions(
-        this.options.getConfig(),
-        isVisualMathActive(view.state)
-      );
+      const liveConfig = this.options.getConfig();
+      const liveVisualContext =
+        isVisualMathActive(view.state) ||
+        canPromoteBlockMathToVisual(
+          view.state,
+          liveRegion,
+          liveConfig,
+          this.options.isVisualEnabled?.() ?? false
+        );
+      const liveOpts = resolveEffectiveNormalizationOptions(liveConfig, liveVisualContext);
       const liveHead = view.state.selection.main.head;
       const plan = planEditorMathNormalization(
         view.state,

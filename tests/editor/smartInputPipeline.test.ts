@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { history, undo } from "@codemirror/commands";
 import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorState, StateEffect, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -76,18 +77,23 @@ function makeMockView(doc: string, cursor: number) {
   let state = EditorState.create({
     doc,
     selection: { anchor: cursor },
-    extensions: [language.of(createMathLanguage())],
+    extensions: [history({ minDepth: 100 }), language.of(createMathLanguage())],
   });
+  const dispatch = (spec: TransactionSpec) => {
+    state = state.update(spec).state;
+  };
   const view = {
     get state() {
       return state;
     },
     composing: false,
-    dispatch(spec: TransactionSpec) {
-      state = state.update(spec).state;
-    },
+    dispatch,
   } as unknown as EditorView;
-  return { view, getState: () => state };
+  return {
+    view,
+    getState: () => state,
+    undo: () => undo({ get state() { return state; }, dispatch }),
+  };
 }
 
 function makeKeyEvent(key: string, code = ""): KeyboardEvent {
@@ -482,5 +488,59 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
       extensions: EditorState.readOnly.of(true),
     });
     assert.equal(isComposeStateStillValid(readOnlyState, expected), false);
+  });
+
+  it("adapts $|$ -> $$ block upgrades onto standalone lines on top-level prose and flattens in list items (PLAN 100)", () => {
+    const compiled = compileRules(createDefaultRules("zh"));
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compiled,
+      getDialect: () => "latex",
+    };
+
+    // Screenshot 1 repro: prose + inline math + comma + `$$` upgrades onto standalone lines and supports 1-step undo
+    const proseSeed = "设 $y_2 = -w_2$ ，";
+    const hProse = makeMockView(proseSeed, proseSeed.length);
+    assert.equal(tryExecuteSmartInputText(hProse.view, proseSeed.length, "$", provider), true);
+    assert.equal(hProse.getState().doc.toString(), "设 $y_2 = -w_2$ ， $$");
+    assert.equal(
+      tryExecuteSmartInputText(hProse.view, hProse.getState().selection.main.head, "$", provider),
+      true
+    );
+    assert.equal(hProse.getState().doc.toString(), "设 $y_2 = -w_2$ ，\n$$\n\n$$");
+    assert.equal(hProse.getState().selection.main.head, proseSeed.length + 4);
+    assert.equal(hProse.undo(), true);
+    assert.equal(hProse.getState().doc.toString(), "设 $y_2 = -w_2$ ， $$");
+
+    // Trailing prose and surrounding prose both break cleanly onto standalone lines
+    const hTrail = makeMockView("$$ 后文", 1);
+    assert.equal(tryExecuteSmartInputText(hTrail.view, 1, "$", provider), true);
+    assert.equal(hTrail.getState().doc.toString(), "$$\n\n$$\n后文");
+    assert.equal(hTrail.getState().selection.main.head, 3);
+
+    const hBoth = makeMockView("前文 $$ 后文", 4);
+    assert.equal(tryExecuteSmartInputText(hBoth.view, 4, "$", provider), true);
+    assert.equal(hBoth.getState().doc.toString(), "前文\n$$\n\n$$\n后文");
+    assert.equal(hBoth.getState().selection.main.head, 6);
+
+    // Stray single leading space and trailing spaces are stripped cleanly
+    const hSpaces = makeMockView(" $$   ", 2);
+    assert.equal(tryExecuteSmartInputText(hSpaces.view, 2, "$", provider), true);
+    assert.equal(hSpaces.getState().doc.toString(), "$$\n\n$$");
+    assert.equal(hSpaces.getState().selection.main.head, 3);
+
+    // List items flatten `$|$` -> `$$|$$` without breaking the bullet/numbering
+    for (const [doc, expected] of [
+      ["- $$", "- $$$$"],
+      ["1. $$", "1. $$$$"],
+      ["- [ ] $$", "- [ ] $$$$"],
+      ["- item $$", "- item $$$$"],
+    ]) {
+      const cursor = doc.length - 1;
+      const hList = makeMockView(doc, cursor);
+      assert.equal(tryExecuteSmartInputText(hList.view, cursor, "$", provider), true);
+      assert.equal(hList.getState().doc.toString(), expected);
+      assert.equal(hList.getState().selection.main.head, expected.length - 2);
+    }
   });
 });

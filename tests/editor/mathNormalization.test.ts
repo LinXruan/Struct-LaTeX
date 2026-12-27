@@ -9,9 +9,16 @@ import {
   TransactionSpec,
 } from "@codemirror/state";
 import { EditorView, ViewUpdate } from "@codemirror/view";
-import { MathNormalizationPlugin } from "../../src/editor/mathNormalization";
+import { editorLivePreviewField } from "obsidian";
+import {
+  canPromoteBlockMathToVisual,
+  MathNormalizationPlugin,
+} from "../../src/editor/mathNormalization";
 import { findMathRegion } from "../../src/editor/mathRegion";
-import { enterVisualRegionAtBoundary } from "../../src/editor/visual/visualBoundaryEntry";
+import {
+  enterVisualRegionAtBoundary,
+  isVisualEntryEligibleRegion,
+} from "../../src/editor/visual/visualBoundaryEntry";
 import { VisualMathRuntime } from "../../src/editor/visual/visualMathRuntime";
 import { visualMathActiveFacet } from "../../src/editor/visual/visualRegionLocator";
 import { MathNormalizationConfig } from "../../src/input/types";
@@ -22,6 +29,8 @@ function createNormalizationHarness(opts: {
   cursor?: number;
   config?: Partial<MathNormalizationConfig>;
   visualActive?: boolean;
+  visualEnabled?: boolean;
+  livePreview?: boolean;
 }) {
   const config: MathNormalizationConfig = {
     mathNormalizationScope: opts.config?.mathNormalizationScope ?? "all",
@@ -37,6 +46,7 @@ function createNormalizationHarness(opts: {
     extensions: [
       history({ minDepth: 100 }),
       language.of(createFullHyperMdLanguage(false)),
+      editorLivePreviewField.init(() => opts.livePreview ?? false),
       visualComp.of(visualMathActiveFacet.of(opts.visualActive ?? false)),
     ],
   });
@@ -74,6 +84,7 @@ function createNormalizationHarness(opts: {
   plugin = new MathNormalizationPlugin(view, {
     getConfig: () => config,
     getParseAmbiguousBars: () => true,
+    isVisualEnabled: () => opts.visualEnabled ?? false,
   });
 
   const flush = async (): Promise<void> => {
@@ -289,5 +300,172 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
     assert.equal(state.doc.toString(), "我 $x_{1}$ 你");
     assert.equal(state.selection.main.head, 3);
     assert.equal(runtime.getPendingClick(view)?.regionBlockFrom, 2);
+  });
+
+  it("breaks scope='visual' deadlock by promoting top-level mid-line and trailing-space block math while skipping lists, headings, and indented blocks", async () => {
+    // Under scope='visual' + Live Preview + visualEnabled, entering mid-line block math promotes it to standalone
+    const hPromo = createNormalizationHarness({
+      doc: "设 $y_2$ ， $$x_1 + 1$$",
+      cursor: 0,
+      config: { mathNormalizationScope: "visual" },
+      visualActive: false,
+      visualEnabled: true,
+      livePreview: true,
+    });
+    const blockStart = hPromo.getDoc().indexOf("$$");
+    hPromo.setCursor(blockStart + 2);
+    await hPromo.flush();
+    assert.equal(hPromo.getDoc(), "设 $y_2$ ，\n$$\nx_{1} + 1\n$$");
+    hPromo.destroy();
+
+    // Trailing spaces after closing `$$` promote cleanly under scope='visual'
+    const hTrail = createNormalizationHarness({
+      doc: "lead\n$$\nx + 1\n$$   ",
+      cursor: 0,
+      config: { mathNormalizationScope: "visual" },
+      visualActive: false,
+      visualEnabled: true,
+      livePreview: true,
+    });
+    hTrail.setCursor(hTrail.getDoc().indexOf("x"));
+    await hTrail.flush();
+    assert.equal(hTrail.getDoc(), "lead\n$$\nx + 1\n$$");
+    hTrail.destroy();
+
+    // Turning normalizeBlockMathNewlines off prevents promotion
+    const hOff = createNormalizationHarness({
+      doc: "设 $y_2$ ， $$x_1$$",
+      cursor: 0,
+      config: { mathNormalizationScope: "visual", normalizeBlockMathNewlines: false },
+      visualActive: false,
+      visualEnabled: true,
+      livePreview: true,
+    });
+    hOff.setCursor(hOff.getDoc().indexOf("$$") + 2);
+    await hOff.flush();
+    assert.equal(hOff.getDoc(), "设 $y_2$ ， $$x_1$$");
+    hOff.destroy();
+
+    // Lists, headings, and indented blocks must NEVER split onto standalone lines even in scope='all'
+    for (const sample of [
+      "- $$x + 1$$",
+      "1. $$x + 1$$",
+      "- [ ] $$x + 1$$",
+      "# Heading $$x + 1$$",
+      "  $$x + 1$$",
+      "\t$$x + 1$$",
+    ]) {
+      const h = createNormalizationHarness({
+        doc: sample,
+        cursor: 0,
+        config: { mathNormalizationScope: "all" },
+        visualEnabled: true,
+        livePreview: true,
+      });
+      const idx = sample.indexOf("$$") + 2;
+      assert.equal(
+        canPromoteBlockMathToVisual(h.getState(), findMathRegion(h.getState(), idx), h.config, true),
+        false,
+        `Should not promote: ${sample}`
+      );
+      h.setCursor(idx);
+      await h.flush();
+      assert.equal(h.getDoc(), sample, `Should not mutate: ${sample}`);
+      h.destroy();
+    }
+  });
+
+  it("synchronously promotes mid-line block math in enterVisualRegionAtBoundary and clears shifted PendingClickCoords", () => {
+    const makeEnv = (doc: string, normOn: boolean) => {
+      let state = EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          language.of(createFullHyperMdLanguage(false)),
+          editorLivePreviewField.init(() => true),
+        ],
+      });
+      const view = {
+        get state() {
+          return state;
+        },
+        dispatch(spec: TransactionSpec) {
+          state = state.update(spec).state;
+        },
+      } as unknown as EditorView;
+      const options = {
+        isEnabled: () => true,
+        getNormalizationConfig: (): MathNormalizationConfig => ({
+          mathNormalizationScope: "visual",
+          normalizeBlockMathNewlines: normOn,
+          normalizeInlineMathOuterSpaces: true,
+          normalizeBracelessScripts: true,
+        }),
+        bridgeConfig: {
+          getParseAmbiguousBars: () => true,
+          smartInput: {
+            isEnabled: () => false,
+            getCompiledRules: () => ({} as never),
+            getDialect: () => "latex" as const,
+          },
+          smartJumps: [],
+          smartBackspace: {},
+        },
+      };
+      return { view, getState: () => state, options, runtime: new VisualMathRuntime(options) };
+    };
+
+    // Mid-line block math shifts down by a line -> clears stale PendingClickCoords
+    const envMid = makeEnv("设 $y_2$ ， $$x_1$$", true);
+    const midIdx = envMid.getState().doc.toString().indexOf("$$") + 2;
+    const midReg = findMathRegion(envMid.getState(), midIdx);
+    assert.ok(midReg);
+    assert.equal(isVisualEntryEligibleRegion(envMid.getState(), midReg, envMid.options), true);
+    envMid.runtime.setPendingClick(envMid.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: midReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(envMid.view, midReg, envMid.options, envMid.runtime, false, false),
+      true
+    );
+    assert.equal(envMid.getState().doc.toString(), "设 $y_2$ ，\n$$\nx_{1}\n$$");
+    assert.equal(envMid.runtime.getPendingClick(envMid.view), null);
+
+    // Trailing-space block math does NOT shift lines -> keeps PendingClickCoords intact
+    const envTrail = makeEnv("$$\nx_1\n$$   ", true);
+    const trailReg = findMathRegion(envTrail.getState(), 3);
+    assert.ok(trailReg);
+    envTrail.runtime.setPendingClick(envTrail.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: trailReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(
+        envTrail.view,
+        trailReg,
+        envTrail.options,
+        envTrail.runtime,
+        false,
+        false
+      ),
+      true
+    );
+    assert.equal(envTrail.getState().doc.toString(), "$$\nx_{1}\n$$");
+    assert.equal(envTrail.runtime.getPendingClick(envTrail.view)?.regionBlockFrom, 0);
+
+    // With normalizeBlockMathNewlines disabled, mid-line block math is rejected cleanly
+    const envOff = makeEnv("设 $y_2$ ， $$x_1$$", false);
+    const offReg = findMathRegion(envOff.getState(), midIdx);
+    assert.equal(isVisualEntryEligibleRegion(envOff.getState(), offReg, envOff.options), false);
+    assert.equal(
+      enterVisualRegionAtBoundary(envOff.view, offReg!, envOff.options, envOff.runtime, false, false),
+      false
+    );
+    assert.equal(envOff.getState().doc.toString(), "设 $y_2$ ， $$x_1$$");
   });
 });

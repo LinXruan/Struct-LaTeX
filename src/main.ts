@@ -15,6 +15,7 @@ import {
 } from "./editor/inlineMathPreview";
 import { clearMathJaxCache } from "./editor/mathJaxCache";
 import { createMathNormalizationExtension } from "./editor/mathNormalization";
+import { emptyInlinePairField } from "./editor/mathRegion";
 import { createOddBarHighlightExtension, refreshOddBarsEffect } from "./editor/oddBarHighlight";
 import {
   createRainbowBracketsExtension,
@@ -185,6 +186,7 @@ export default class StructLatexPlugin extends Plugin {
 
     this.editorExtensions.push(
       this.liveViews.extension,
+      emptyInlinePairField,
       createSmartInputKeydownExtension(smartInputProvider),
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
       createSmartBackspaceExtension(backspaceOptions),
@@ -192,6 +194,7 @@ export default class StructLatexPlugin extends Plugin {
       createMathNormalizationExtension({
         getConfig: () => this.settings,
         getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
+        isVisualEnabled: () => this.settings.visualMathEnabled,
       }),
       createVisualMathExtension({
         isEnabled: () => this.settings.visualMathEnabled,

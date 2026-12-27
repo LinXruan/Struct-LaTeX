@@ -222,6 +222,7 @@ function isNonMathBreakNode(
 ): boolean {
   if (isShallowerQuoteLine(doc, from, beginQuoteDepth)) return true;
   if (isMathTokenName(name)) return false;
+  if (from === to && name.includes("HyperMD-empty-line")) return false;
   return !isQuotePrefixNode(doc, from, to, name, beginQuoteDepth);
 }
 
