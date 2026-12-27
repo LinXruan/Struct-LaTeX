@@ -3,16 +3,19 @@
 ## 0. Agent 守则
 
 - 动手前先读本文件，按任务需要查阅 [sources/REQUIREMENT.md](sources/REQUIREMENT.md) 与 [sources/OBSIDIAN_API.md](sources/OBSIDIAN_API.md)。
-- 非平凡改动前必须先落盘 `PLAN/PLAN_<n>.md`，再开始编码。
+- 非平凡改动前必须先落盘 `PLAN/PLAN_<百位区间>/PLAN_<十位区间>/PLAN_<nnn>.md`，再开始编码。
 - 阻塞、需求模糊或语义不确定时停下来问用户，不要猜测。
-- 完成标准是**类型检查/单测/Lint/构建全绿，并默认部署到本机测试库且完成测试验证**（通过 `tools\gemini-console` 执行 `verify deploy=true` 及真机 CDP 验证）。
+- 完成标准是**类型检查/单测/Lint/构建全绿，并默认部署到本机测试库且完成测试验证**（通过 `tools/gemini-console` 执行 `verify deploy=true` 及真机 CDP 验证）。
 
 ## 1. PLAN 管理机制
 
-- **何时建 Plan**：新功能、重构、架构调整、多文件修改或行为变更均属非平凡改动，改动前先在 `PLAN/` 目录新建 `PLAN/PLAN_<n>.md`；仅极小修补（如笔误、单行注释）可免。
-- **编号与格式**：`<n>` 沿 `PLAN/` 已有文件与 `git log` 中 `pl_<n>` 记录递增，不复用旧号；首行 `# PLAN <n> — <标题>`，附 `日期：YYYY-MM-DD`。
+- **何时建 Plan**：新功能、重构、架构调整、多文件修改或行为变更均属非平凡改动，改动前先在 `PLAN/` 对应两级分桶目录新建 `PLAN/PLAN_<百位区间>/PLAN_<十位区间>/PLAN_<nnn>.md`；仅极小修补（如笔误、单行注释）可免。
+- **目录分桶与编号**：
+  - 两级目录：`PLAN/PLAN_001~100/PLAN_001~010/PLAN_001.md` … `PLAN/PLAN_001~100/PLAN_091~100/PLAN_100.md`；满 100 后自动建百位桶（`PLAN/PLAN_101~200/PLAN_101~110/PLAN_101.md` … `PLAN_200.md`，`201~300` 以此类推）。百位桶范围 `x01~y00`、十位桶每 10 号一桶，按需创建，不预建空目录。
+  - `<nnn>` 统一 3 位补零（`001~999`，超 999 后扩展为 4 位），沿 `PLAN/` 已有文件与 `git log` 中 `pl_<nnn>`（含历史未补零 `pl_<n>`）记录递增，不复用旧号（注：`001~100` 中 `040` 未建档；历史 `PLAN` 正文标题与旧提交保留原貌）。
+  - 新建 PLAN 首行：`# PLAN <nnn> — <标题>`，附 `日期：YYYY-MM-DD`。
 - **必备内容**：每份 PLAN 须简明涵盖五项——**需求/根因、目标语义与方案、文件清单（增/改/删）、验证方式、回退方案**。
-- **同步维护**：实现与原计划有偏差、或对外行为变化时，同步更新对应 `PLAN_<n>.md` 与相关项目文档；`README.md` 只保留用户介绍。
+- **同步维护**：实现与原计划有偏差、或对外行为变化时，同步更新对应 `PLAN_<nnn>.md` 与相关项目文档；`README.md` 只保留用户介绍。
 
 ## 2. 项目概况与环境
 
@@ -25,12 +28,13 @@
 - **源码结构与常用命令**：
   - `src/parser/`：纯解析层（`types` / `commandTable` / `tokenizer` / `matcher` / `objectFactory` / `bracketBuilders` / `builder` / `deleteResolver` / `jumpResolver` / `autoDelimResolver` / `rainbowResolver`），零 Obsidian/DOM 依赖。
   - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
-  - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `renderTexBuilder` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
+  - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `visualProjection` / `renderTexBuilder` / `mathNormalizer` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
   - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
-  - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式统一经 `visualRegionLocator` 降级为源码编辑）。
-  - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈、通用/跳转/输入/可视化数学/关于等分页、规则与触发器存储/列表/编辑/筛选/拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `colorMath` / `mathPreview` 等）。
+  - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `blockMathContainer` / `emptyInlineMathField` / `editorRefresh` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `mathNormalization` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `mathJaxCacheCore` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、被动护盾、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式经 `visualRegionLocator` 降级源码或按自动规范化开关晋升）。
+  - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈与 `mobileTransition`、通用/跳转/输入/可视化数学/自动规范化/关于等分页、规则与触发器存储/列表/编辑/筛选/`pointerDrag` 拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `storeUtils` / `colorMath` / `mathPreview` 等）。
   - `src/main.ts` 为插件入口、`styles.css` 为样式表。
-  - `tests/` & `scripts/run-tests.mjs`：自动化单测（自动递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`）。
+  - `tests/` & `scripts/run-tests.mjs`：自动化单测（递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`，辅助夹具位于 `tests/helpers/`，当前共 44 个单测文件）。
+  - `tools/`：受控调试与部署工具链——`deploy_pc.bat`、`gemini-console/`（桥接控制台 v2.9）、`obs-debug/`（本地 CDP 与 `scenarios/` 下 4 份回归剧本：`smoke` / `editing-core` / `extreme-containers` / `visual-math`）；修改工具链时另跑 `node --test tools/gemini-console/console.test.mjs tools/obs-debug/obs-debug.test.mjs`。
   - 常用命令：`npm run typecheck`、`npm test`、`npm run lint`、`npm run build`、`npm run dev`。
 
 ## 3. 核心架构与工程约束
@@ -45,8 +49,8 @@
 ## 4. 修改后检查
 
 1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖；**每次代码改动默认同步部署到本机测试库**（优先执行 `node tools/gemini-console/call.mjs verify deploy=true`）。
-2. `npm run lint`（`eslint-plugin-obsidianmd`）不得新增告警；已知保留项为 `src/input/validation.ts:18` 的单点 `compileJsCallback`（2 条 `new Function` 报错，供自定义 JS 规则/触发器使用）与 `src/settings/settingTab.ts:47` 的 1 条声明式设置警告（兼容 `minAppVersion: 1.4.0`），`styles.css:1032` 保留 1 条 `text-decoration` 兼容性警告。禁止重新引入 `DOMParser`、`importNode`、原生 `createElement` 或未公开 Obsidian 配置 API（如 `getConfig` / `setConfig` / `mobileToolbarCommands`）。
-3. **默认真机测试**：代码改动部署后，默认使用 `tools/obs-debug/cli.mjs`（或 `gemini-console` 的 `obs_reload` / `obs_run` / `obs_eval` / `obs_shot`，本地 CDP、不抢鼠标、仅限 `TestObsidian`）完成插件热重载与对应功能的真机实测（编辑器改动须跑冒烟/回归剧本并确认不破坏原生输入、缩进、撤销栈与 IME），确认控制台零报错。
+2. `npm run lint`（`eslint-plugin-obsidianmd`）不得新增告警；已知 ESLint 基线为 2E/1W——`src/input/validation.ts:28` 的单点 `compileJsCallback`（2 条 `new Function` 报错：`@typescript-eslint/no-implied-eval` 与 `obsidianmd/rule-custom-message`，供自定义 JS 规则/触发器使用）与 `src/settings/settingTab.ts:51` 的 1 条声明式设置警告（兼容 `minAppVersion: 1.4.0`）；另 `styles.css:1032` 保留 1 条 CSS `text-decoration` 兼容性提示（非 ESLint 检查项）。禁止重新引入 `DOMParser`、`importNode`、原生 `createElement` 或未公开 Obsidian 配置 API（如 `getConfig` / `setConfig` / `mobileToolbarCommands`）。
+3. **默认真机测试**：代码改动部署后，默认使用 `tools/obs-debug/cli.mjs`（如 `run --all`，或 `gemini-console` 的 `obs_reload` / `obs_run` / `obs_eval` / `obs_shot`，本地 CDP、不抢鼠标、仅限 `TestObsidian`）完成插件热重载与对应功能的真机实测（编辑器改动须跑冒烟/回归剧本并确认不破坏原生输入、缩进、撤销栈与 IME），确认控制台零报错。
 4. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
 
 ## 5. 版本管理与提交规范
@@ -59,7 +63,7 @@
   2. 所有 JSON 配置文件以无 BOM UTF-8 写入，校验 `manifest.json` / `package.json` / `package-lock.json` / `versions.json` 与 Tag 严格一致。
   3. 必须使用 `git push --atomic origin main <version>` 原子推送提交与标签，严禁提前推送升级后的 `manifest.json` 而缺少对应 Release（避免重复 `1.1.2` / `1.2.0` 掉出索引问题）。
   4. 等待 `.github/workflows/release.yml` 构建签章完成（注：目前 Actions 标注 Node.js 20 弃用提示，后续可单独升级 Action 版本），按 [RELEASE.md](RELEASE.md) 补全说明后，在 `community.obsidian.md` 触发 `Check for new releases`，确认 Scorecard `BUILD VERIFICATION: Pass`、`DEPENDENCIES: Pass` 且 `Review` 保持 `Satisfactory` 以上。
-- **提交信息**（按改动范围四选一；`m` 为递增后的 `BUILD_TAG`，`n` 为对应 `PLAN/PLAN_<n>.md` 编号，`q` 为发布版本 `version`；合并多项可写 `n1,n2`）：
+- **提交信息**（按改动范围四选一；`m` 为递增后的 `BUILD_TAG`，`n` 为对应 `PLAN_<nnn>.md` 的 3 位补零编号，如 `101`，`q` 为发布版本 `version`；合并多项可写 `n1,n2`；历史提交使用未补零 `pl_<n>`）：
   - 不涉及插件改动 / 仅写了计划：`pl_n：<一句话变更>`（不递增 `BUILD_TAG`）
   - 涉及插件改动：`m_pl_n：<一句话变更>`
   - 涉及插件改动 + 发布更新：`m_pl_n_q：<一句话变更>`
