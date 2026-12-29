@@ -15,6 +15,10 @@ import {
   VisualMathRuntime,
 } from "../../src/editor/visual/visualMathField";
 import { VisualMathInteractionPlugin } from "../../src/editor/visual/visualMathInteractions";
+import {
+  consumePendingVisualClick,
+  isPendingClickActiveForRegion,
+} from "../../src/editor/visual/visualPendingClick";
 import { VisualProxyAdapter } from "../../src/editor/visual/visualProxyAdapter";
 import { VisualRenderController } from "../../src/editor/visual/visualRenderController";
 import { compileRules } from "../../src/input/ruleCompiler";
@@ -635,5 +639,318 @@ describe("BUG 7 — normalization generation token & domSelectionGuard (VE-13, V
 
     // When proxy is not focused -> ALLOWED
     assert.equal(shouldDropStaleDomSelection(staleStart, activeRegion, false), false);
+  });
+});
+
+describe("PLAN 105 — caret readiness gate, initial flush settling, and pending-click ordering", () => {
+  function makeControlledRenderEnv(opts?: { hasMjx?: boolean; isConnected?: boolean; visible?: boolean }) {
+    let hasMjx = opts?.hasMjx ?? true;
+    let isConnected = opts?.isConnected ?? true;
+    let visible = opts?.visible ?? true;
+    let currentRect = makeFakeDomRect(0, 0, 120, 28);
+    const rafQueue: Array<() => void> = [];
+    const originRect = makeFakeDomRect(0, 0, 700, 48);
+    const win = {
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => undefined,
+      getComputedStyle: () => ({ fontSize: "16px" }),
+    };
+    const mjxEl = {
+      tagName: "MJX-CONTAINER",
+      children: [],
+      hasAttribute: () => false,
+      getBoundingClientRect: () => (visible ? currentRect : makeFakeDomRect(0, 0, 0, 0)),
+      getClientRects: () => (visible ? [currentRect] : []),
+    };
+    const contentEl = {
+      scrollLeft: 0,
+      scrollTop: 0,
+      replaceChildren: () => undefined,
+      querySelector: (sel: string) => {
+        if (sel === "mjx-container") return hasMjx ? mjxEl : null;
+        return null;
+      },
+      querySelectorAll: () => [],
+      // Non-zero width empty block container simulates unrendered `.sl-visual-block > .sl-visual-content`
+      getBoundingClientRect: () =>
+        visible ? (hasMjx ? currentRect : makeFakeDomRect(0, 0, 700, 0)) : makeFakeDomRect(0, 0, 0, 0),
+      getClientRects: () =>
+        visible ? [hasMjx ? currentRect : makeFakeDomRect(0, 0, 700, 0)] : [],
+    } as unknown as HTMLElement;
+
+    const originEl = { getBoundingClientRect: () => originRect } as unknown as HTMLElement;
+    const root = {
+      get isConnected() {
+        return isConnected;
+      },
+      ownerDocument: { defaultView: win },
+    } as unknown as HTMLElement;
+
+    const updates: boolean[] = [];
+    return {
+      host: {
+        root,
+        contentEl,
+        isBlockWidget: true,
+        getOriginEl: () => originEl,
+        getObserveTargets: () => [],
+        onGeometryUpdated: (allowConsumeClick: boolean) => updates.push(allowConsumeClick),
+        onRenderFailed: () => undefined,
+      },
+      setHasMjx: (v: boolean) => {
+        hasMjx = v;
+      },
+      setConnected: (v: boolean) => {
+        isConnected = v;
+      },
+      setVisible: (v: boolean) => {
+        visible = v;
+      },
+      setRect: (r: DOMRect) => {
+        currentRect = r;
+      },
+      flushRaf: () => {
+        const list = rafQueue.splice(0, rafQueue.length);
+        for (const fn of list) fn();
+      },
+      updates,
+    };
+  }
+
+  it("skips measurement when mjx-container is absent even on a non-zero-width empty block container", () => {
+    const env = makeControlledRenderEnv({ hasMjx: false, isConnected: true, visible: true });
+    const ctrl = new VisualRenderController(env.host, {
+      isMathJaxLoaded: () => false,
+      ensureMathJax: () => new Promise<void>(() => undefined),
+      renderTexToElement: () => ({ ok: true, hasError: false, cached: false }),
+      flushFinishRenderMath: () => Promise.resolve(),
+    });
+
+    assert.equal(ctrl.measureGeometryNow(), null);
+    assert.equal(ctrl.getGeometry(), null);
+
+    env.setHasMjx(true);
+    assert.notEqual(ctrl.measureGeometryNow(), null);
+    ctrl.destroy();
+  });
+
+  it("suppresses ResizeObserver relayout until initial uncached flush settles, then allows click consumption on relayout", async () => {
+    const env = makeControlledRenderEnv({ hasMjx: true, isConnected: false, visible: true });
+    let resolveFlush: (() => void) | null = null;
+    const ctrl = new VisualRenderController(env.host, {
+      isMathJaxLoaded: () => true,
+      ensureMathJax: () => Promise.resolve(),
+      renderTexToElement: () => ({ ok: true, hasError: false, cached: false }),
+      flushFinishRenderMath: () =>
+        new Promise<void>((res) => {
+          resolveFlush = res;
+        }),
+    });
+
+    // Render called inside toDOM while disconnected; immediately attached to DOM afterward
+    ctrl.render("x+y", true);
+    env.setConnected(true);
+
+    // Premature ResizeObserver relayout while flush is still pending must be ignored
+    ctrl.scheduleRelayout("full");
+    env.flushRaf();
+    assert.deepEqual(env.updates, []);
+
+    // Once flush completes and scheduleFrame rAF runs, initial settle fires with allowConsumeClick=true
+    resolveFlush!();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    env.flushRaf();
+    assert.deepEqual(env.updates, [true]);
+
+    // Subsequent relayout (e.g. tab returning from display:none) is unlocked and passes allowConsumeClick=true
+    ctrl.scheduleRelayout("full");
+    env.flushRaf();
+    assert.deepEqual(env.updates, [true, true]);
+    ctrl.destroy();
+  });
+
+  it("recovers from background display:none initial settle when tab becomes visible and triggers relayout", async () => {
+    const env = makeControlledRenderEnv({ hasMjx: true, isConnected: false, visible: false });
+    const ctrl = new VisualRenderController(env.host, {
+      isMathJaxLoaded: () => true,
+      ensureMathJax: () => Promise.resolve(),
+      renderTexToElement: () => ({ ok: true, hasError: false, cached: true }),
+      flushFinishRenderMath: () => Promise.resolve(),
+    });
+
+    ctrl.render("x+y", true);
+    env.setConnected(true);
+    env.flushRaf();
+    assert.equal(ctrl.getGeometry(), null);
+    assert.deepEqual(env.updates, [true]);
+
+    // Tab switches to foreground -> ResizeObserver triggers scheduleRelayout -> measures valid geom and allows click consumption
+    env.setVisible(true);
+    ctrl.scheduleRelayout("full");
+    env.flushRaf();
+    assert.notEqual(ctrl.getGeometry(), null);
+    assert.deepEqual(env.updates, [true, true]);
+    ctrl.destroy();
+  });
+
+  it("consumes pending click before positioning caret: dispatches directly on different stop, positions before handle on same stop", () => {
+    const region: MathRegion = {
+      blockFrom: 10,
+      blockTo: 20,
+      contentFrom: 12,
+      contentTo: 18,
+      isBlock: true,
+      isClosed: true,
+    };
+    const stops = [
+      { offset: 0, slotKey: "root", leftMarkers: [], rightMarker: "mjx-sl-id-1" },
+      { offset: 2, slotKey: "root", leftMarkers: ["mjx-sl-id-1"], rightMarker: "mjx-sl-id-2" },
+    ];
+    const geom = {
+      baseFontPx: 16,
+      contentRect: { left: 300, right: 360, top: 16, bottom: 32, width: 60, height: 16, fontPx: 16 },
+      rects: new Map([
+        ["mjx-sl-id-1", { left: 300, right: 320, top: 16, bottom: 32, width: 20, height: 16, fontPx: 16 }],
+        ["mjx-sl-id-2", { left: 340, right: 360, top: 16, bottom: 32, width: 20, height: 16, fontPx: 16 }],
+      ]),
+    };
+    const originRect = makeFakeDomRect(0, 0, 700, 48);
+
+    // Case 1: clicked stop differs from initial caretStopIdx (0 -> 1)
+    {
+      const runtime = makeRuntime();
+      const events: string[] = [];
+      let pendingAtDispatch: boolean | null = null;
+      const fakeView = {
+        dispatch: (spec: TransactionSpec) => {
+          pendingAtDispatch = isPendingClickActiveForRegion(
+            runtime.getPendingClick(fakeView),
+            Date.now(),
+            region.blockFrom
+          );
+          const sel = spec.selection as { anchor: number };
+          events.push(`dispatch:${sel.anchor}`);
+        },
+      } as unknown as EditorView;
+
+      runtime.setPendingClick(fakeView, {
+        clientX: 335,
+        clientY: 24,
+        at: Date.now(),
+        regionBlockFrom: region.blockFrom,
+        pointerDown: true,
+      });
+
+      const outcome = consumePendingVisualClick({
+        view: fakeView,
+        runtime,
+        region,
+        stops,
+        caretStopIdx: 0,
+        geom,
+        getOriginRect: () => originRect,
+        positionCaret: () => events.push("positionCaret"),
+        revealTouchCaretHandle: () => events.push("revealHandle"),
+        startMouseDrag: (anchorRel) => events.push(`startDrag:${anchorRel}`),
+      });
+
+      assert.equal(outcome, "resolved");
+      assert.equal(pendingAtDispatch, false);
+      assert.deepEqual(events, ["dispatch:14", "startDrag:2"]);
+    }
+
+    // Case 2: clicked stop matches initial caretStopIdx (0 === 0) on mobile -> positions caret BEFORE revealing handle
+    {
+      const runtime = new VisualMathRuntime({
+        isEnabled: () => true,
+        bridgeConfig: {
+          ...makeRuntime().bridgeConfig,
+          isMobile: true,
+        },
+      });
+      const events: string[] = [];
+      const fakeView = {
+        dispatch: () => events.push("dispatch"),
+      } as unknown as EditorView;
+
+      runtime.setPendingClick(fakeView, {
+        clientX: 300,
+        clientY: 24,
+        at: Date.now(),
+        regionBlockFrom: region.blockFrom,
+        pointerDown: false,
+      });
+
+      const outcome = consumePendingVisualClick({
+        view: fakeView,
+        runtime,
+        region,
+        stops,
+        caretStopIdx: 0,
+        geom,
+        getOriginRect: () => originRect,
+        positionCaret: () => events.push("positionCaret"),
+        revealTouchCaretHandle: () => events.push("revealHandle"),
+        startMouseDrag: () => events.push("startDrag"),
+      });
+
+      assert.equal(outcome, "resolved");
+      assert.deepEqual(events, ["positionCaret", "revealHandle"]);
+    }
+
+    // Case 3: missing geom defers without clearing; stale/mismatched click discards and falls back
+    {
+      const runtime = makeRuntime();
+      const fakeView = { dispatch: () => undefined } as unknown as EditorView;
+      runtime.setPendingClick(fakeView, {
+        clientX: 335,
+        clientY: 24,
+        at: Date.now(),
+        regionBlockFrom: region.blockFrom,
+        pointerDown: false,
+      });
+
+      const deferred = consumePendingVisualClick({
+        view: fakeView,
+        runtime,
+        region,
+        stops,
+        caretStopIdx: 0,
+        geom: null,
+        getOriginRect: () => originRect,
+        positionCaret: () => undefined,
+        revealTouchCaretHandle: () => undefined,
+        startMouseDrag: () => undefined,
+      });
+      assert.equal(deferred, "deferred");
+      assert.notEqual(runtime.getPendingClick(fakeView), null);
+
+      runtime.setPendingClick(fakeView, {
+        clientX: 335,
+        clientY: 24,
+        at: Date.now() - 10_000,
+        regionBlockFrom: region.blockFrom,
+        pointerDown: false,
+      });
+      const fallback = consumePendingVisualClick({
+        view: fakeView,
+        runtime,
+        region,
+        stops,
+        caretStopIdx: 0,
+        geom,
+        getOriginRect: () => originRect,
+        positionCaret: () => undefined,
+        revealTouchCaretHandle: () => undefined,
+        startMouseDrag: () => undefined,
+      });
+      assert.equal(fallback, "fallback");
+      assert.equal(runtime.getPendingClick(fakeView), null);
+    }
   });
 });

@@ -4,7 +4,11 @@ import { computeCaretRect } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
 import { createVisualActionCallbacks, showVisualContextMenu } from "./visualActionMenu";
 import { VisualActionPill } from "./visualActionPill";
-import { consumePendingVisualClick } from "./visualBoundaryEntry";
+import {
+  consumePendingVisualClick,
+  isPendingClickActiveForRegion,
+  PendingClickConsumeOutcome,
+} from "./visualPendingClick";
 import { handoffVisualFocusOnDestroy } from "./visualEditorFocusBridge";
 import { VisualActiveContext, VisualEditSession } from "./visualEditSession";
 import type { VisualActiveSessionHandle, VisualMathWidgetData } from "./visualMathWidget";
@@ -59,8 +63,8 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       requestActionPillRefresh: () => this.overlay.requestActionPillRefresh(),
       returnFocusToEditor: () => this.returnFocusToEditor(),
     });
-    this.actionPill = new VisualActionPill(doc, this.root, actionCallbacks, (node) =>
-      this.overlay.isHandleNode(node)
+    this.actionPill = new VisualActionPill(doc, this.root, actionCallbacks, (n) =>
+      this.overlay.isHandleNode(n)
     );
 
     const bridgeConfig = data.runtime.bridgeConfig;
@@ -75,12 +79,9 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       ensureGeometry: () => this.renderer.ensureGeometry(),
       focusProxy: () => this.focusProxy(),
       markWantsFocus: () => this.data.runtime.setWantsFocus(this.view, true),
-      openContextMenu: (ev, hasSelection) => {
-        showVisualContextMenu(ev, hasSelection, actionCallbacks);
-      },
-      showActionPill: (anchor, hasSelection) => this.actionPill.show(anchor, hasSelection),
-      repositionActionPill: (anchor, hasSelection) =>
-        this.actionPill.reposition(anchor, hasSelection),
+      openContextMenu: (ev, hasSel) => showVisualContextMenu(ev, hasSel, actionCallbacks),
+      showActionPill: (anchor, hasSel) => this.actionPill.show(anchor, hasSel),
+      repositionActionPill: (anchor, hasSel) => this.actionPill.reposition(anchor, hasSel),
       hideActionPill: () => this.actionPill.hide(),
       isActionPillVisible: () => this.actionPill.isVisible(),
     });
@@ -109,21 +110,18 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       getOriginEl: () => this.overlay.layerEl,
       getObserveTargets: () => [this.root, this.view.contentDOM, this.view.scrollDOM],
       onGeometryUpdated: (allowConsumeClick) => {
+        if (allowConsumeClick) {
+          if (this.consumePendingClickIfAny() !== "fallback") return;
+        } else if (this.hasPendingClickForRegion()) {
+          return;
+        }
         this.positionCaretAndProxy();
-        if (allowConsumeClick) this.consumePendingClickIfAny();
       },
-      onRenderFailed: () => {
-        this.data.runtime.enterSourceMode(this.view, this.data.region);
-      },
+      onRenderFailed: () => this.data.runtime.enterSourceMode(this.view, this.data.region),
     });
 
-    if (!this.isBlockWidget) {
-      this.root.appendChild(this.overlay.frameLayerEl);
-    }
-    this.root.appendChild(this.overlay.layerEl);
-    this.root.appendChild(this.contentEl);
-    this.root.appendChild(this.caretEl);
-    this.root.appendChild(this.proxy.element);
+    if (!this.isBlockWidget) this.root.appendChild(this.overlay.frameLayerEl);
+    this.root.append(this.overlay.layerEl, this.contentEl, this.caretEl, this.proxy.element);
     this.overlay.mountHandles();
 
     this.data.runtime.registerSession(this.view, this);
@@ -133,10 +131,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   }
 
   canReuseFor(next: VisualMathWidgetData, prevBlockFrom: number): boolean {
-    return (
-      this.isBlockWidget === next.isBlockWidget &&
-      prevBlockFrom === next.region.blockFrom
-    );
+    return this.isBlockWidget === next.isBlockWidget && prevBlockFrom === next.region.blockFrom;
   }
 
   update(nextData: VisualMathWidgetData, view: EditorView): void {
@@ -154,7 +149,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
 
     if (!this.renderer.hasSameRender(nextData.annotatedTex, nextData.region.isBlock)) {
       this.renderer.render(nextData.annotatedTex, nextData.region.isBlock);
-    } else {
+    } else if (!this.hasPendingClickForRegion()) {
       this.positionCaretAndProxy();
     }
 
@@ -198,19 +193,11 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   }
 
   private activeContext(): VisualActiveContext {
-    return {
-      region: this.data.region,
-      source: this.data.source,
-      stops: this.data.stops,
-    };
+    return { region: this.data.region, source: this.data.source, stops: this.data.stops };
   }
 
   private createEditSession(): VisualEditSession {
-    return new VisualEditSession(
-      this.view,
-      this.activeContext(),
-      this.data.runtime.bridgeConfig
-    );
+    return new VisualEditSession(this.view, this.activeContext(), this.data.runtime.bridgeConfig);
   }
 
   private returnFocusToEditor(): void {
@@ -226,6 +213,14 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
     queueMicrotask(() => {
       if (!this.destroyed && !isVimCommandModeView(this.view)) this.proxy.focus();
     });
+  }
+
+  private hasPendingClickForRegion(): boolean {
+    return isPendingClickActiveForRegion(
+      this.data.runtime.getPendingClick(this.view),
+      Date.now(),
+      this.data.region.blockFrom
+    );
   }
 
   private positionCaretAndProxy(): void {
@@ -247,20 +242,19 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
     this.caretEl.style.setProperty("--sl-caret-y", `${rect.top}px`);
     this.caretEl.style.setProperty("--sl-caret-h", `${rect.height}px`);
     this.caretEl.style.setProperty("--sl-caret-w", `${rect.width}px`);
+    this.caretEl.classList.add("is-positioned");
     this.proxy.positionAt(rect);
     this.overlay.syncVisual(rect, geom);
 
-    if (selection) {
-      this.caretEl.classList.remove("sl-caret-blink");
-    } else {
-      this.caretEl.classList.remove("sl-caret-blink");
+    this.caretEl.classList.remove("sl-caret-blink");
+    if (!selection) {
       void this.caretEl.offsetWidth;
       this.caretEl.classList.add("sl-caret-blink");
     }
   }
 
-  private consumePendingClickIfAny(): void {
-    consumePendingVisualClick({
+  private consumePendingClickIfAny(): PendingClickConsumeOutcome {
+    return consumePendingVisualClick({
       view: this.view,
       runtime: this.data.runtime,
       region: this.data.region,
@@ -268,6 +262,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       caretStopIdx: this.data.caretStopIdx,
       geom: this.renderer.getGeometry(),
       getOriginRect: () => this.overlay.getOriginRect(),
+      positionCaret: () => this.positionCaretAndProxy(),
       revealTouchCaretHandle: () => this.overlay.revealTouchCaretHandle(),
       startMouseDrag: (anchorRel, downX, downY, dragX, dragY) =>
         this.overlay.startMouseDrag(anchorRel, downX, downY, dragX, dragY),

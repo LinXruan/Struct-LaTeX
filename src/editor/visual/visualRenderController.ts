@@ -56,6 +56,7 @@ export class VisualRenderController {
   private relayoutRafId: number | null = null;
   private pendingRelayout: "scroll" | "full" | null = null;
   private renderSeq = 0;
+  private hasSettledOnce = false;
   private destroyed = false;
 
   constructor(
@@ -86,8 +87,8 @@ export class VisualRenderController {
 
   measureGeometryNow(): MeasuredGeometry | null {
     this.cancelScheduledRelayout();
-    const mjxEl = this.host.contentEl.querySelector("mjx-container") ?? this.host.contentEl;
-    if (isHiddenZeroLayout(this.host.contentEl) || isHiddenZeroLayout(mjxEl)) {
+    const mjxEl = this.host.contentEl.querySelector("mjx-container");
+    if (!mjxEl || isHiddenZeroLayout(this.host.contentEl) || isHiddenZeroLayout(mjxEl)) {
       return this.geom;
     }
     this.measuredScroll = {
@@ -104,7 +105,7 @@ export class VisualRenderController {
   }
 
   scheduleRelayout(kind: "scroll" | "full"): void {
-    if (this.destroyed || !this.host.root.isConnected) return;
+    if (this.destroyed || !this.host.root.isConnected || !this.hasSettledOnce) return;
     if (this.pendingRelayout === "full") return;
     this.pendingRelayout = kind;
     if (this.relayoutRafId !== null) return;
@@ -118,7 +119,7 @@ export class VisualRenderController {
       } else {
         this.measureGeometryNow();
       }
-      this.host.onGeometryUpdated(false);
+      this.host.onGeometryUpdated(true);
     });
   }
 
@@ -150,7 +151,11 @@ export class VisualRenderController {
       if (this.host.root.isConnected) finalizeMeasure(false);
       const scheduleFrame = (): void => {
         if (!isCurrent()) return;
-        this.getWindow().requestAnimationFrame(() => finalizeMeasure(true));
+        this.getWindow().requestAnimationFrame(() => {
+          if (!isCurrent()) return;
+          this.hasSettledOnce = true;
+          finalizeMeasure(true);
+        });
       };
       if (!res.cached) {
         void this.mathJax

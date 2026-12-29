@@ -3,16 +3,13 @@ import { EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { MathTree } from "../../parser/types";
 import { planBracelessScriptNormalization } from "../../visual/bracelessNormalizer";
-import { CaretStop, collectCaretStops } from "../../visual/caretModel";
+import { collectCaretStops } from "../../visual/caretModel";
 import { resolveEffectiveNormalizationOptions } from "../../visual/mathNormalizer";
 import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { canPromoteBlockMathToVisual, planEditorMathNormalization } from "../mathNormalization";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { isVimCommandModeView } from "../vimMode";
-import { hitTestCaretStop } from "./caretGeometry";
-import { MeasuredGeometry } from "./geometryMap";
-import { resolvePendingClickDisposition } from "./selectionGeometry";
 import type {
   VisualFieldValue,
   VisualMathExtensionOptions,
@@ -280,72 +277,5 @@ export class VisualNormalizationScheduler {
         userEvent: mergedFromDocChange ? "input.type" : "struct-latex.normalize",
       });
     });
-  }
-}
-
-export interface PendingClickConsumerHost {
-  view: EditorView;
-  runtime: Pick<VisualMathRuntime, "getPendingClick" | "clearPendingClick" | "bridgeConfig">;
-  region: MathRegion;
-  stops: readonly CaretStop[];
-  caretStopIdx: number;
-  geom: MeasuredGeometry | null;
-  getOriginRect: () => DOMRect;
-  revealTouchCaretHandle: () => void;
-  startMouseDrag: (
-    anchorRel: number,
-    downX: number,
-    downY: number,
-    dragX?: number,
-    dragY?: number
-  ) => void;
-}
-
-/**
- * Resolves and consumes a deferred click-to-enter coordinate once widget geometry is ready,
- * placing the caret at the hit stop and handing off to mobile handles or mouse drag.
- */
-export function consumePendingVisualClick(host: PendingClickConsumerHost): void {
-  const pending = host.runtime.getPendingClick(host.view);
-  if (!pending) return;
-
-  const disposition = resolvePendingClickDisposition(
-    pending,
-    Date.now(),
-    host.region.blockFrom,
-    host.geom !== null
-  );
-  if (disposition === "defer") return;
-  host.runtime.clearPendingClick(host.view);
-  if (disposition === "discard" || !host.geom) return;
-
-  const idx = hitTestCaretStop(
-    host.stops,
-    host.geom,
-    host.getOriginRect(),
-    pending.clientX,
-    pending.clientY
-  );
-  if (idx < 0) return;
-
-  const stop = host.stops[idx];
-  if (idx !== host.caretStopIdx) {
-    host.view.dispatch({
-      selection: { anchor: host.region.contentFrom + stop.offset },
-      scrollIntoView: true,
-      userEvent: "select.struct-latex",
-    });
-  }
-
-  if (host.runtime.bridgeConfig.isMobile) {
-    host.revealTouchCaretHandle();
-  } else if (pending.pointerDown) {
-    host.startMouseDrag(
-      stop.offset,
-      pending.clientX,
-      pending.clientY,
-      pending.dragClientX,
-      pending.dragClientY
-    );
   }
 }

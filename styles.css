@@ -1471,19 +1471,12 @@ body.struct-latex-is-dragging * {
   border-radius: 1px;
 }
 
-.sl-visual-math.is-focused .sl-visual-caret {
+.sl-visual-math.is-focused:not(.has-selection) .sl-visual-caret.is-positioned {
   opacity: 1;
 }
 
-.sl-visual-math.is-focused .sl-visual-caret.sl-caret-blink {
+.sl-visual-math.is-focused:not(.has-selection) .sl-visual-caret.is-positioned.sl-caret-blink {
   animation: sl-visual-caret-blink 1.05s steps(1, end) infinite;
-}
-
-.sl-visual-math.has-selection .sl-visual-caret,
-.sl-visual-math.is-focused.has-selection .sl-visual-caret,
-.sl-visual-math.is-focused.has-selection .sl-visual-caret.sl-caret-blink {
-  opacity: 0;
-  animation: none;
 }
 
 @keyframes sl-visual-caret-blink {

@@ -2,7 +2,6 @@ import { CaretStop, findCaretStopIndex } from "../../visual/caretModel";
 import { VisualSelectionRun } from "../../visual/selectionOps";
 import { computeCaretRect } from "./caretGeometry";
 import { CaretRect, MeasuredGeometry, RelativeRect, Scale2D } from "./geometryMap";
-import type { PendingClickCoords } from "./visualMathWidget";
 
 export interface SelectionVisualRect {
   left: number;
@@ -440,28 +439,4 @@ export function isPointInSelectionOverlay(
     }
   }
   return false;
-}
-
-export type PendingClickDisposition = "defer" | "discard" | "consume";
-
-const PENDING_CLICK_MAX_AGE_MS = 5000;
-
-/**
- * Decides whether a pending click-to-enter handoff should wait for geometry (`"defer"`),
- * be dropped as stale or scoped to another formula (`"discard"`), or be consumed (`"consume"`).
- */
-export function resolvePendingClickDisposition(
-  pending: Pick<PendingClickCoords, "at" | "pointerDown" | "regionBlockFrom">,
-  now: number,
-  regionBlockFrom: number,
-  hasGeom: boolean
-): PendingClickDisposition {
-  if (!hasGeom) return "defer";
-  if (pending.regionBlockFrom !== undefined && pending.regionBlockFrom !== regionBlockFrom) {
-    return "discard";
-  }
-  if (!pending.pointerDown && now - pending.at > PENDING_CLICK_MAX_AGE_MS) {
-    return "discard";
-  }
-  return "consume";
 }

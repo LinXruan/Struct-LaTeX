@@ -19,8 +19,11 @@ import {
   computeSelectionOverlay,
   isPointInSelectionOverlay,
   resolveNonOverlappingRowRects,
-  resolvePendingClickDisposition,
 } from "../../src/editor/visual/selectionGeometry";
+import {
+  isPendingClickActiveForRegion,
+  resolvePendingClickDisposition,
+} from "../../src/editor/visual/visualPendingClick";
 import { buildMathTree } from "../../src/parser/builder";
 import { CaretStop, collectCaretStops } from "../../src/visual/caretModel";
 import { collectSelectedVisualRuns } from "../../src/visual/selectionOps";
@@ -611,6 +614,25 @@ test("resolvePendingClickDisposition defers without geometry, discards stale/mis
   assert.equal(
     resolvePendingClickDisposition({ at: 1000, pointerDown: false }, 4500, 10, true),
     "consume"
+  );
+
+  // Single-source active-click predicate
+  assert.equal(isPendingClickActiveForRegion(null, 2000, 10), false);
+  assert.equal(
+    isPendingClickActiveForRegion({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 2000, 10),
+    true
+  );
+  assert.equal(
+    isPendingClickActiveForRegion({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 2000, 25),
+    false
+  );
+  assert.equal(
+    isPendingClickActiveForRegion({ at: 1000, regionBlockFrom: 10, pointerDown: false }, 6001, 10),
+    false
+  );
+  assert.equal(
+    isPendingClickActiveForRegion({ at: 1000, regionBlockFrom: 10, pointerDown: true }, 9000, 10),
+    true
   );
 });
 
