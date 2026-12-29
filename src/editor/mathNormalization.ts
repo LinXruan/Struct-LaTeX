@@ -19,6 +19,7 @@ import {
 } from "./mathRegion";
 import { isStandaloneBlockMath } from "./visual/visualNavigation";
 import { isVisualMathActive } from "./visual/visualRegionLocator";
+import { isVimCommandModeView, setVimModeEffect } from "./vimMode";
 
 export interface MathNormalizationExtensionOptions {
   getConfig: () => MathNormalizationConfig;
@@ -175,13 +176,23 @@ export class MathNormalizationPlugin {
     view: EditorView,
     private readonly options: MathNormalizationExtensionOptions
   ) {
-    this.lastRegionBlockFrom = resolveEnclosingClosedRegion(view.state)?.blockFrom ?? null;
+    this.lastRegionBlockFrom = isVimCommandModeView(view)
+      ? null
+      : (resolveEnclosingClosedRegion(view.state)?.blockFrom ?? null);
   }
 
   update(update: ViewUpdate): void {
     const { state, view } = update;
+    if (isVimCommandModeView(view)) {
+      this.lastRegionBlockFrom = null;
+      this.seq++;
+      return;
+    }
     const isHistoryNav = update.transactions.some(
       (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
+    );
+    const didVimModeChange = update.transactions.some((tr) =>
+      tr.effects.some((e) => e.is(setVimModeEffect))
     );
 
     if (update.docChanged && this.lastRegionBlockFrom !== null) {
@@ -197,7 +208,7 @@ export class MathNormalizationPlugin {
       this.seq++;
       return;
     }
-    if (!update.selectionSet || state.readOnly || view.composing) return;
+    if ((!update.selectionSet && !didVimModeChange) || state.readOnly || view.composing) return;
     if (!curRegion || curBlockFrom === prevBlockFrom) return;
     if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return;
 
@@ -228,7 +239,14 @@ export class MathNormalizationPlugin {
 
     queueMicrotask(() => {
       if (this.destroyed || token !== this.seq) return;
-      if (!view.dom.isConnected || view.state.readOnly || view.composing) return;
+      if (
+        !view.dom.isConnected ||
+        view.state.readOnly ||
+        view.composing ||
+        isVimCommandModeView(view)
+      ) {
+        return;
+      }
       if (view.state.selection.ranges.length !== 1 || !view.state.selection.main.empty) return;
 
       const liveRegion = resolveEnclosingClosedRegion(view.state);

@@ -30,6 +30,7 @@ import {
 import { isImeComposingEvent } from "./editorRefresh";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isExcludedMarkdownRegion } from "./mathRegion";
 import { extractComposeCommit, isComposeStateStillValid } from "./mathTriggerRunner";
+import { isVimCommandModeView } from "./vimMode";
 
 const CHORD_TIMEOUT_MS = 1200;
 
@@ -327,6 +328,7 @@ export function tryExecuteSmartInputKeydown(
     !provider.isEnabled() ||
     state.readOnly ||
     isImeComposingEvent(event, view) ||
+    isVimCommandModeView(view) ||
     state.selection.ranges.length > 1 ||
     !sel.empty
   ) {
@@ -436,7 +438,7 @@ export function tryExecuteSmartInputKeydown(
 }
 
 function handleComposeCommitUpdate(update: ViewUpdate, provider: SmartInputProvider): void {
-  if (!provider.isEnabled()) return;
+  if (!provider.isEnabled() || isVimCommandModeView(update.view)) return;
   const commit = extractComposeCommit(update);
   if (!commit) return;
 
@@ -493,7 +495,7 @@ export function createSmartInputKeydownExtension(provider: SmartInputProvider): 
 export function createSmartInputTextExtension(provider: SmartInputProvider): Extension {
   const inputExt = Prec.highest(
     EditorView.inputHandler.of((view, from, to, text) => {
-      if (from !== to) return false;
+      if (from !== to || isVimCommandModeView(view)) return false;
       return tryExecuteSmartInputText(view, from, text, provider);
     })
   );

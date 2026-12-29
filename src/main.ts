@@ -32,6 +32,7 @@ import {
   SmartInputProvider,
 } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
+import { createVimModeExtension } from "./editor/vimMode";
 import {
   VISUAL_PROXY_CLASS,
   VisualKeymapScopeManager,
@@ -186,6 +187,7 @@ export default class StructLatexPlugin extends Plugin {
 
     this.editorExtensions.push(
       this.liveViews.extension,
+      createVimModeExtension(),
       emptyInlinePairField,
       createSmartInputKeydownExtension(smartInputProvider),
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),

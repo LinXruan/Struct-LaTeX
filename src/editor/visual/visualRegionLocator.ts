@@ -239,6 +239,34 @@ export function resolveSourceEntryPos(doc: Text, region: MathRegion): number {
 }
 
 /**
+ * Returns true when `relPos` aligns cleanly with a visual `CaretStop` for freshly activating
+ * a `VisualMathWidget` (e.g. switching from Vim Normal mode to Insert mode inside a formula):
+ * `relPos` must fall within at least one stop's equivalence interval `[rangeFrom, rangeTo]`
+ * without crossing a line break between `relPos` and `stop.offset` (excluding interiors of
+ * indivisible command/raw tokens like `\alp|ha` or `\begin{b|matrix}` and outer delimiter
+ * lines like `$$|\n...\n$$` or `\n|$$`).
+ */
+export function isVisualCaretAlignedForEntry(
+  source: string,
+  stops: readonly { offset: number; rangeFrom?: number; rangeTo?: number }[],
+  relPos: number
+): boolean {
+  for (let i = 0; i < stops.length; i++) {
+    const stop = stops[i];
+    const lo = stop.rangeFrom ?? stop.offset;
+    const hi = stop.rangeTo ?? stop.offset;
+    if (relPos < lo || relPos > hi) continue;
+    const sliceFrom = Math.min(relPos, stop.offset);
+    const sliceTo = Math.max(relPos, stop.offset);
+    const between = source.slice(sliceFrom, sliceTo);
+    if (!between.includes("\n") && !between.includes("\r")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolves the target block `MathRegion` when clicking Obsidian's `.edit-block-button` (`</>`),
  * ignoring non-math embed edit buttons (such as callouts or code blocks).
  */

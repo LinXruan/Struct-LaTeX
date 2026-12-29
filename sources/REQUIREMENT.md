@@ -133,5 +133,5 @@
 
 ### 5.2 质量、性能与安全约束
 - **性能**：纯解析层零 Obsidian/DOM 依赖；单次触发局部解析 `< 1 ms`，连续按键命中缓存近零开销。
-- **安全**：`readOnly`、`view.composing`（IME 合成态）、多光标、非空选区一律放行原生；仅依赖 `obsidian` / `@codemirror/*` / `@lezer/*` 外部运行库，兼容桌面端与移动端。
+- **安全**：`readOnly`、`view.composing`（IME 合成态）、Vim 非插入态（Normal / Visual / Replace / `<C-o>`）、多光标、非空选区一律放行原生；所见即所得在 Vim 插入态激活并桥接 `Escape` / `Ctrl+[` / 空选区 `Ctrl+C` 退回普通态；仅依赖 `obsidian` / `@codemirror/*` / `@lezer/*` 外部运行库，兼容桌面端与移动端。
 - **可扩展性（规划中）**：设置页支持开关各功能模块、自定义跳转键与触发规则、切换 Unicode / 标准 LaTeX 风格，并支持热更新。

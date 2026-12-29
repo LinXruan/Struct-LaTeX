@@ -5,6 +5,11 @@ import { findCaretStopIndex } from "../../visual/caretModel";
 import { isImeComposingEvent } from "../editorRefresh";
 import { tryExecuteSmartInputKeydown } from "../smartInput";
 import { executeSmartJump } from "../smartJump";
+import {
+  isVimInsertExitKeyEvent,
+  resolveEffectiveVimMode,
+  tryExitVimInsertFromVisualProxy,
+} from "../vimMode";
 import { MeasuredGeometry } from "./geometryMap";
 import {
   VisualActiveContext,
@@ -248,7 +253,10 @@ export class VisualKeyboardController {
       this.session.insertEnter();
       return true;
     }
-    if (event.key === "Escape") {
+    if (
+      event.key === "Escape" ||
+      (resolveEffectiveVimMode(this.view) === "insert" && isVimInsertExitKeyEvent(event))
+    ) {
       this.consume(event);
       this.navigator.dispatchCursor(sel.head);
       return true;
@@ -298,6 +306,10 @@ export class VisualKeyboardController {
     // SmartInput (hotkey / chord / confirm key) takes precedence over structural jump
     // when a rule matches the current context; unmatched keys fall through to jump/backspace.
     if (tryExecuteSmartInputKeydown(event, this.view, this.config.smartInput)) {
+      return true;
+    }
+
+    if (tryExitVimInsertFromVisualProxy(event, this.view, this.returnFocus)) {
       return true;
     }
 

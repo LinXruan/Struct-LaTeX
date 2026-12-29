@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { isVimCommandModeView } from "../vimMode";
 import { computeCaretRect } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
 import { createVisualActionCallbacks, showVisualContextMenu } from "./visualActionMenu";
@@ -219,10 +220,11 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   }
 
   private focusProxyIfWanted(): void {
+    if (isVimCommandModeView(this.view)) return;
     const shouldFocus = this.view.hasFocus || this.data.runtime.getWantsFocus(this.view);
     if (!shouldFocus) return;
     queueMicrotask(() => {
-      if (!this.destroyed) this.proxy.focus();
+      if (!this.destroyed && !isVimCommandModeView(this.view)) this.proxy.focus();
     });
   }
 

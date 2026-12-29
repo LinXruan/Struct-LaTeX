@@ -9,6 +9,7 @@ import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { canPromoteBlockMathToVisual, planEditorMathNormalization } from "../mathNormalization";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import { isVimCommandModeView } from "../vimMode";
 import { hitTestCaretStop } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
 import { resolvePendingClickDisposition } from "./selectionGeometry";
@@ -132,6 +133,7 @@ export function createBoundaryArrowExtension(
 
         const { state } = view;
         if (state.readOnly || view.composing || event.isComposing) return false;
+        if (isVimCommandModeView(view)) return false;
         if (!state.field(editorLivePreviewField, false)) return false;
         if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
         const fieldVal = state.field(visualField, false);

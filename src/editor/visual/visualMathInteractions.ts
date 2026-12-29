@@ -3,6 +3,7 @@ import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { ensureMathJax } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import { isVimCommandModeView } from "../vimMode";
 import {
   enterVisualRegionAtBoundary,
   isVisualEntryEligibleRegion,
@@ -177,6 +178,7 @@ export class VisualMathInteractionPlugin {
     if (target.closest(".sl-visual-math") || target.closest(".edit-block-button")) {
       return;
     }
+    if (isVimCommandModeView(this.view)) return;
 
     const mathEl = target.closest(".cm-callout")
       ? null
@@ -252,7 +254,7 @@ export class VisualMathInteractionPlugin {
    */
   private syncProxyFocus(view: EditorView): void {
     const val = view.state.field(this.visualField, false);
-    if (!val?.active || view.state.readOnly) return;
+    if (!val?.active || view.state.readOnly || isVimCommandModeView(view)) return;
     if (view.dom.ownerDocument.activeElement !== view.contentDOM) return;
     if (this.runtime.focusActiveProxy(view)) {
       this.runtime.setWantsFocus(view, true);

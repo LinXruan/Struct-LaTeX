@@ -18,6 +18,7 @@ import {
   runMathInputTriggers,
   runPostCommitMathTriggers,
 } from "./mathTriggerRunner";
+import { isVimCommandModeView } from "./vimMode";
 
 export { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 
@@ -191,13 +192,19 @@ export function createSmartBackspaceExtension(options: SmartBackspaceOptions = {
 
   const inputTriggerExt = Prec.highest(
     EditorView.inputHandler.of((view, from, to, text) => {
-      if (from !== to) return false;
+      if (from !== to || isVimCommandModeView(view)) return false;
       return tryExecuteSmartBackspaceTrigger(view, from, text, options);
     })
   );
 
   const composeFallbackExt = EditorView.updateListener.of((update) => {
-    if (!isEnabled() || (options.getTriggerRules?.() ?? []).length === 0) return;
+    if (
+      !isEnabled() ||
+      isVimCommandModeView(update.view) ||
+      (options.getTriggerRules?.() ?? []).length === 0
+    ) {
+      return;
+    }
     const commit = extractComposeCommit(update);
     if (!commit) return;
 

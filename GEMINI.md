@@ -30,10 +30,10 @@
   - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
   - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `visualProjection` / `renderTexBuilder` / `mathNormalizer` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
   - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
-  - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `blockMathContainer` / `emptyInlineMathField` / `editorRefresh` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `mathNormalization` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `mathJaxCacheCore` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、被动护盾、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式经 `visualRegionLocator` 降级源码或按自动规范化开关晋升）。
+  - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `blockMathContainer` / `emptyInlineMathField` / `editorRefresh` / `vimMode` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `mathNormalization` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `mathJaxCacheCore` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、被动护盾、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式经 `visualRegionLocator` 降级源码或按自动规范化开关晋升，Vim 非插入态自动让权源码并在插入态桥接 `Esc`/`Ctrl+[`/`Ctrl+C` 退回普通态）。
   - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈与 `mobileTransition`、通用/跳转/输入/可视化数学/自动规范化/关于等分页、规则与触发器存储/列表/编辑/筛选/`pointerDrag` 拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `storeUtils` / `colorMath` / `mathPreview` 等）。
   - `src/main.ts` 为插件入口、`styles.css` 为样式表。
-  - `tests/` & `scripts/run-tests.mjs`：自动化单测（递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`，辅助夹具位于 `tests/helpers/`，当前共 44 个单测文件）。
+  - `tests/` & `scripts/run-tests.mjs`：自动化单测（递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`，辅助夹具位于 `tests/helpers/`，当前共 45 个单测文件）。
   - `tools/`：受控调试与部署工具链——`deploy_pc.bat`、`gemini-console/`（桥接控制台 v2.9）、`obs-debug/`（本地 CDP 与 `scenarios/` 下 4 份回归剧本：`smoke` / `editing-core` / `extreme-containers` / `visual-math`）；修改工具链时另跑 `node --test tools/gemini-console/console.test.mjs tools/obs-debug/obs-debug.test.mjs`。
   - 常用命令：`npm run typecheck`、`npm test`、`npm run lint`、`npm run build`、`npm run dev`。
 
@@ -41,7 +41,7 @@
 
 - **纯粹对象与零特例原则**：一切构建在统一对象模型（`BracketObject` / `WordObject` / `AtomObject`）、统一空白模型（空格与换行同归 `whitespace` 并跟随前实体/括号开界，`\text{}` 文本槽除外）与单向星形并联依赖之上；优先精简抽象，拒绝局部特判补丁。
 - **分层解耦**：数学区域判定、词法分词、结构栈/树、查询解析与 CM6 交互按职责分层，纯解析逻辑不耦合 Obsidian/DOM，按不可变 `state.doc` 缓存（`WeakMap<Text, ...>`）。
-- **数学区与编辑器安全**：复用 CM6 `syntaxTree(state)` 判定数学模式，禁止全局奇偶 `$$` 扫描；`readOnly`、IME 合成态（`view.composing` / `isComposing`）、多光标或非空选区一律放行返回 `false`；文档修改以单步原子事务提交（`isolateHistory.of("full")` + 专属 `userEvent`），纯光标移动不污染撤销栈。
+- **数学区与编辑器安全**：复用 CM6 `syntaxTree(state)` 判定数学模式，禁止全局奇偶 `$$` 扫描；`readOnly`、IME 合成态（`view.composing` / `isComposing`）、Vim 非插入态（Normal / Visual / Replace / `<C-o>`）、多光标或非空选区一律放行返回 `false`；文档修改以单步原子事务提交（`isolateHistory.of("full")` + 专属 `userEvent`），纯光标移动不污染撤销栈。
 - **删除优先**：重构必须删除被取代的文件、字段与分支，不保留 `_old` / `_v2` / 兼容壳，删除后全库搜索确认无残留。
 - **规模控制**：单文件目标 ≤300 行、单函数目标 ≤120 行，超长逻辑优先按职责拆分模块。
 - **语言约定**：代码与注释用英文，用户可见文案与项目文档用中文。

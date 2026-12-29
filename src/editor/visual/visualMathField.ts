@@ -6,6 +6,7 @@ import { collectCaretStops, findCaretStopIndex } from "../../visual/caretModel";
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { didSyntaxTreeChange } from "../editorRefresh";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import { getVimMode, isVimCommandModeState } from "../vimMode";
 import {
   BuiltWidgetDecoration,
   collectPassiveShieldDecorations,
@@ -28,6 +29,7 @@ import { isStandaloneBlockMath } from "./visualNavigation";
 import {
   findActiveVisualRegion,
   isSelectionInsideSourceRange,
+  isVisualCaretAlignedForEntry,
   mapVisualSourceRange,
   visualMathActiveFacet,
   VisualSourceRange,
@@ -49,6 +51,7 @@ export interface VisualFieldValue {
   hasBlockWidget: boolean;
   region: MathRegion | null;
   sourceRange: VisualSourceRange | null;
+  sourceRangeExplicit?: boolean;
   shieldedRanges: readonly VisualSourceRange[];
   passiveHoldRanges: readonly VisualSourceRange[];
 }
@@ -67,7 +70,8 @@ function buildActiveRegionDecoration(
   state: EditorState,
   region: MathRegion,
   options: VisualMathExtensionOptions,
-  runtime: VisualMathRuntime
+  runtime: VisualMathRuntime,
+  requireEntryAlignment = false
 ): BuiltWidgetDecoration | null {
   const sel = state.selection.main;
   const source = state.doc.sliceString(region.contentFrom, region.contentTo);
@@ -77,10 +81,16 @@ function buildActiveRegionDecoration(
       ? buildMathTree("", { parseAmbiguousBars })
       : analyzeMathRegion(state, region, { parseAmbiguousBars }).tree;
 
+  const stops = collectCaretStops(tree);
+  if (
+    requireEntryAlignment &&
+    !isVisualCaretAlignedForEntry(source, stops, sel.head - region.contentFrom)
+  ) {
+    return null;
+  }
   const annotatedTex = resolveVisualRenderTex(tree, region.isBlock);
   if (annotatedTex === null) return null;
 
-  const stops = collectCaretStops(tree);
   const caretStopIdx = findCaretStopIndex(stops, sel.head - region.contentFrom);
   const normSel = sel.empty
     ? null
@@ -119,12 +129,21 @@ function computeVisualFieldValue(
   options: VisualMathExtensionOptions,
   runtime: VisualMathRuntime,
   sourceRange: VisualSourceRange | null,
-  passiveHoldRanges: readonly VisualSourceRange[]
+  sourceRangeExplicit: boolean,
+  passiveHoldRanges: readonly VisualSourceRange[],
+  prevActiveBlockFrom: number | null
 ): VisualFieldValue {
   if (!options.isEnabled() || state.readOnly) return EMPTY_FIELD_VALUE;
   if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_VALUE;
-  if (sourceRange && isSelectionInsideSourceRange(state.selection, sourceRange)) {
-    return { ...EMPTY_FIELD_VALUE, sourceRange };
+  const keptRange =
+    sourceRange && isSelectionInsideSourceRange(state.selection, sourceRange) ? sourceRange : null;
+  if (isVimCommandModeState(state)) {
+    return keptRange && sourceRangeExplicit
+      ? { ...EMPTY_FIELD_VALUE, sourceRange: keptRange, sourceRangeExplicit: true }
+      : EMPTY_FIELD_VALUE;
+  }
+  if (keptRange) {
+    return { ...EMPTY_FIELD_VALUE, sourceRange: keptRange, sourceRangeExplicit };
   }
 
   const singleSel = state.selection.ranges.length === 1 ? state.selection.main : null;
@@ -140,7 +159,11 @@ function computeVisualFieldValue(
       (singleSel.empty ||
         (singleSel.from >= candidate.contentFrom && singleSel.to <= candidate.contentTo))
     ) {
-      const built = buildActiveRegionDecoration(state, candidate, options, runtime);
+      const checkAlign =
+        getVimMode(state) === "insert" &&
+        prevActiveBlockFrom !== candidate.blockFrom &&
+        singleSel.empty;
+      const built = buildActiveRegionDecoration(state, candidate, options, runtime, checkAlign);
       if (built) {
         activeRegion = candidate;
         decos.push(built.deco);
@@ -194,12 +217,14 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
   const visualField = StateField.define<VisualFieldValue>({
     create(state) {
-      return computeVisualFieldValue(state, options, runtime, null, []);
+      return computeVisualFieldValue(state, options, runtime, null, false, [], null);
     },
     update(prev, tr) {
       let sourceRange = prev.sourceRange;
+      let sourceRangeExplicit = Boolean(prev.sourceRangeExplicit);
       if (sourceRange && tr.docChanged) {
         sourceRange = mapVisualSourceRange(sourceRange, tr.changes);
+        if (!sourceRange) sourceRangeExplicit = false;
       }
       let forceRefresh = false;
       let clearHold = false;
@@ -208,9 +233,11 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         if (effect.is(refreshVisualMathEffect)) {
           forceRefresh = true;
           sourceRange = null;
+          sourceRangeExplicit = false;
           clearHold = true;
         } else if (effect.is(enterVisualSourceModeEffect)) {
           sourceRange = effect.value;
+          sourceRangeExplicit = true;
           forceRefresh = true;
           clearHold = true;
         } else if (effect.is(releasePassiveHoldEffect)) {
@@ -221,10 +248,13 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
 
       const prevLp = Boolean(tr.startState.field(editorLivePreviewField, false));
       const nextLp = Boolean(tr.state.field(editorLivePreviewField, false));
+      const prevVim = getVimMode(tr.startState);
+      const nextVim = getVimMode(tr.state);
       if (
         !tr.docChanged &&
         !tr.selection &&
         !forceRefresh &&
+        prevVim === nextVim &&
         !didSyntaxTreeChange(tr.startState, tr.state) &&
         tr.startState.readOnly === tr.state.readOnly &&
         prevLp === nextLp
@@ -238,10 +268,24 @@ export function createVisualMathExtension(options: VisualMathExtensionOptions): 
         tr,
         pointerExitHeld: runtime.isPointerExitHeldForState(tr.startState),
         sourceRange,
-        clearHold,
+        clearHold: clearHold || nextVim === "command",
       });
+      const prevActiveFrom =
+        prev.active && prev.region
+          ? tr.docChanged
+            ? tr.changes.mapPos(prev.region.blockFrom, 1)
+            : prev.region.blockFrom
+          : null;
 
-      return computeVisualFieldValue(tr.state, options, runtime, sourceRange, nextHold);
+      return computeVisualFieldValue(
+        tr.state,
+        options,
+        runtime,
+        sourceRange,
+        sourceRangeExplicit,
+        nextHold,
+        prevActiveFrom
+      );
     },
     provide: (f) => [
       Prec.highest(EditorView.decorations.from(f, (v) => v.decorations)),
