@@ -977,5 +977,28 @@ describe("VisualNavigator & VisualKeyboardController — skip, trigger suppressi
       mock.getState().doc.toString(),
       "$$\n\\begin{align}\n&12345678\n\\end{align}\n$$"
     );
+
+    // [PLAN 104] insertEnter inside list-indented block math preserves leading block indent
+    const indentedDoc = "1. item\n   $$\n   a\n   $$";
+    const aEnd = indentedDoc.indexOf("a") + 1;
+    const indentMock = makeMockView(indentedDoc, aEnd, aEnd, [createFullHyperMdLanguage()]);
+    const indentBlockFrom = indentedDoc.indexOf("$$");
+    const indentBlockTo = indentedDoc.length;
+    const indentRegion: MathRegion = {
+      blockFrom: indentBlockFrom,
+      blockTo: indentBlockTo,
+      contentFrom: indentBlockFrom + 2,
+      contentTo: indentBlockTo - 2,
+      isBlock: true,
+      isClosed: true,
+    };
+    const indentSrc = indentedDoc.slice(indentRegion.contentFrom, indentRegion.contentTo);
+    const indentSession = new VisualEditSession(
+      indentMock.view,
+      { region: indentRegion, source: indentSrc, stops: collectCaretStops(buildMathTree(indentSrc)) },
+      cfg
+    );
+    indentSession.insertEnter();
+    assert.equal(indentMock.getState().doc.toString(), "1. item\n   $$\n   a\\\\\n   \n   $$");
   });
 });

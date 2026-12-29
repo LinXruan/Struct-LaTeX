@@ -21,8 +21,10 @@ export interface MathNormalizationInput {
   readonly contentTo: number;
   readonly isBlock: boolean;
   readonly isStandaloneBlock: boolean;
-  /** True when a top-level block math region is safe for outer standalone-line breaks. */
+  /** True when a block math region is safe for outer standalone-line breaks. */
   readonly canNormalizeBlockOuterLines?: boolean;
+  /** Canonical leading indentation prefix for standalone block lines (e.g. `""` or `"   "`). */
+  readonly blockLineIndent?: string;
   readonly isClosed: boolean;
   /** Inner content between `contentFrom` and `contentTo`. */
   readonly content: string;
@@ -62,7 +64,7 @@ interface InternalEdit extends TextRangeEdit {
 
 const OUTER_SPACE_WORD_CHAR_RE = /^[\p{L}\p{N}]$/u;
 const LEADING_LINE_BREAK_RE = /^[ \t]*\r?\n/;
-const TRAILING_LINE_BREAK_RE = /\r?\n[ \t]*$/;
+const TRAILING_LINE_BREAK_CAPTURE_RE = /\r?\n([ \t]*)$/;
 const LEADING_HSPACE_RE = /^[ \t]+/;
 const TRAILING_HSPACE_RE = /[ \t]+$/;
 
@@ -161,27 +163,29 @@ function collectBlockOuterLineEdits(input: MathNormalizationInput): {
     return { outerLeft: null, outerRight: null, leftDelta: 0, rightDelta: 0 };
   }
 
+  const indent = input.blockLineIndent ?? "";
   let outerLeft: InternalEdit | null = null;
   let leftDelta = 0;
   const before = input.lineBeforeBlock ?? "";
-  if (before.length > 0) {
+  if (before.length > 0 || indent.length > 0) {
     if (before.trim().length > 0) {
       const trailSpaces = TRAILING_HSPACE_RE.exec(before)?.[0].length ?? 0;
+      const insert = `\n${indent}`;
       outerLeft = {
         from: input.blockFrom - trailSpaces,
         to: input.blockFrom,
-        insert: "\n",
+        insert,
         bias: "after",
       };
-      leftDelta = 1 - trailSpaces;
-    } else {
+      leftDelta = insert.length - trailSpaces;
+    } else if (before !== indent) {
       outerLeft = {
         from: input.blockFrom - before.length,
         to: input.blockFrom,
-        insert: "",
+        insert: indent,
         bias: "after",
       };
-      leftDelta = -before.length;
+      leftDelta = indent.length - before.length;
     }
   }
 
@@ -191,13 +195,14 @@ function collectBlockOuterLineEdits(input: MathNormalizationInput): {
   if (after.length > 0) {
     if (after.trim().length > 0) {
       const leadSpaces = LEADING_HSPACE_RE.exec(after)?.[0].length ?? 0;
+      const insert = `\n${indent}`;
       outerRight = {
         from: input.blockTo,
         to: input.blockTo + leadSpaces,
-        insert: "\n",
+        insert,
         bias: "before",
       };
-      rightDelta = 1 - leadSpaces;
+      rightDelta = insert.length - leadSpaces;
     } else {
       outerRight = {
         from: input.blockTo,
@@ -225,24 +230,35 @@ function collectBlockNewlineEdits(
     return { leading: null, trailing: null };
   }
 
+  const indent = input.blockLineIndent ?? "";
   let leading: InternalEdit | null = null;
   if (!LEADING_LINE_BREAK_RE.test(input.content)) {
     const leadSpaces = LEADING_HSPACE_RE.exec(input.content)?.[0].length ?? 0;
     leading = {
       from: input.contentFrom,
       to: input.contentFrom + leadSpaces,
-      insert: "\n",
+      insert: `\n${indent}`,
       bias: "after",
     };
   }
 
   let trailing: InternalEdit | null = null;
-  if (!TRAILING_LINE_BREAK_RE.test(input.content)) {
+  const trailingBreakMatch = TRAILING_LINE_BREAK_CAPTURE_RE.exec(input.content);
+  if (!trailingBreakMatch) {
     const trailSpaces = TRAILING_HSPACE_RE.exec(input.content)?.[0].length ?? 0;
     trailing = {
       from: input.contentTo - trailSpaces,
       to: input.contentTo,
-      insert: "\n",
+      insert: `\n${indent}`,
+      bias: "before",
+      clampEndToBefore: true,
+    };
+  } else if (trailingBreakMatch[1] !== indent) {
+    const existingIndentLen = trailingBreakMatch[1].length;
+    trailing = {
+      from: input.contentTo - existingIndentLen,
+      to: input.contentTo,
+      insert: indent,
       bias: "before",
       clampEndToBefore: true,
     };

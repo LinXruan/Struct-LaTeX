@@ -92,7 +92,13 @@ export function enterVisualRegionAtBoundary(
   if (norm) {
     const pending = runtime.getPendingClick(view);
     if (pending && pending.regionBlockFrom === region.blockFrom) {
-      if (norm.edits.some((e) => e.from <= region.blockFrom && e.insert.includes("\n"))) {
+      if (
+        norm.edits.some(
+          (e) =>
+            (e.from <= region.blockFrom && e.insert.includes("\n")) ||
+            (region.isBlock && e.from < region.blockFrom)
+        )
+      ) {
         runtime.clearPendingClick(view);
       } else {
         pending.regionBlockFrom = norm.nextBlockFrom;

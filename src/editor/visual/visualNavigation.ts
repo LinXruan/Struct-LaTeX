@@ -14,14 +14,21 @@ import { findVerticalCaretStop } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
 import { VisualActiveContext } from "./visualEditSession";
 
+const HORIZONTAL_WHITESPACE_ONLY_RE = /^[ \t]*$/;
+
 /**
- * Returns true when a block math region spans full line(s) and is replaced as a CM6 block widget.
+ * Returns true when a block math region occupies its line(s) exclusively aside from optional
+ * leading/trailing horizontal whitespace, matching Obsidian Live Preview's block `.math-block`
+ * widget layout (`Decoration.replace({ block: true })` on `[blockFrom, blockTo]`).
  */
 export function isStandaloneBlockMath(doc: Text, region: MathRegion): boolean {
   if (!region.isBlock) return false;
   const startLine = doc.lineAt(region.blockFrom);
   const endLine = doc.lineAt(region.blockTo);
-  return region.blockFrom === startLine.from && region.blockTo === endLine.to;
+  return (
+    HORIZONTAL_WHITESPACE_ONLY_RE.test(doc.sliceString(startLine.from, region.blockFrom)) &&
+    HORIZONTAL_WHITESPACE_ONLY_RE.test(doc.sliceString(region.blockTo, endLine.to))
+  );
 }
 
 /**

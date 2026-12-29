@@ -9,8 +9,7 @@ import {
   planMathNormalization,
   resolveEffectiveNormalizationOptions,
 } from "../visual/mathNormalizer";
-import { isBlockMathNormalizableTopLevel } from "./blockMathContainer";
-import { isPosInBlockquote, isPosInMarkdownTable } from "./blockquoteContext";
+import { resolveBlockMathNormalizationIndent } from "./blockMathContainer";
 import {
   analyzeMathRegion,
   findMathRegion,
@@ -61,7 +60,8 @@ function extractCharAfterOnLine(doc: Text, pos: number): string {
 
 /**
  * Returns true when a non-standalone closed block math region on a top-level prose line
- * can be atomically normalized onto standalone lines and promoted into visual block editing.
+ * or list item/continuation line can be atomically normalized onto standalone lines
+ * (preserving list indentation) and promoted into visual block editing.
  */
 export function canPromoteBlockMathToVisual(
   state: EditorState,
@@ -76,15 +76,17 @@ export function canPromoteBlockMathToVisual(
     return false;
   }
   if (!resolveEffectiveNormalizationOptions(config, true).blockMathNewlines) return false;
-  if (!isBlockMathNormalizableTopLevel(state, region.blockFrom, region.blockTo)) return false;
+  if (resolveBlockMathNormalizationIndent(state, region.blockFrom, region.blockTo) === null) {
+    return false;
+  }
   const content = state.doc.sliceString(region.contentFrom, region.contentTo);
   return content.trim().length > 0 || content.includes("\n");
 }
 
 /**
  * Plans an atomic normalization edit for `region` using CM6 document context and safety
- * guards (excluding blockquotes, callouts, lists, headings, indented blocks, and Markdown
- * tables from block newline expansion).
+ * guards (supporting top-level prose and indented list items/continuations while excluding
+ * blockquotes, callouts, bare list markers, headings, indented code blocks, and tables).
  */
 export function planEditorMathNormalization(
   state: EditorState,
@@ -104,15 +106,12 @@ export function planEditorMathNormalization(
 
   const doc = state.doc;
   const content = doc.sliceString(region.contentFrom, region.contentTo);
-  const isStandaloneBlock =
-    region.isBlock &&
-    !isPosInBlockquote(state, region.blockFrom) &&
-    !isPosInMarkdownTable(state, region.blockFrom) &&
-    isStandaloneBlockMath(doc, region);
-  const canNormalizeBlockOuterLines =
-    region.isBlock &&
-    options.blockMathNewlines &&
-    isBlockMathNormalizableTopLevel(state, region.blockFrom, region.blockTo);
+  const blockLineIndent = region.isBlock
+    ? resolveBlockMathNormalizationIndent(state, region.blockFrom, region.blockTo)
+    : null;
+  const isNormalizableBlock = blockLineIndent !== null;
+  const isStandaloneBlock = isNormalizableBlock && isStandaloneBlockMath(doc, region);
+  const canNormalizeBlockOuterLines = options.blockMathNewlines && isNormalizableBlock;
   const startLine = canNormalizeBlockOuterLines ? doc.lineAt(region.blockFrom) : null;
   const endLine = canNormalizeBlockOuterLines ? doc.lineAt(region.blockTo) : null;
 
@@ -130,6 +129,7 @@ export function planEditorMathNormalization(
       isBlock: region.isBlock,
       isStandaloneBlock,
       canNormalizeBlockOuterLines,
+      blockLineIndent: blockLineIndent ?? "",
       isClosed: region.isClosed,
       content,
       tree,

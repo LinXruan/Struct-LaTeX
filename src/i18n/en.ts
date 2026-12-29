@@ -95,7 +95,7 @@ export const EN_MESSAGES: I18nMessages = {
   "settings.special.normalization.scope.all": "All modes (including source)",
   "settings.special.normalization.scope.off": "Off",
   "settings.special.normalization.blockNewlines.name": "Put block $$ delimiters on separate lines",
-  "settings.special.normalization.blockNewlines.desc": "Normalize top-level single-line, mid-line, or tight $$...$$ blocks onto standalone lines with $$\\n...\\n$$ (skipping blockquotes, callouts, lists, headings, indented blocks, and tables) to prevent non-standalone fallback and trailing \\\\$$ delimiter breaks",
+  "settings.special.normalization.blockNewlines.desc": "Normalize top-level and list-item/continuation single-line, mid-line, or tight $$...$$ blocks onto standalone lines (preserving list indentation while skipping blockquotes, callouts, bare list markers, headings, indented code blocks, and tables) to prevent non-standalone fallback and trailing \\\\$$ delimiter breaks",
   "settings.special.normalization.inlineOuterSpaces.name": "Add spaces around inline $...$ in prose",
   "settings.special.normalization.inlineOuterSpaces.desc": "Insert a space between inline math $...$ and adjacent letters or digits (e.g. 我$x$你 → 我 $x$ 你), preserving punctuation and Markdown syntax",
   "settings.special.normalization.bracelessScripts.name": "Wrap brace-less scripts in braces",

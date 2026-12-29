@@ -11,6 +11,12 @@ import {
 import { EditorView, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import {
+  getLeadingIndentWidth,
+  isLineInMarkdownListContinuation,
+  isTopLevelBlockEligibleLine,
+  resolveBlockMathNormalizationIndent,
+} from "../../src/editor/blockMathContainer";
+import {
   canPromoteBlockMathToVisual,
   MathNormalizationPlugin,
 } from "../../src/editor/mathNormalization";
@@ -20,7 +26,11 @@ import {
   isVisualEntryEligibleRegion,
 } from "../../src/editor/visual/visualBoundaryEntry";
 import { VisualMathRuntime } from "../../src/editor/visual/visualMathRuntime";
-import { visualMathActiveFacet } from "../../src/editor/visual/visualRegionLocator";
+import {
+  findEntryRegionForArrow,
+  isVisualEligibleRegion,
+  visualMathActiveFacet,
+} from "../../src/editor/visual/visualRegionLocator";
 import { MathNormalizationConfig } from "../../src/input/types";
 import { createFullHyperMdLanguage } from "../helpers/mockHyperMdLang";
 
@@ -318,12 +328,12 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
     assert.equal(hPromo.getDoc(), "设 $y_2$ ，\n$$\nx_{1} + 1\n$$");
     hPromo.destroy();
 
-    // Trailing spaces after closing `$$` promote cleanly under scope='visual'
+    // Trailing spaces after closing `$$` are natively visual-eligible and strip cleanly when active
     const hTrail = createNormalizationHarness({
       doc: "lead\n$$\nx + 1\n$$   ",
       cursor: 0,
       config: { mathNormalizationScope: "visual" },
-      visualActive: false,
+      visualActive: true,
       visualEnabled: true,
       livePreview: true,
     });
@@ -332,7 +342,7 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
     assert.equal(hTrail.getDoc(), "lead\n$$\nx + 1\n$$");
     hTrail.destroy();
 
-    // Turning normalizeBlockMathNewlines off prevents promotion
+    // Turning normalizeBlockMathNewlines off prevents promotion of mid-line prose block math
     const hOff = createNormalizationHarness({
       doc: "设 $y_2$ ， $$x_1$$",
       cursor: 0,
@@ -346,14 +356,16 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
     assert.equal(hOff.getDoc(), "设 $y_2$ ， $$x_1$$");
     hOff.destroy();
 
-    // Lists, headings, and indented blocks must NEVER split onto standalone lines even in scope='all'
+    // Bare list markers, headings, and top-level/nested indented code blocks must NEVER
+    // normalize or promote even in scope='all'
     for (const sample of [
       "- $$x + 1$$",
       "1. $$x + 1$$",
       "- [ ] $$x + 1$$",
       "# Heading $$x + 1$$",
-      "  $$x + 1$$",
+      "    $$x + 1$$",
       "\t$$x + 1$$",
+      "- item\n      $$x + 1$$",
     ]) {
       const h = createNormalizationHarness({
         doc: sample,
@@ -373,6 +385,167 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
       assert.equal(h.getDoc(), sample, `Should not mutate: ${sample}`);
       h.destroy();
     }
+  });
+
+  it("supports top-level 1-3 space, list 1B/2B indented normalization, symmetric multiline cleanup, and scan guards (PLAN 104)", async () => {
+    assert.equal(getLeadingIndentWidth("   $$x$$"), 3);
+    assert.equal(getLeadingIndentWidth("    $$x$$"), 4);
+    assert.equal(getLeadingIndentWidth("\t$$x$$"), 4);
+    assert.equal(getLeadingIndentWidth(" \t$$x$$"), 4);
+
+    // Top-level 1-3 space lines (and indented fenced code above) are NOT list continuations
+    for (const topDoc of [
+      "   $$x + 1$$",
+      "  $$x + 1$$",
+      "lead\n   $$x + 1$$",
+      "lead\n\n   $$x + 1$$",
+      "1. item\n\npara\n   $$x + 1$$",
+      "1. item\n\n  $$x + 1$$",
+      "  ```\n  - fake list\n  ```\n  $$x + 1$$",
+      "1. item\n\n$$\na\n$$\n\n   $$x + 1$$",
+    ]) {
+      const st = EditorState.create({ doc: topDoc, extensions: [language.of(createFullHyperMdLanguage(false))] });
+      const pos = topDoc.lastIndexOf("$$") - 6 >= 0 && topDoc.includes("$$x + 1$$")
+        ? topDoc.indexOf("$$x + 1$$")
+        : topDoc.indexOf("$$");
+      const lineNum = st.doc.lineAt(pos).number;
+      assert.equal(isLineInMarkdownListContinuation(st.doc, lineNum), false, `Not list cont: ${topDoc}`);
+      assert.equal(isTopLevelBlockEligibleLine(st, pos), true, `Top-level eligible: ${topDoc}`);
+      assert.equal(resolveBlockMathNormalizationIndent(st, pos, pos + 9), "", `Top indent: ${topDoc}`);
+    }
+
+    // Tight, loose, nested, and post-multiline-math list continuations resolve exact list indent
+    for (const [listDoc, expectedIndent] of [
+      ["1. item\n   $$x + 1$$", "   "],
+      ["1. item\n\n   $$x + 1$$", "   "],
+      ["1. item\npara\n   $$x + 1$$", "   "],
+      ["- item\n  $$x + 1$$", "  "],
+      ["- item\n $$x + 1$$", "  "],
+      ["- item\n\n  $$x + 1$$", "  "],
+      ["- outer\n  - inner\n\n  $$x + 1$$", "  "],
+      ["- a\n  - b\n    $$x + 1$$", "    "],
+      ["1. item\n   $$\na\n   $$\n\n   $$x + 1$$", "   "],
+      ["- item\n  ```\n  code\n  ```\n\n  $$x + 1$$", "  "],
+    ] as const) {
+      const st = EditorState.create({ doc: listDoc, extensions: [language.of(createFullHyperMdLanguage(false))] });
+      const pos = listDoc.indexOf("$$x + 1$$");
+      const lineNum = st.doc.lineAt(pos).number;
+      assert.equal(isLineInMarkdownListContinuation(st.doc, lineNum), true, `List cont: ${listDoc}`);
+      assert.equal(isTopLevelBlockEligibleLine(st, pos), false, `Not top-level: ${listDoc}`);
+      assert.equal(
+        resolveBlockMathNormalizationIndent(st, pos, pos + 9),
+        expectedIndent,
+        `List indent: ${listDoc}`
+      );
+      const reg = findMathRegion(st, pos + 2);
+      assert.equal(isVisualEligibleRegion(st, reg), true, `Directly visual-eligible: ${listDoc}`);
+    }
+
+    // 1B: List items & list continuations with prose + `$$...$$` promote with aligned list indent
+    for (const [input, expected] of [
+      [
+        "1. 考虑方程：   $$x_1 + 1 = 0$$",
+        "1. 考虑方程：\n   $$\n   x_{1} + 1 = 0\n   $$",
+      ],
+      [
+        "- 考虑方程：$$x + 1$$   后文",
+        "- 考虑方程：\n  $$\n  x + 1\n  $$\n  后文",
+      ],
+      [
+        "- [ ] 完成证明   $$x + 1$$",
+        "- [ ] 完成证明\n  $$\n  x + 1\n  $$",
+      ],
+      [
+        "  - 子项：   $$x + 1$$",
+        "  - 子项：\n    $$\n    x + 1\n    $$",
+      ],
+      [
+        "1. 第一行\n   说明：   $$x + 1$$   后文",
+        "1. 第一行\n   说明：\n   $$\n   x + 1\n   $$\n   后文",
+      ],
+      // 2B: List-continuation standalone single-line & mismatched closing indent
+      [
+        "1. 考虑方程：\n   $$x + 1 = 0$$",
+        "1. 考虑方程：\n   $$\n   x + 1 = 0\n   $$",
+      ],
+      [
+        "- a\n  - b\n    $$x + 1$$",
+        "- a\n  - b\n    $$\n    x + 1\n    $$",
+      ],
+      [
+        "1. 考虑方程：\n   $$\n   x + 1\n$$",
+        "1. 考虑方程：\n   $$\n   x + 1\n   $$",
+      ],
+      // Top-level multiline indented block cleans BOTH opening & closing $$ symmetrically
+      [
+        "   $$\n   x + 1\n   $$",
+        "$$\n   x + 1\n$$",
+      ],
+      // Top-level prose with 1-3 leading spaces + long spaces before $$
+      [
+        "   设方程为     $$x + 1$$",
+        "   设方程为\n$$\nx + 1\n$$",
+      ],
+    ] as const) {
+      const h = createNormalizationHarness({
+        doc: input,
+        cursor: 0,
+        config: { mathNormalizationScope: "visual" },
+        visualActive: false,
+        visualEnabled: true,
+        livePreview: true,
+      });
+      const idx = input.indexOf("$$") + 2;
+      const reg = findMathRegion(h.getState(), idx);
+      if (isVisualEligibleRegion(h.getState(), reg)) {
+        h.setVisualActive(true);
+      }
+      h.setCursor(idx);
+      await h.flush();
+      assert.equal(h.getDoc(), expected, `Normalized form for: ${input}`);
+      // Idempotency: leaving and re-entering must not mutate further
+      h.setCursor(0);
+      await h.flush();
+      h.setVisualActive(true);
+      h.setCursor(h.getDoc().indexOf("$$") + 2);
+      await h.flush();
+      assert.equal(h.getDoc(), expected, `Idempotent for: ${input}`);
+      h.destroy();
+    }
+
+    // Exact user reproduction: top-level 3-space `\begin{cases}` normalizes cleanly when enabled
+    const userFormula =
+      "   $$\\begin{cases} u_{t} - u_{xx} = 0, & -\\infty < x < \\infty,\\; t > 0, \\\\ u(x, 0) = 0, & -\\infty < x < \\infty. \\end{cases}$$\n   ";
+    const hUser = createNormalizationHarness({
+      doc: userFormula,
+      cursor: userFormula.length,
+      config: { mathNormalizationScope: "all" },
+      visualActive: true,
+      visualEnabled: true,
+      livePreview: true,
+    });
+    hUser.setCursor(userFormula.indexOf("\\begin"));
+    await hUser.flush();
+    assert.equal(
+      hUser.getDoc(),
+      "$$\n\\begin{cases} u_{t} - u_{xx} = 0, & -\\infty < x < \\infty,\\; t > 0, \\\\ u(x, 0) = 0, & -\\infty < x < \\infty. \\end{cases}\n$$\n   "
+    );
+    hUser.destroy();
+
+    // Cross-line arrow entry skips leading/trailing horizontal whitespace symmetrically
+    const arrowDoc = "1. item\n   $$x + 1$$   \n2. next";
+    const arrowState = EditorState.create({
+      doc: arrowDoc,
+      extensions: [language.of(createFullHyperMdLanguage(false))],
+    });
+    const line1End = arrowDoc.indexOf("\n");
+    const line3Start = arrowDoc.indexOf("2. next");
+    const fromPrev = findEntryRegionForArrow(arrowState, line1End, 1);
+    const fromNext = findEntryRegionForArrow(arrowState, line3Start, -1);
+    assert.ok(fromPrev);
+    assert.ok(fromNext);
+    assert.equal(fromPrev.blockFrom, arrowDoc.indexOf("$$"));
+    assert.equal(fromNext.blockFrom, fromPrev.blockFrom);
   });
 
   it("synchronously promotes mid-line block math in enterVisualRegionAtBoundary and clears shifted PendingClickCoords", () => {
@@ -433,6 +606,105 @@ describe("CM6 Math Normalization Extension — Entry Trigger & Guards", () => {
     );
     assert.equal(envMid.getState().doc.toString(), "设 $y_2$ ，\n$$\nx_{1}\n$$");
     assert.equal(envMid.runtime.getPendingClick(envMid.view), null);
+
+    // Top-level 3-space block math strips leading prefix line -> shifts up -> clears PendingClickCoords
+    const envLead = makeEnv("   $$x_{1}$$", true);
+    const leadReg = findMathRegion(envLead.getState(), 5);
+    assert.ok(leadReg);
+    envLead.runtime.setPendingClick(envLead.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: leadReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(
+        envLead.view,
+        leadReg,
+        envLead.options,
+        envLead.runtime,
+        false,
+        false
+      ),
+      true
+    );
+    assert.equal(envLead.getState().doc.toString(), "$$\nx_{1}\n$$");
+    assert.equal(envLead.runtime.getPendingClick(envLead.view), null);
+
+    // List-continuation indented block math expands with matching indent (2B) WITHOUT shifting outer blockFrom -> keeps PendingClickCoords intact
+    const envListLead = makeEnv("1. item\n   $$x_{1}$$", true);
+    const listLeadReg = findMathRegion(envListLead.getState(), 13);
+    assert.ok(listLeadReg);
+    envListLead.runtime.setPendingClick(envListLead.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: listLeadReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(
+        envListLead.view,
+        listLeadReg,
+        envListLead.options,
+        envListLead.runtime,
+        false,
+        false
+      ),
+      true
+    );
+    assert.equal(envListLead.getState().doc.toString(), "1. item\n   $$\n   x_{1}\n   $$");
+    assert.equal(envListLead.runtime.getPendingClick(envListLead.view)?.regionBlockFrom, 11);
+
+    // List item with prose + `$$...$$` promotes onto indented continuation line (1B) & clears shifted PendingClickCoords
+    const envListProse = makeEnv("1. 考虑方程：   $$x_1$$", true);
+    const listProseIdx = envListProse.getState().doc.toString().indexOf("$$") + 2;
+    const listProseReg = findMathRegion(envListProse.getState(), listProseIdx);
+    assert.ok(listProseReg);
+    assert.equal(isVisualEntryEligibleRegion(envListProse.getState(), listProseReg, envListProse.options), true);
+    envListProse.runtime.setPendingClick(envListProse.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: listProseReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(
+        envListProse.view,
+        listProseReg,
+        envListProse.options,
+        envListProse.runtime,
+        false,
+        false
+      ),
+      true
+    );
+    assert.equal(envListProse.getState().doc.toString(), "1. 考虑方程：\n   $$\n   x_{1}\n   $$");
+    assert.equal(envListProse.runtime.getPendingClick(envListProse.view), null);
+
+    // Top-level 3-space block math with normalizeBlockMathNewlines OFF still enters visual & keeps PendingClickCoords
+    const envLeadOff = makeEnv("   $$x_{1}$$", false);
+    const leadOffReg = findMathRegion(envLeadOff.getState(), 5);
+    assert.ok(leadOffReg);
+    assert.equal(isVisualEntryEligibleRegion(envLeadOff.getState(), leadOffReg, envLeadOff.options), true);
+    envLeadOff.runtime.setPendingClick(envLeadOff.view, {
+      clientX: 100,
+      clientY: 50,
+      at: Date.now(),
+      regionBlockFrom: leadOffReg.blockFrom,
+    });
+    assert.equal(
+      enterVisualRegionAtBoundary(
+        envLeadOff.view,
+        leadOffReg,
+        envLeadOff.options,
+        envLeadOff.runtime,
+        false,
+        false
+      ),
+      true
+    );
+    assert.equal(envLeadOff.getState().doc.toString(), "   $$x_{1}$$");
+    assert.equal(envLeadOff.runtime.getPendingClick(envLeadOff.view)?.regionBlockFrom, 3);
 
     // Trailing-space block math does NOT shift lines -> keeps PendingClickCoords intact
     const envTrail = makeEnv("$$\nx_1\n$$   ", true);

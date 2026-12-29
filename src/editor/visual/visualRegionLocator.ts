@@ -38,9 +38,9 @@ export type VisualRegionEligibilityPredicate = (
 /**
  * Single eligibility gatekeeper for WYSIWYG visual math editing (both active and passive
  * widgets). Excludes blockquotes/callouts (avoiding Live Preview callout collapse on proxy
- * focus transfer), all non-standalone block math (e.g. `> $$...$$`, `- $$...$$`,
- * indented or mid-line `$$...$$`) so `<mjx-container display="true">` is never mounted
- * as an inline widget next to Obsidian's own `.math-block` preview, and pre-existing raw
+ * focus transfer), non-standalone block math sharing a line with non-whitespace content
+ * (e.g. `> $$...$$`, `- $$...$$`, mid-line `foo $$...$$`) so `<mjx-container display="true">`
+ * is never mounted as an inline widget next to Obsidian's preview, and pre-existing raw
  * `$$` pairs not backed by an active in-flight empty inline `$|$` state.
  */
 export function isVisualEligibleRegion(
@@ -94,9 +94,13 @@ export function findAdjacentClosedMathRegion(
   return isEligible(state, region) && region.blockTo === pos ? region : null;
 }
 
+const LEADING_HSPACE_RE = /^[ \t]*/;
+const TRAILING_HSPACE_RE = /[ \t]*$/;
+
 /**
  * Resolves the target closed math region for an outer horizontal arrow press, including
- * 1-step cross-line entry into standalone `$$...$$` block math from adjacent line edges.
+ * 1-step cross-line entry into standalone `$$...$$` block math (with optional leading or
+ * trailing horizontal whitespace) from adjacent line edges.
  */
 export function findEntryRegionForArrow(
   state: EditorState,
@@ -109,13 +113,19 @@ export function findEntryRegionForArrow(
 
   const line = state.doc.lineAt(pos);
   if (dir === 1 && pos === line.to && pos < state.doc.length) {
-    const nextLineBlock = findAdjacentClosedMathRegion(state, pos + 1, 1, isEligible);
-    if (nextLineBlock && nextLineBlock.isBlock && nextLineBlock.blockFrom === pos + 1) {
+    const nextLine = state.doc.line(line.number + 1);
+    const leadWs = LEADING_HSPACE_RE.exec(nextLine.text)?.[0].length ?? 0;
+    const candidatePos = nextLine.from + leadWs;
+    const nextLineBlock = findAdjacentClosedMathRegion(state, candidatePos, 1, isEligible);
+    if (nextLineBlock && nextLineBlock.isBlock && nextLineBlock.blockFrom === candidatePos) {
       return nextLineBlock;
     }
   } else if (dir === -1 && pos === line.from && pos > 0) {
-    const prevLineBlock = findAdjacentClosedMathRegion(state, pos - 1, -1, isEligible);
-    if (prevLineBlock && prevLineBlock.isBlock && prevLineBlock.blockTo === pos - 1) {
+    const prevLine = state.doc.line(line.number - 1);
+    const trailWs = TRAILING_HSPACE_RE.exec(prevLine.text)?.[0].length ?? 0;
+    const candidatePos = prevLine.to - trailWs;
+    const prevLineBlock = findAdjacentClosedMathRegion(state, candidatePos, -1, isEligible);
+    if (prevLineBlock && prevLineBlock.isBlock && prevLineBlock.blockTo === candidatePos) {
       return prevLineBlock;
     }
   }

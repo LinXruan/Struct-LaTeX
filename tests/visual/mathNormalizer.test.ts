@@ -516,4 +516,67 @@ describe("Math Normalizer — Inline Outer Spaces Combined With Inner Edits", ()
     );
     assert.equal(emptySingle, null);
   });
+
+  it("supports blockLineIndent for list-indented outer/inner breaks and symmetric closing-line cleanup (PLAN 104)", () => {
+    // 1B: List prose before & after with 3-space continuation indent
+    const listProse = "1. 方程：   $$x_1$$   后文";
+    const blockFrom = listProse.indexOf("$$");
+    const blockTo = listProse.lastIndexOf("$$") + 2;
+    const pList = planMathNormalization(
+      {
+        blockFrom,
+        blockTo,
+        contentFrom: blockFrom + 2,
+        contentTo: blockTo - 2,
+        isBlock: true,
+        isStandaloneBlock: false,
+        canNormalizeBlockOuterLines: true,
+        blockLineIndent: "   ",
+        isClosed: true,
+        content: "x_1",
+        tree: buildMathTree("x_1"),
+        lineBeforeBlock: listProse.slice(0, blockFrom),
+        lineAfterBlock: listProse.slice(blockTo),
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: blockFrom + 2,
+        head: blockFrom + 2,
+      },
+      ALL_ON
+    );
+    assert.ok(pList);
+    const afterList = applyEdits(listProse, pList.edits);
+    assert.equal(afterList, "1. 方程：\n   $$\n   x_{1}\n   $$\n   后文");
+    assert.equal(afterList.slice(pList.nextBlockFrom, pList.nextBlockTo), "$$\n   x_{1}\n   $$");
+    assert.equal(afterList.slice(pList.mappedHead, pList.mappedHead + 5), "x_{1}");
+
+    // Symmetric top-level multiline dedent: strips both opening & closing `   ` while keeping inner body indent
+    const topMulti = "   $$\n   x + 1\n   $$";
+    const pSym = planMathNormalization(
+      {
+        blockFrom: 3,
+        blockTo: topMulti.length,
+        contentFrom: 5,
+        contentTo: topMulti.length - 2,
+        isBlock: true,
+        isStandaloneBlock: true,
+        canNormalizeBlockOuterLines: true,
+        blockLineIndent: "",
+        isClosed: true,
+        content: topMulti.slice(5, -2),
+        tree: null,
+        lineBeforeBlock: "   ",
+        lineAfterBlock: "",
+        charBeforeBlock: "",
+        charAfterBlock: "",
+        anchor: 9,
+        head: 9,
+      },
+      ALL_ON
+    );
+    assert.ok(pSym);
+    const afterSym = applyEdits(topMulti, pSym.edits);
+    assert.equal(afterSym, "$$\n   x + 1\n$$");
+    assert.equal(afterSym[pSym.mappedHead], "x");
+  });
 });

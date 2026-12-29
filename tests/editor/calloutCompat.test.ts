@@ -531,9 +531,10 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
       { label: "plain multiline blockquote block math", doc: "> $$\n> x\n> $$", inside: 8, edge: 2 },
       { label: "callout inline math", doc: "> [!note]+ Title\n> $x + y$", inside: 21, edge: 19 },
       { label: "list-nested callout inline math", doc: "- > [!note]\n  > $x$", inside: 17, edge: 16 },
+      { label: "lazy blockquote indented block math", doc: "> quote\n  $$x$$", inside: 12, edge: 10 },
       { label: "list-item non-standalone block math", doc: "- $$x$$", inside: 4, edge: 2 },
-      { label: "indented non-standalone block math", doc: "  $$x$$", inside: 4, edge: 2 },
       { label: "mid-line non-standalone block math", doc: "foo $$x$$", inside: 6, edge: 4 },
+      { label: "trailing-prose non-standalone block math", doc: "$$x$$ bar", inside: 2, edge: 0 },
     ];
 
     for (const s of blockedSamples) {
@@ -550,7 +551,7 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     assert.ok(preview);
     assert.equal(preview.tex, "x + y");
 
-    // Top-level inline math and standalone block math remain eligible for Visual Math
+    // Top-level inline math and standalone block math (including whitespace-only margins) remain eligible
     const topInline = "$x$";
     assert.ok(findActiveVisualRegion(makeState(topInline, 1), 1));
     assert.ok(findAdjacentClosedMathRegion(makeState(topInline, 0), 0, 1));
@@ -559,9 +560,18 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     assert.ok(findActiveVisualRegion(makeState(topStandalone, 3), 3));
     assert.ok(findAdjacentClosedMathRegion(makeState(topStandalone, 0), 0, 1));
 
+    const indentedStandalone = "   $$x$$";
+    assert.ok(findActiveVisualRegion(makeState(indentedStandalone, 5), 5));
+    assert.ok(findAdjacentClosedMathRegion(makeState(indentedStandalone, 3), 3, 1));
+
+    const listIndentedStandalone = "1. item\n   $$x$$";
+    assert.ok(findActiveVisualRegion(makeState(listIndentedStandalone, 13), 13));
+    assert.ok(findAdjacentClosedMathRegion(makeState(listIndentedStandalone, 11), 11, 1));
+
     const topEmptyBlock = "$$$$";
     assert.ok(findActiveVisualRegion(makeState(topEmptyBlock, 2), 2));
-    assert.equal(isVisualEligibleRegion(makeState("  $$$$", 4), findMathRegion(makeState("  $$$$", 4), 4)), false);
+    assert.equal(isVisualEligibleRegion(makeState("  $$$$", 4), findMathRegion(makeState("  $$$$", 4), 4)), true);
+    assert.equal(isVisualEligibleRegion(makeState("- $$$$", 4), findMathRegion(makeState("- $$$$", 4), 4)), false);
 
     // Click inside rendered `.cm-callout` or plain blockquote `.math-block` is ignored
     const calloutEl = {

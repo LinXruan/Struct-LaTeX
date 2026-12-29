@@ -357,7 +357,13 @@ export class VisualEditSession {
       // Obsidian treats `\\$` as an escaped closing delimiter and forbids trailing spaces before `$`.
       if (state.doc.sliceString(sel.to, region.contentTo).trim().length === 0) return;
     }
-    const insert = region.isBlock ? "\\\\\n" : "\\\\";
+    let blockIndent = "";
+    if (region.isBlock) {
+      const startLine = state.doc.lineAt(region.blockFrom);
+      const beforeBlock = state.doc.sliceString(startLine.from, region.blockFrom);
+      if (/^[ \t]*$/.test(beforeBlock)) blockIndent = beforeBlock;
+    }
+    const insert = region.isBlock ? `\\\\\n${blockIndent}` : "\\\\";
     if (!sel.empty) {
       this.replaceSelection(insert, false);
       return;

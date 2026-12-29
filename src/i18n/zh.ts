@@ -95,7 +95,7 @@ export const ZH_MESSAGES: I18nMessages = {
   "settings.special.normalization.scope.all": "所有模式（含源码模式）",
   "settings.special.normalization.scope.off": "关闭",
   "settings.special.normalization.blockNewlines.name": "块级公式 $$ 独立换行",
-  "settings.special.normalization.blockNewlines.desc": "将顶层普通行上的单行、同行或贴边 $$...$$ 整理为首尾独占行的 $$\\n...\\n$$（自动跳过引用块、Callout、列表、标题、缩进块与表格），避免非独占降级与末尾 \\\\$$ 触发 Obsidian 闭合异常",
+  "settings.special.normalization.blockNewlines.desc": "将顶层普通行与列表项/续行中的单行、同行或贴边 $$...$$ 整理为首尾独立成行（列表内自动保持对齐缩进，自动跳过引用块、Callout、纯标记行、标题、缩进代码块与表格），避免非独占降级与末尾 \\\\$$ 触发 Obsidian 闭合异常",
   "settings.special.normalization.inlineOuterSpaces.name": "行内公式外侧自动补空格",
   "settings.special.normalization.inlineOuterSpaces.desc": "在行内公式 $...$ 外侧与紧邻的中英文/数字之间自动补空格（如 我$x$你 → 我 $x$ 你），自动避开标点符号与 Markdown 修饰符",
   "settings.special.normalization.bracelessScripts.name": "无花括号上下标补花括号",
