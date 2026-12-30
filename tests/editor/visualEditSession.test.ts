@@ -461,3 +461,111 @@ describe("VisualEditSession — Inline & Block insertEnter() Boundary Guard", ()
     assert.equal(blockEnd.getState().selection.main.head, 6);
   });
 });
+
+describe("VisualEditSession — Control-Word Boundary Protection (PLAN 107)", () => {
+  function makeSelectionHarness(doc: string, anchor: number, head: number) {
+    let state = EditorState.create({
+      doc,
+      selection: { anchor, head },
+      extensions: [language.of(createSingleMathLanguage(false))],
+    });
+    const view = {
+      get state() {
+        return state;
+      },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    } as unknown as EditorView;
+    const region = findMathRegion(state, Math.min(anchor, head));
+    assert.ok(region);
+    const compiled = compileRules(createDefaultRules("zh"));
+    const session = new VisualEditSession(
+      view,
+      { region, source: state.doc.sliceString(region.contentFrom, region.contentTo), stops: [] },
+      {
+        getParseAmbiguousBars: () => true,
+        smartInput: {
+          isEnabled: () => true,
+          getCompiledRules: () => compiled,
+          getDialect: () => "latex",
+          getParseAmbiguousBars: () => true,
+        },
+        smartJumps: [],
+        smartBackspace: {
+          isEnabled: () => true,
+          getParseAmbiguousBars: () => true,
+          getTriggerRules: () => [],
+        },
+      }
+    );
+    return { session, getState: () => state };
+  }
+
+  it("auto-separates smart input and clipboard paste from adjacent letters in visual mode", () => {
+    // Visual typing `sum` at `$a+|x$` -> `$a+\sum| x$`
+    const hType = createSessionHarness("$a+x$", 3);
+    for (const ch of "sum") hType.session.commitTextInput(ch, false);
+    assert.equal(hType.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hType.getState().selection.main.head, 7);
+
+    // Visual paste `\sum` before `x` -> `$a+\sum| x$`
+    const hPasteRight = createSessionHarness("$a+x$", 3);
+    hPasteRight.session.commitTextInput("\\sum", true);
+    assert.equal(hPasteRight.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hPasteRight.getState().selection.main.head, 7);
+
+    // Visual paste `x` after `\sum` -> `$\sum x|`
+    const hPasteLeft = createSessionHarness("$\\sum$", 5);
+    hPasteLeft.session.commitTextInput("x", true);
+    assert.equal(hPasteLeft.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hPasteLeft.getState().selection.main.head, 7);
+  });
+
+  it("protects control-word seams on visual selection replace, delete, backspace, and forward delete", () => {
+    // Select `b` in `$a+bx$`, paste `\sum` -> `$a+\sum| x$`
+    const hRepRight = makeSelectionHarness("$a+bx$", 3, 4);
+    hRepRight.session.commitTextInput("\\sum", true);
+    assert.equal(hRepRight.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hRepRight.getState().selection.main.head, 7);
+
+    // Select `(a)` in `$\sin(a)x$`, type `y` -> `$\sin y|x$`
+    const hRepLeft = makeSelectionHarness("$\\sin(a)x$", 5, 8);
+    hRepLeft.session.commitTextInput("y", false);
+    assert.equal(hRepLeft.getState().doc.toString(), "$\\sin yx$");
+    assert.equal(hRepLeft.getState().selection.main.head, 7);
+
+    // Select `\sin` in `$\sin x$`, paste `\cos` -> preserves single space without doubling
+    const hRepSpaced = makeSelectionHarness("$\\sin x$", 1, 6);
+    hRepSpaced.session.commitTextInput("\\cos", true);
+    assert.equal(hRepSpaced.getState().doc.toString(), "$\\cos x$");
+    assert.equal(hRepSpaced.getState().selection.main.head, 5);
+
+    // Visual selection delete of `\alpha` in `$\sum\alpha x$` preserves separating space
+    const hDelSel = makeSelectionHarness("$\\sum\\alpha x$", 5, 12);
+    assert.equal(hDelSel.session.deleteSelection(), true);
+    assert.equal(hDelSel.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hDelSel.getState().selection.main.head, 5);
+
+    // Visual backspace on `$\sum\alpha| x$` keeps space, 2nd backspace deletes `\sum `
+    const hBs = createSessionHarness("$\\sum\\alpha x$", 11);
+    hBs.session.backspace();
+    assert.equal(hBs.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hBs.getState().selection.main.head, 5);
+    hBs.session.backspace();
+    assert.equal(hBs.getState().doc.toString(), "$x$");
+    assert.equal(hBs.getState().selection.main.head, 1);
+
+    // Visual forward delete on `$\sum|\alpha x$` keeps space; 2nd forward delete cleans dangling space
+    const hFwd = createSessionHarness("$\\sum\\alpha x$", 5);
+    hFwd.session.deleteForwardFallback();
+    assert.equal(hFwd.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hFwd.getState().selection.main.head, 5);
+
+    const hFwd2 = createSessionHarness("$\\sum x$", 5);
+    hFwd2.session.deleteForwardFallback();
+    assert.equal(hFwd2.getState().doc.toString(), "$\\sum$");
+    assert.equal(hFwd2.getState().selection.main.head, 5);
+  });
+});

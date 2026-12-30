@@ -12,6 +12,7 @@ import {
   tryExecuteSmartInputKeydown,
   tryExecuteSmartInputText,
 } from "../../src/editor/smartInput";
+import { executeSmartBackspace } from "../../src/editor/smartBackspace";
 import { executeSmartJump } from "../../src/editor/smartJump";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { compileRules } from "../../src/input/ruleCompiler";
@@ -542,5 +543,90 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
       assert.equal(hList.getState().doc.toString(), expected);
       assert.equal(hList.getState().selection.main.head, expected.length - 2);
     }
+  });
+
+  it("prevents \\cmd + letter adhesion in smart input, chained/extended typing, IME, undo, and delete (PLAN 107)", () => {
+    const rules: InputRule[] = [
+      {
+        id: "confirm-space-alpha",
+        name: "Space confirm alpha",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "confirm",
+        confirmKey: "Space",
+        trigger: "alp",
+        replacement: "\\alpha",
+      },
+      ...createDefaultRules("zh"),
+    ];
+    const compiled = compileRules(rules);
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compiled,
+      getDialect: () => "latex",
+    };
+
+    // Core repro: `$a+|x$` + `sum` -> `$a+\sum| x$`
+    const hSum = makeMockView("$a+x$", 3);
+    for (const ch of "sum") typeText(hSum.view, ch, provider);
+    assert.equal(hSum.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hSum.getState().selection.main.head, 7); // before the inserted space
+
+    // Typing `_` right after yields clean `$a+\sum_{|} x$`
+    typeText(hSum.view, "_", provider);
+    assert.equal(hSum.getState().doc.toString(), "$a+\\sum_{} x$");
+    assert.equal(hSum.getState().selection.main.head, 9);
+
+    // Single-step undo + single Backspace deletes `\sum ` cleanly back to `$a+|x$`
+    assert.equal(hSum.undo(), true);
+    assert.equal(hSum.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(executeSmartBackspace(hSum.view, true), true);
+    assert.equal(hSum.getState().doc.toString(), "$a+x$");
+    assert.equal(hSum.getState().selection.main.head, 3);
+
+    // Chained arrow `<=>` and hyperbolic `sinh` still work seamlessly before `x`
+    const hChain = makeMockView("$a+x$", 3);
+    for (const ch of "<=>") typeText(hChain.view, ch, provider);
+    assert.equal(hChain.getState().doc.toString(), "$a+\\Leftrightarrow x$");
+    assert.equal(hChain.getState().selection.main.head, 3 + "\\Leftrightarrow".length);
+
+    const hSinh = makeMockView("$a+x$", 3);
+    for (const ch of "sinh") typeText(hSinh.view, ch, provider);
+    assert.equal(hSinh.getState().doc.toString(), "$a+\\sinh x$");
+    assert.equal(hSinh.getState().selection.main.head, 3 + "\\sinh".length);
+
+    // Interior `$0` delimiter rule `lra` keeps cursor inside brackets and separates `\right\rangle x`
+    const hLra = makeMockView("$a+x$", 3);
+    for (const ch of "lra") typeText(hLra.view, ch, provider);
+    assert.equal(hLra.getState().doc.toString(), "$a+\\left\\langle\\right\\rangle x$");
+    assert.equal(hLra.getState().selection.main.head, 3 + "\\left\\langle".length);
+
+    // IME whole-word commit `"sum"` and Space-confirm `" "` before `x`
+    const hIme = makeMockView("$a+x$", 3);
+    assert.equal(tryExecuteSmartInputText(hIme.view, 3, "sum", provider), true);
+    assert.equal(hIme.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hIme.getState().selection.main.head, 7);
+
+    const hConfirm = makeMockView("$a+alpx$", 6);
+    assert.equal(tryExecuteSmartInputText(hConfirm.view, 6, " ", provider), true);
+    assert.equal(hConfirm.getState().doc.toString(), "$a+\\alpha x$");
+    assert.equal(hConfirm.getState().selection.main.head, 9);
+
+    // Structural delete: `sum` -> `;a` -> `x` -> Backspace deletes `\alpha` without gluing `\sumx`
+    const hDel = makeMockView("$\\sum\\alpha x$", 11);
+    assert.equal(executeSmartBackspace(hDel.view, true), true);
+    assert.equal(hDel.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hDel.getState().selection.main.head, 5);
+    assert.equal(executeSmartBackspace(hDel.view, true), true);
+    assert.equal(hDel.getState().doc.toString(), "$x$");
+    assert.equal(hDel.getState().selection.main.head, 1);
+
+    // Single non-letter separator delete `$\sum+|x$` preserves space -> `$\sum| x$`
+    const hPlus = makeMockView("$\\sum+x$", 6);
+    assert.equal(executeSmartBackspace(hPlus.view, true), true);
+    assert.equal(hPlus.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hPlus.getState().selection.main.head, 5);
   });
 });

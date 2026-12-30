@@ -85,6 +85,37 @@ function isAsciiLetter(ch: string): boolean {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
 
+/**
+ * Returns true when `text` ends with an unescaped alphabetical LaTeX control word
+ * (`\cmd` preceded by an odd number of backslashes; ignores `\\cmd`, `\{`, `\|`, etc.).
+ */
+export function endsWithControlWord(text: string): boolean {
+  let i = text.length - 1;
+  if (i < 1 || !isAsciiLetter(text[i])) return false;
+  while (i >= 0 && isAsciiLetter(text[i])) i--;
+  if (i < 0 || text[i] !== "\\") return false;
+  let backslashes = 0;
+  while (i >= 0 && text[i] === "\\") {
+    backslashes++;
+    i--;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Returns true when placing `left` immediately before `right` in LaTeX math mode would
+ * lexically merge a trailing alphabetical control word (`\cmd`) with a leading ASCII
+ * letter (`[a-zA-Z]`), e.g. `\sum` + `x` -> `\sumx`.
+ */
+export function wouldMergeControlWord(left: string, right: string): boolean {
+  return (
+    left.length > 0 &&
+    right.length > 0 &&
+    isAsciiLetter(right[0]) &&
+    endsWithControlWord(left)
+  );
+}
+
 function isHorizontalSpace(ch: string): boolean {
   return ch === " " || ch === "\t";
 }

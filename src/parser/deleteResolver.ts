@@ -1,5 +1,12 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "./commandTable";
+import { isInsideUnclosedNonMathScope, wouldMergeControlWord } from "./tokenizer";
 import { BracketObject, DeleteSpan, LatexObject, MathTree } from "./types";
+
+export interface StructuralDeleteEdit {
+  from: number;
+  to: number;
+  insert: "" | " ";
+}
 
 function isBracelessScriptBracket(node: BracketObject): boolean {
   return (
@@ -163,6 +170,68 @@ export function resolveStructuralDelete(
   }
 
   return span;
+}
+
+function isPosInNonMathSlot(objects: readonly LatexObject[], relPos: number): boolean {
+  for (const obj of objects) {
+    if (obj.kind !== "bracket") continue;
+    if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
+    for (let s = 0; s < obj.slots.length; s++) {
+      const slot = obj.slots[s];
+      if (relPos < slot.bodyFrom || relPos > slot.bodyTo) continue;
+      if (slot.mode !== "math") return true;
+      return isPosInNonMathSlot(slot.children, relPos);
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `" "` when removing `[span.from, span.to)` inside a math slot would lexically
+ * merge a preceding alphabetical control word (`\cmd`) with a following ASCII letter
+ * (`[a-zA-Z]`), or `""` otherwise.
+ */
+export function resolveDeleteBoundarySeparator(
+  tree: MathTree,
+  span: DeleteSpan
+): "" | " " {
+  const left = tree.source.slice(0, span.from);
+  const right = tree.source.slice(span.to);
+  if (!wouldMergeControlWord(left, right)) return "";
+  if (isPosInNonMathSlot(tree.roots, span.from) || isInsideUnclosedNonMathScope(left)) {
+    return "";
+  }
+  return " ";
+}
+
+/**
+ * Resolves a structural Backspace edit together with any separating space needed to keep
+ * a preceding `\cmd` from merging with a following ASCII letter (covering both structural
+ * deletions like `\sum\alpha x` -> `\sum x` and standalone non-letter separators like
+ * `\sum+x` -> `\sum x`, while leaving mid-command letter edits native).
+ */
+export function resolveStructuralDeleteEdit(
+  tree: MathTree,
+  relPos: number,
+  options?: StructuralDeleteOptions
+): StructuralDeleteEdit | null {
+  const span = resolveStructuralDelete(tree, relPos, options);
+  if (span) {
+    return {
+      from: span.from,
+      to: span.to,
+      insert: resolveDeleteBoundarySeparator(tree, span),
+    };
+  }
+
+  if (relPos <= 0 || relPos >= tree.source.length) return null;
+  const target = findTriggeredObject(tree, relPos);
+  if (!target || target.from !== relPos - 1 || target.to !== relPos) return null;
+  const ch = tree.source[target.from];
+  if (!ch || /[a-zA-Z]/.test(ch)) return null;
+
+  const insert = resolveDeleteBoundarySeparator(tree, { from: target.from, to: target.to });
+  return insert === " " ? { from: target.from, to: target.to, insert } : null;
 }
 
 export type ForwardStructuralDeleteResult =

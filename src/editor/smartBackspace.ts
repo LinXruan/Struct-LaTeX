@@ -5,7 +5,11 @@ import { resolvePureStructuralDeleteWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
 import { InputRuleHelpers } from "../input/types";
 import { buildMathTree } from "../parser/builder";
-import { resolveStructuralDelete } from "../parser/deleteResolver";
+import {
+  resolveDeleteBoundarySeparator,
+  resolveStructuralDelete,
+  resolveStructuralDeleteEdit,
+} from "../parser/deleteResolver";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import {
   AnalyzedMathBlock,
@@ -32,9 +36,14 @@ export interface SmartBackspaceOptions {
   onJsError?: TriggerJsErrorReporter;
 }
 
-function dispatchAtomicDelete(view: EditorView, from: number, to: number): boolean {
+function dispatchAtomicDelete(
+  view: EditorView,
+  from: number,
+  to: number,
+  insert: "" | " " = ""
+): boolean {
   view.dispatch({
-    changes: { from, to, insert: "" },
+    changes: { from, to, insert },
     selection: { anchor: from },
     annotations: [isolateHistory.of("full")],
     userEvent: "delete.struct-latex",
@@ -67,15 +76,16 @@ export function executeSmartBackspace(
   if (!analyzed) return false;
 
   const relPos = pos - analyzed.region.contentFrom;
-  const relSpan = resolveStructuralDelete(analyzed.tree, relPos, {
+  const relEdit = resolveStructuralDeleteEdit(analyzed.tree, relPos, {
     promotePostfixModifiers: visualMode,
   });
-  if (!relSpan) return false;
+  if (!relEdit) return false;
 
   return dispatchAtomicDelete(
     view,
-    analyzed.region.contentFrom + relSpan.from,
-    analyzed.region.contentFrom + relSpan.to
+    analyzed.region.contentFrom + relEdit.from,
+    analyzed.region.contentFrom + relEdit.to,
+    relEdit.insert
   );
 }
 
@@ -118,10 +128,12 @@ function tryDispatchTriggerDelete(
     );
     if (!mergedRelSpan) return false;
 
+    const sep = resolveDeleteBoundarySeparator(analyzed.tree, mergedRelSpan);
     return dispatchAtomicDelete(
       view,
       contentFrom + mergedRelSpan.from,
-      contentFrom + mergedRelSpan.to
+      contentFrom + mergedRelSpan.to,
+      sep
     );
   }
 
@@ -135,7 +147,10 @@ function tryDispatchTriggerDelete(
   const cleanFrom = Math.min(relSpan.from, relTrigFrom);
   const cleanTo = Math.max(relSpan.to, cleanRelPos);
   const mathTo = relTrigTo + (cleanTo - cleanRelPos);
-  const insert = cleanSource.slice(cleanFrom, relSpan.from) + cleanSource.slice(relSpan.to, cleanTo);
+  let insert = cleanSource.slice(cleanFrom, relSpan.from) + cleanSource.slice(relSpan.to, cleanTo);
+  if (insert.length === 0) {
+    insert = resolveDeleteBoundarySeparator(analyzed.tree, { from: cleanFrom, to: mathTo });
+  }
   const absFrom = contentFrom + cleanFrom;
   const absTo = contentFrom + mathTo;
   const anchor = contentFrom + relSpan.from;

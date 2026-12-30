@@ -3,7 +3,11 @@ import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Notice } from "obsidian";
 import { t } from "../../i18n";
-import { resolveForwardStructuralDelete } from "../../parser/deleteResolver";
+import {
+  resolveDeleteBoundarySeparator,
+  resolveForwardStructuralDelete,
+} from "../../parser/deleteResolver";
+import { wouldMergeControlWord } from "../../parser/tokenizer";
 import { MathTree } from "../../parser/types";
 import {
   isPosInTextOrRawSlot,
@@ -127,6 +131,31 @@ function getRelativeSelectionInsideRegion(
   };
 }
 
+function applyMathBoundarySpacing(
+  source: string,
+  relFrom: number,
+  relTo: number,
+  insertText: string,
+  inTextOrRaw: boolean
+): { insert: string; cursorOffset: number } {
+  if (inTextOrRaw || insertText.length === 0) {
+    return { insert: insertText, cursorOffset: insertText.length };
+  }
+  const left = source.slice(0, relFrom);
+  const right = source.slice(relTo);
+  let insert = insertText;
+  let cursorOffset = insertText.length;
+
+  if (wouldMergeControlWord(left, insert)) {
+    insert = " " + insert;
+    cursorOffset += 1;
+  }
+  if (wouldMergeControlWord(left + insert, right)) {
+    insert = insert + " ";
+  }
+  return { insert, cursorOffset };
+}
+
 /**
  * Deletes the currently selected range inside `region` atomically (with dangling-separator
  * absorption). Returns true if a non-empty visual selection was deleted.
@@ -146,11 +175,12 @@ export function executeVisualDeleteSelection(
     from: relSel.from,
     to: relSel.to,
   };
+  const sep = resolveDeleteBoundarySeparator(tree, span);
   const absFrom = region.contentFrom + span.from;
   const absTo = region.contentFrom + span.to;
 
   view.dispatch({
-    changes: { from: absFrom, to: absTo, insert: "" },
+    changes: { from: absFrom, to: absTo, insert: sep },
     selection: { anchor: absFrom },
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
@@ -220,10 +250,15 @@ export class VisualEditSession {
     return inTextOrRaw ? sanitized : normalizeBracelessScriptsInText(sanitized, parseBars);
   }
 
-  private dispatchPlainInsert(pos: number, text: string, userEvent = "input.type"): void {
+  private dispatchPlainInsert(
+    pos: number,
+    text: string,
+    userEvent = "input.type",
+    cursorOffset = text.length
+  ): void {
     this.view.dispatch({
       changes: { from: pos, to: pos, insert: text },
-      selection: { anchor: pos + text.length },
+      selection: { anchor: pos + cursorOffset },
       scrollIntoView: true,
       userEvent,
     });
@@ -253,11 +288,21 @@ export class VisualEditSession {
     );
     if (text.length > 0 && insertText.length === 0) return false;
 
+    const inTextOrRaw =
+      region.contentFrom < region.contentTo && isPosInTextOrRawSlot(tree, span.from);
+    const spaced = applyMathBoundarySpacing(
+      tree.source,
+      span.from,
+      span.to,
+      insertText,
+      inTextOrRaw
+    );
+
     const absFrom = region.contentFrom + span.from;
     const absTo = region.contentFrom + span.to;
     this.view.dispatch({
-      changes: { from: absFrom, to: absTo, insert: insertText },
-      selection: { anchor: absFrom + insertText.length },
+      changes: { from: absFrom, to: absTo, insert: spaced.insert },
+      selection: { anchor: absFrom + spaced.cursorOffset },
       scrollIntoView: true,
       annotations: [isolateHistory.of("full")],
       userEvent: isPaste ? "input.paste" : "input.type",
@@ -423,8 +468,9 @@ export class VisualEditSession {
         const absFrom = region.contentFrom + forward.span.from;
         const absTo = region.contentFrom + forward.span.to;
         if (absTo > absFrom) {
+          const sep = resolveDeleteBoundarySeparator(tree, forward.span);
           this.view.dispatch({
-            changes: { from: absFrom, to: absTo, insert: "" },
+            changes: { from: absFrom, to: absTo, insert: sep },
             selection: { anchor: absFrom },
             scrollIntoView: true,
             annotations: [isolateHistory.of("full")],
@@ -479,9 +525,18 @@ export class VisualEditSession {
     const relPos = sel.head - this.active.region.contentFrom;
 
     if (isPaste) {
-      const insertText = this.prepareCommittedText(text, relPos, true);
+      const region = this.active.region;
+      const tree =
+        region.contentFrom < region.contentTo
+          ? analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree
+          : undefined;
+      const insertText = this.prepareCommittedText(text, relPos, true, tree);
       if (!insertText) return;
-      this.dispatchPlainInsert(sel.head, insertText, "input.paste");
+      const inTextOrRaw = tree ? isPosInTextOrRawSlot(tree, relPos) : false;
+      const spaced = tree
+        ? applyMathBoundarySpacing(tree.source, relPos, relPos, insertText, inTextOrRaw)
+        : { insert: insertText, cursorOffset: insertText.length };
+      this.dispatchPlainInsert(sel.head, spaced.insert, "input.paste", spaced.cursorOffset);
       return;
     }
 

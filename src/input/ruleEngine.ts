@@ -1,3 +1,4 @@
+import { wouldMergeControlWord } from "../parser/tokenizer";
 import { expandTemplate, slicesBackslashToken } from "./contextBuilder";
 import { convertOutputDialect } from "./dialectConverter";
 import { CompiledRule, CompiledRuleSet } from "./ruleCompiler";
@@ -184,6 +185,46 @@ function finalizeDialect(
   };
 }
 
+function applyControlWordBoundarySpacing(
+  rule: InputRule,
+  action: ResolvedRuleAction,
+  ctx: InputRuleContext
+): ResolvedRuleAction {
+  if (!ctx.inMath || ctx.inCode || ctx.inTextMode || ctx.inEnvName) return action;
+
+  const leftBefore = ctx.text.slice(0, Math.max(0, ctx.text.length - action.replaceLength));
+  const rightAfter = ctx.after.slice(action.deleteAfter);
+
+  let { insert, cursorOffset } = action;
+  let changed = false;
+
+  if (isExcludedInCommand(rule) && wouldMergeControlWord(leftBefore, insert)) {
+    insert = " " + insert;
+    cursorOffset += 1;
+    changed = true;
+  }
+
+  if (wouldMergeControlWord(leftBefore + insert, rightAfter)) {
+    insert = insert + " ";
+    changed = true;
+  }
+
+  return changed ? { ...action, insert, cursorOffset } : action;
+}
+
+function finalizeRuleAction(
+  rule: InputRule,
+  rawAction: ResolvedRuleAction,
+  ctx: InputRuleContext,
+  dialect: OutputDialect
+): ResolvedRuleAction {
+  return applyControlWordBoundarySpacing(
+    rule,
+    finalizeDialect(rule, rawAction, ctx, dialect),
+    ctx
+  );
+}
+
 /**
  * Evaluates a single compiled rule against `ctx`, returning both raw and dialect-converted actions.
  * Shared directly by `previewEvaluator` so previews honor 100% of runtime guards.
@@ -199,7 +240,7 @@ export function evaluateSingleRule(
   if (!rawAction) return null;
   return {
     rawAction,
-    finalAction: finalizeDialect(compiled.rule, rawAction, ctx, dialect),
+    finalAction: finalizeRuleAction(compiled.rule, rawAction, ctx, dialect),
   };
 }
 
@@ -219,7 +260,7 @@ function matchFirstFromList(
     if (!rawAction) continue;
     return {
       rule: compiled.rule,
-      action: finalizeDialect(compiled.rule, rawAction, ctx, dialect),
+      action: finalizeRuleAction(compiled.rule, rawAction, ctx, dialect),
     };
   }
   return null;

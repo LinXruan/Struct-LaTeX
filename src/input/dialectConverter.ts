@@ -4,7 +4,7 @@ import {
   CommandSignature,
 } from "../parser/commandTable";
 import { matchDelimiters } from "../parser/matcher";
-import { Token, tokenizeMath } from "../parser/tokenizer";
+import { Token, tokenizeMath, wouldMergeControlWord } from "../parser/tokenizer";
 import { OutputDialect } from "./types";
 
 const UPPER_BB: Readonly<Record<string, string>> = {
@@ -118,11 +118,6 @@ function convertAlignBreak(text: string, dialect: "latex" | "unicode"): string {
     }
   }
   return text;
-}
-
-function needsTrailingSpaceAfterCmd(cmd: string, nextSourceChar: string | undefined): boolean {
-  if (!nextSourceChar || !/[a-zA-Z]/.test(nextSourceChar)) return false;
-  return /^\\[a-zA-Z]+$/.test(cmd);
 }
 
 interface EmittedChunk {
@@ -285,7 +280,7 @@ function buildConvertedChunks(
       const cmd = UNICODE_TO_LATEX_CMD.get(tok.text);
       if (cmd) {
         const nextChar = source[tok.to];
-        const emitted = needsTrailingSpaceAfterCmd(cmd, nextChar) ? `${cmd} ` : cmd;
+        const emitted = nextChar !== undefined && wouldMergeControlWord(cmd, nextChar) ? `${cmd} ` : cmd;
         chunks.push({ from: tok.from, to: tok.to, text: emitted });
         continue;
       }

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildMathTree } from "../../src/parser/builder";
 import {
+  resolveDeleteBoundarySeparator,
   resolveForwardStructuralDelete,
   resolveStructuralDelete,
+  resolveStructuralDeleteEdit,
 } from "../../src/parser/deleteResolver";
 import { MathParseOptions } from "../../src/parser/types";
 
@@ -554,5 +556,40 @@ describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Trig
     assert.deepEqual(resolveForwardStructuralDelete(buildMathTree("a % c\n b"), 2), {
       kind: "block",
     });
+  });
+
+  it("[PLAN 107] preserves a separating space when structural deletion would glue \\cmd onto a letter", () => {
+    const applyEdit = (pattern: string) => {
+      const pos = pattern.indexOf(CARET);
+      assert.notEqual(pos, -1);
+      const src = pattern.slice(0, pos) + pattern.slice(pos + 1);
+      const edit = resolveStructuralDeleteEdit(buildMathTree(src), pos);
+      if (!edit) return null;
+      return src.slice(0, edit.from) + edit.insert + src.slice(edit.to) + `@${edit.from}`;
+    };
+
+    // Deleting `\alpha `, `(a)`, `_{i}`, `+`, or `2` between `\sum` and `x` inserts `" "` at `from`
+    assert.equal(applyEdit("\\sum\\alpha▮ x"), "\\sum x@4");
+    assert.equal(applyEdit("\\sum\\alpha ▮x"), "\\sum x@4");
+    assert.equal(applyEdit("\\sum(a)▮x"), "\\sum x@4");
+    assert.equal(applyEdit("\\sum_{i}▮x"), "\\sum x@4");
+    assert.equal(applyEdit("\\sum+▮x"), "\\sum x@4");
+    assert.equal(applyEdit("\\sum2▮x"), "\\sum x@4");
+    assert.equal(applyEdit("\\begin{align}\\sum+▮x\\end{align}"), "\\begin{align}\\sum x\\end{align}@17");
+
+    // 2nd Backspace at `\sum| x` deletes `\sum ` cleanly back to `|x`
+    assert.equal(applyEdit("\\sum▮ x"), "x@0");
+    assert.equal(applyEdit("a+\\sum▮ x"), "a+x@2");
+
+    // Mid-command letter edits and degraded letter edits remain native (`null`)
+    assert.equal(applyEdit("\\al▮pha"), null);
+    assert.equal(applyEdit("\\le▮ft(x"), null);
+    assert.equal(applyEdit("\\sum a▮x"), null);
+
+    // Non-math slots (`\text`, `\href` raw URL) never insert spaces
+    assert.equal(applyEdit("\\text{\\sum+▮x}"), null);
+    assert.equal(applyEdit("\\href{\\sum+▮x}{y}"), null);
+    const textTree = buildMathTree("\\text{\\sum\\alpha x}");
+    assert.equal(resolveDeleteBoundarySeparator(textTree, { from: 10, to: 17 }), "");
   });
 });

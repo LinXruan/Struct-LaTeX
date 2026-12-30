@@ -6,6 +6,7 @@ import {
   convertSourceForMathJaxRender,
   convertTokenForMathJaxRender,
 } from "../../src/input/dialectConverter";
+import { createDefaultRules } from "../../src/input/defaultRules";
 import { buildRuleHelpers, compileRules } from "../../src/input/ruleCompiler";
 import {
   evaluateAutoInput,
@@ -884,5 +885,157 @@ describe("Rule Engine — Triggers, Guards, Structural JS Context & Error Isolat
     const p2 = evaluateRulePreview(prefixedPairRule, "raw");
     assert.equal(p2.error, undefined);
     assert.equal(p2.rawOutput, "xOK2");
+  });
+
+  it("auto-separates trailing control words from following ASCII letters across dialects and rule types (PLAN 107)", () => {
+    const defaults = compileRules(createDefaultRules("zh"));
+
+    // Core bug: `a+|x` + `sum` -> `a+\sum| x` (cursor before the inserted space) in all 3 dialects
+    for (const dialect of ["latex", "unicode", "raw"] as const) {
+      const hit = evaluateAutoInput(defaults, makeMathCtx("a+su", "m", "x"), dialect);
+      assert.ok(hit, `op-sum should match in ${dialect}`);
+      assert.equal(hit.action.insert, "\\sum ", `dialect=${dialect}`);
+      assert.equal(hit.action.cursorOffset, 4, `dialect=${dialect}`);
+    }
+
+    // `unicode` dialect skips space when output converts to a Unicode symbol (`\int` -> `∫`)
+    const intUni = evaluateAutoInput(defaults, makeMathCtx("a+in", "t", "x"), "unicode");
+    assert.ok(intUni);
+    assert.equal(intUni.action.insert, "∫");
+    assert.equal(intUni.action.cursorOffset, 1);
+
+    const intLatex = evaluateAutoInput(defaults, makeMathCtx("a+in", "t", "x"), "latex");
+    assert.ok(intLatex);
+    assert.equal(intLatex.action.insert, "\\int ");
+    assert.equal(intLatex.action.cursorOffset, 4);
+
+    // Must NOT skip when `cmd + after[0]` forms a longer command prefix (`\sinh`, `\top`, `\leq`, `\int`, `\neg`)
+    for (const [before, key, after, expected] of [
+      ["a+si", "n", "h", "\\sin "],
+      ["a+-", ">", "p", "\\to "],
+      ["a+<", "=", "q", "\\le "],
+      ["a+in", "n", "t", "\\in "],
+      ["a+!", "=", "g", "\\ne "],
+      ["a+de", "t", "x", "\\det "],
+      ["a+;", "a", "x", "\\alpha "],
+    ] as const) {
+      const hit = evaluateAutoInput(defaults, makeMathCtx(before, key, after), "latex");
+      assert.ok(hit, `Expected match for ${before}${key}|${after}`);
+      assert.equal(hit.action.insert, expected, `Input ${before}${key}|${after}`);
+      assert.equal(hit.action.cursorOffset, expected.length - 1);
+    }
+
+    // Interior `$0` placeholder rules ending in a control word (`lra` -> `\left\langle$0\right\rangle`)
+    const lra = evaluateAutoInput(defaults, makeMathCtx("a+lr", "a", "x"), "latex");
+    assert.ok(lra);
+    assert.equal(lra.action.insert, "\\left\\langle\\right\\rangle ");
+    assert.equal(lra.action.cursorOffset, 12);
+
+    // No extra space when already spaced or followed by non-letter / Unicode / `\` / `$`
+    for (const after of ["", " x", "2", "_", "^", "\\alpha", "α", ")", "$"]) {
+      const hit = evaluateAutoInput(defaults, makeMathCtx("a+su", "m", after), "latex");
+      assert.ok(hit);
+      assert.equal(hit.action.insert, "\\sum", `after=${JSON.stringify(after)}`);
+      assert.equal(hit.action.cursorOffset, 4);
+    }
+
+    // `deleteAfter` checks the character remaining AFTER deletion
+    const jsDelAfter: InputRule = {
+      id: "js-del-after",
+      name: "del after",
+      group: "g",
+      type: "js",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      code: 'if (ctx.key !== "!") return null; return { replaceLength: 1, deleteAfter: 1, insert: "\\\\sum" };',
+    };
+    const jsCompiled = compileRules([jsDelAfter]);
+    assert.equal(evaluateAutoInput(jsCompiled, makeMathCtx("a+", "!", "xy"), "latex")?.action.insert, "\\sum ");
+    assert.equal(evaluateAutoInput(jsCompiled, makeMathCtx("a+", "!", "x+"), "latex")?.action.insert, "\\sum");
+
+    // Left-seam protection (hotkey / non-letter rule inserting letter-leading text after `\sin`)
+    // and both-seam protection (`\sin|y` + hotkey `x\sum` -> `" x\\sum "`)
+    const seamRules: InputRule[] = [
+      {
+        id: "hk-dx",
+        name: "dx",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Alt+D",
+        trigger: "",
+        replacement: "dx",
+      },
+      {
+        id: "hk-xsum",
+        name: "xsum",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Alt+S",
+        trigger: "",
+        replacement: "x\\sum",
+      },
+      {
+        id: "unicode-alpha-raw",
+        name: "raw unicode alpha",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "ua",
+        replacement: "α",
+      },
+    ];
+    const seamCompiled = compileRules(seamRules);
+    const leftHit = evaluateHotkey(seamCompiled, makeMathCtx("\\sin", "", ""), "Alt+D", "latex");
+    assert.deepEqual(leftHit?.action, { replaceLength: 0, deleteAfter: 0, insert: " dx", cursorOffset: 3 });
+
+    const bothHit = evaluateHotkey(seamCompiled, makeMathCtx("\\sin", "", "y"), "Alt+S", "latex");
+    assert.deepEqual(bothHit?.action, { replaceLength: 0, deleteAfter: 0, insert: " x\\sum ", cursorOffset: 6 });
+
+    // Custom Unicode replacement converted to LaTeX still gets trailing separator before `x`
+    assert.equal(evaluateAutoInput(seamCompiled, makeMathCtx("a+u", "a", "x"), "latex")?.action.insert, "\\alpha ");
+    assert.equal(evaluateAutoInput(seamCompiled, makeMathCtx("a+u", "a", "x"), "unicode")?.action.insert, "α");
+
+    // `rx-chain-leftrightarrow` (`excludeInCommand: false`) must NOT split `\sin` on `\sin\leftarrow>`
+    const chainHit = evaluateAutoInput(defaults, makeMathCtx("\\sin\\leftarrow", ">", "x"), "latex");
+    assert.ok(chainHit);
+    assert.equal(chainHit.action.insert, "n\\leftrightarrow ");
+    assert.equal(chainHit.action.cursorOffset, "n\\leftrightarrow".length);
+
+    // Non-math / text-mode / env-name contexts stay untouched
+    const allowInText: InputRule = {
+      id: "text-slot-sum",
+      name: "sum in text",
+      group: "g",
+      type: "text",
+      enabled: true,
+      scope: "any",
+      triggerMode: "auto",
+      trigger: "sum",
+      replacement: "\\sum",
+      guards: { excludeInTextMode: false, excludeInEnvName: false },
+    };
+    const anyCompiled = compileRules([allowInText]);
+    assert.equal(evaluateAutoInput(anyCompiled, makeMathCtx("\\text{su", "m", "x}"), "latex")?.action.insert, "\\sum");
+    assert.equal(evaluateAutoInput(anyCompiled, makeMathCtx("\\begin{su", "m", "x}"), "latex")?.action.insert, "\\sum");
+    const proseCtx = buildRuleContext({
+      key: "m",
+      before: "su",
+      after: "x",
+      inMath: false,
+      inBlockMath: false,
+      inCode: false,
+      tree: null,
+      relPos: 0,
+    });
+    assert.equal(evaluateAutoInput(anyCompiled, proseCtx, "latex")?.action.insert, "\\sum");
   });
 });

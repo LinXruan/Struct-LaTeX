@@ -12,7 +12,11 @@ import {
 } from "../../src/parser/commandTable";
 import { resolveStructuralDelete } from "../../src/parser/deleteResolver";
 import { collectRainbowBracketSpans } from "../../src/parser/rainbowResolver";
-import { tokenizeMath } from "../../src/parser/tokenizer";
+import {
+  endsWithControlWord,
+  tokenizeMath,
+  wouldMergeControlWord,
+} from "../../src/parser/tokenizer";
 import { buildAnnotatedRenderTex } from "../../src/visual/renderTexBuilder";
 
 function rainbowPairs(source: string): Array<[string, number]> {
@@ -463,5 +467,50 @@ describe("BUG 2 — Lexer, Star Commands, Env Headers & SlotMode Inheritance (P-
       }
       assert.deepEqual(deleteAtCaret(`${cmd}▮`), { result: "▮", intercepted: true });
     }
+  });
+});
+
+describe("PLAN 107 — Control-Word Lexical Boundary Predicates", () => {
+  it("detects unescaped trailing alphabetical control words with odd backslash parity", () => {
+    for (const positive of ["\\sum", "a+\\alpha", "\\left\\Vert", "\\right\\rangle", "\\\\\\sum", "x\\\\\\a"]) {
+      assert.equal(endsWithControlWord(positive), true, `Expected true for ${JSON.stringify(positive)}`);
+    }
+    for (const negative of [
+      "",
+      "\\",
+      "sum",
+      "a+b",
+      "\\sum ",
+      "\\\\sum",
+      "a\\\\sum",
+      "\\\\\\\\sum",
+      "\\{",
+      "\\|",
+      "\\\\",
+      "\\,",
+      "∑",
+      "\\frac{a}{b}",
+      "\\sum2",
+    ]) {
+      assert.equal(endsWithControlWord(negative), false, `Expected false for ${JSON.stringify(negative)}`);
+    }
+  });
+
+  it("identifies control-word / ASCII-letter lexical merges accurately", () => {
+    assert.equal(wouldMergeControlWord("a+\\sum", "x"), true);
+    assert.equal(wouldMergeControlWord("\\right\\rangle", "Z"), true);
+    assert.equal(wouldMergeControlWord("\\\\\\alpha", "beta"), true);
+
+    assert.equal(wouldMergeControlWord("a+\\sum", ""), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", " x"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "2"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "_"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "^"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "\\alpha"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "α"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum", "$"), false);
+    assert.equal(wouldMergeControlWord("a+\\\\sum", "x"), false);
+    assert.equal(wouldMergeControlWord("a+∑", "x"), false);
+    assert.equal(wouldMergeControlWord("a+\\sum ", "x"), false);
   });
 });
