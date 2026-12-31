@@ -32,6 +32,7 @@ import {
   SmartInputProvider,
 } from "./editor/smartInput";
 import { createSmartJumpExtension, executeSmartJump, SmartJumpOptions } from "./editor/smartJump";
+import { createTabstopExtension } from "./editor/tabstopField";
 import { createVimModeExtension } from "./editor/vimMode";
 import {
   VISUAL_PROXY_CLASS,
@@ -202,6 +203,7 @@ export default class StructLatexPlugin extends Plugin {
       createVimModeExtension(),
       emptyInlinePairField,
       createSmartInputKeydownExtension(smartInputProvider),
+      createTabstopExtension(),
       ...jumpOptionsList.map((opts) => createSmartJumpExtension(opts)),
       createSmartBackspaceExtension(backspaceOptions),
       createSmartInputTextExtension(smartInputProvider),

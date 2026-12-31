@@ -355,7 +355,25 @@ export function sanitizeJsRuleAction(
     cursorOffset = Math.max(0, Math.min(Math.floor(raw.cursorOffset), raw.insert.length));
   }
 
-  return { replaceLength, deleteAfter, insert: raw.insert, cursorOffset };
+  let nextCursorOffsets: number[] | undefined;
+  if (raw.nextCursorOffsets !== undefined) {
+    if (!Array.isArray(raw.nextCursorOffsets)) return null;
+    const cleaned: number[] = [];
+    let prev = cursorOffset;
+    for (const item of raw.nextCursorOffsets) {
+      if (typeof item !== "number" || !Number.isFinite(item)) return null;
+      const clamped = Math.max(0, Math.min(Math.floor(item), raw.insert.length));
+      if (clamped !== prev) {
+        cleaned.push(clamped);
+        prev = clamped;
+      }
+    }
+    if (cleaned.length > 0) nextCursorOffsets = cleaned;
+  }
+
+  return nextCursorOffsets
+    ? { replaceLength, deleteAfter, insert: raw.insert, cursorOffset, nextCursorOffsets }
+    : { replaceLength, deleteAfter, insert: raw.insert, cursorOffset };
 }
 
 /**

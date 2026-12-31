@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { clearTabstopsEffect, hasActiveTabstops } from "../tabstopField";
 import { CaretStop } from "../../visual/caretModel";
 import {
   resolveObjectSelectionAtOffset,
@@ -281,12 +282,14 @@ export class VisualSelectionOverlay {
   }
 
   private dispatchSelection(anchorRel: number, headRel = anchorRel): void {
+    const view = this.host.getView();
     const from = this.host.getRegion().contentFrom;
-    this.host.getView().dispatch({
+    view.dispatch({
       selection:
         anchorRel === headRel
           ? { anchor: from + anchorRel }
           : { anchor: from + anchorRel, head: from + headRel },
+      ...(hasActiveTabstops(view.state) ? { effects: clearTabstopsEffect.of(null) } : {}),
       scrollIntoView: true,
       userEvent: "select.struct-latex",
     });

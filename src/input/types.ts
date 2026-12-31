@@ -136,6 +136,13 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   normalizeBracelessScripts: true,
 };
 
+export interface ExpandedTemplate {
+  insert: string;
+  cursorOffset: number;
+  /** Optional ordered follow-up caret offsets relative to `insert` for one-shot tabstop jumps */
+  nextCursorOffsets?: number[];
+}
+
 export interface RuleAction {
   /** Number of characters at the end of `ctx.text` (`before + key`) to replace */
   replaceLength: number;
@@ -145,6 +152,8 @@ export interface RuleAction {
   insert: string;
   /** Caret offset relative to the start of `insert` (defaults to `insert.length`) */
   cursorOffset?: number;
+  /** Optional ordered follow-up caret offsets relative to `insert` for one-shot tabstop jumps */
+  nextCursorOffsets?: readonly number[];
 }
 
 export interface ResolvedRuleAction {
@@ -152,12 +161,13 @@ export interface ResolvedRuleAction {
   deleteAfter: number;
   insert: string;
   cursorOffset: number;
+  nextCursorOffsets?: readonly number[];
 }
 
 export interface InputRuleHelpers {
   isKnownCommand(cmd: string): boolean;
   isCommandPrefix(prefix: string): boolean;
-  expandTemplate(tpl: string): { insert: string; cursorOffset: number };
+  expandTemplate(tpl: string): ExpandedTemplate;
 }
 
 export interface InputRuleContext {

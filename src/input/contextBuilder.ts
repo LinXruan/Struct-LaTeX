@@ -1,7 +1,7 @@
 import { isInsideUnclosedNonMathScope, tokenizeMath } from "../parser/tokenizer";
 import { LatexObject, MathTree, Slot } from "../parser/types";
 import { isCommandPrefix, isKnownCommand } from "./commandCatalog";
-import { InputRuleContext, InputRuleHelpers } from "./types";
+import { ExpandedTemplate, InputRuleContext, InputRuleHelpers } from "./types";
 
 /**
  * Splits `text` into `{ before, key }` where `key` is the final Unicode code point
@@ -20,23 +20,96 @@ export function splitLastCodePoint(text: string): { before: string; key: string 
   return { before: text.slice(0, len - 1), key: text.slice(len - 1) };
 }
 
+const MAX_TABSTOP_DIGITS = 6;
+
+function hasEvenPrecedingBackslashes(str: string, index: number): boolean {
+  let backslashes = 0;
+  for (let j = index - 1; j >= 0 && str[j] === "\\"; j--) backslashes++;
+  return backslashes % 2 === 0;
+}
+
 /**
- * Expands `$0` caret placeholders inside a replacement template.
- * Unescaped `$0` sets the cursor position and is stripped; `\$0` keeps `$0` literal.
+ * Parses an unescaped tabstop placeholder at `str[index] === "$"`:
+ * - `$0` -> `{ stopIndex: 0, end: index + 2 }`
+ * - `${N}` (non-negative integer up to 6 digits) -> `{ stopIndex: N, end: closeBrace + 1 }`
+ * Escaped forms (`\$0`, `\${1}`) or non-numeric braces (`${foo}`) return `null`.
  */
-export function expandTemplate(tpl: string): { insert: string; cursorOffset: number } {
+export function parseTabstopMarker(
+  str: string,
+  index: number
+): { stopIndex: number; end: number } | null {
+  if (str[index] !== "$" || index + 1 >= str.length) return null;
+  if (!hasEvenPrecedingBackslashes(str, index)) return null;
+
+  const next = str[index + 1];
+  if (next === "0") {
+    return { stopIndex: 0, end: index + 2 };
+  }
+  if (next === "{") {
+    let end = index + 2;
+    while (
+      end < str.length &&
+      end - (index + 2) < MAX_TABSTOP_DIGITS &&
+      str[end] >= "0" &&
+      str[end] <= "9"
+    ) {
+      end++;
+    }
+    if (end > index + 2 && str[end] === "}") {
+      return { stopIndex: Number(str.slice(index + 2, end)), end: end + 1 };
+    }
+  }
+  return null;
+}
+
+/**
+ * Finalizes an expanded template string and numeric stop map into `{ insert, cursorOffset, nextCursorOffsets? }`.
+ * Stops are ordered ascending by index (`0 < 1 < 2 < ...`); consecutive duplicate offsets are deduplicated,
+ * and `nextCursorOffsets` is omitted when only zero or one distinct stop exists.
+ */
+export function finalizeExpandedStops(
+  insert: string,
+  stops: ReadonlyMap<number, number>
+): ExpandedTemplate {
+  if (stops.size === 0) {
+    return { insert, cursorOffset: insert.length };
+  }
+  const orderedKeys = Array.from(stops.keys()).sort((a, b) => a - b);
+  const cursorOffset = stops.get(orderedKeys[0])!;
+  if (orderedKeys.length === 1) {
+    return { insert, cursorOffset };
+  }
+
+  const nextCursorOffsets: number[] = [];
+  let prev = cursorOffset;
+  for (let k = 1; k < orderedKeys.length; k++) {
+    const pos = stops.get(orderedKeys[k])!;
+    if (pos !== prev) {
+      nextCursorOffsets.push(pos);
+      prev = pos;
+    }
+  }
+
+  return nextCursorOffsets.length > 0
+    ? { insert, cursorOffset, nextCursorOffsets }
+    : { insert, cursorOffset };
+}
+
+/**
+ * Expands unescaped `$0` and `${N}` (`N >= 0`) caret/tabstop placeholders inside a replacement template.
+ * Escaped `\$0` / `\${N}` remain literal; repeated indices keep only their first occurrence.
+ */
+export function expandTemplate(tpl: string): ExpandedTemplate {
   let out = "";
-  let cursorOffset: number | null = null;
+  const stops = new Map<number, number>();
   let i = 0;
 
   while (i < tpl.length) {
-    if (tpl[i] === "$" && tpl[i + 1] === "0") {
-      let backslashes = 0;
-      for (let j = i - 1; j >= 0 && tpl[j] === "\\"; j--) backslashes++;
-
-      if (backslashes % 2 === 0) {
-        if (cursorOffset === null) cursorOffset = out.length;
-        i += 2;
+    if (tpl[i] === "$" && i + 1 < tpl.length) {
+      const marker = parseTabstopMarker(tpl, i);
+      if (marker) {
+        if (!stops.has(marker.stopIndex)) stops.set(marker.stopIndex, out.length);
+        i = marker.end;
         continue;
       }
     }
@@ -44,10 +117,7 @@ export function expandTemplate(tpl: string): { insert: string; cursorOffset: num
     i++;
   }
 
-  return {
-    insert: out,
-    cursorOffset: cursorOffset ?? out.length,
-  };
+  return finalizeExpandedStops(out, stops);
 }
 
 const DEFAULT_HELPERS: InputRuleHelpers = {

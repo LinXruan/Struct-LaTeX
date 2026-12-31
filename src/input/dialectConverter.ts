@@ -292,6 +292,67 @@ function buildConvertedChunks(
   return chunks;
 }
 
+function mapOffsetThroughChunks(
+  source: string,
+  chunks: readonly EmittedChunk[],
+  offset: number
+): number {
+  const clamped = Math.max(0, Math.min(offset, source.length));
+  let outLen = 0;
+  for (const chunk of chunks) {
+    if (clamped <= chunk.from) return outLen;
+    const origSlice = source.slice(chunk.from, chunk.to);
+    if (clamped <= chunk.to && chunk.text === origSlice) {
+      return outLen + (clamped - chunk.from);
+    }
+    outLen += chunk.text.length;
+    if (clamped <= chunk.to) return outLen;
+  }
+  return outLen;
+}
+
+/**
+ * Converts a math output snippet between `latex`, `unicode`, and `raw` at the token level,
+ * accurately remapping `cursorOffset` and any follow-up `nextCursorOffsets` across UTF-16 length changes.
+ */
+export function convertOutputDialectWithOffsets(
+  insert: string,
+  cursorOffset: number,
+  nextCursorOffsets: readonly number[] | undefined,
+  dialect: OutputDialect
+): { insert: string; cursorOffset: number; nextCursorOffsets?: number[] } {
+  const clampedCursor = Math.max(0, Math.min(cursorOffset, insert.length));
+  if (dialect === "raw" || insert.length === 0) {
+    if (!nextCursorOffsets || nextCursorOffsets.length === 0) {
+      return { insert, cursorOffset: clampedCursor };
+    }
+    const clampedNext = nextCursorOffsets.map((pos) => Math.max(0, Math.min(pos, insert.length)));
+    return { insert, cursorOffset: clampedCursor, nextCursorOffsets: clampedNext };
+  }
+
+  const chunks = buildConvertedChunks(insert, dialect);
+  let out = "";
+  for (const chunk of chunks) out += chunk.text;
+
+  const mappedCursor = mapOffsetThroughChunks(insert, chunks, clampedCursor);
+  if (!nextCursorOffsets || nextCursorOffsets.length === 0) {
+    return { insert: out, cursorOffset: mappedCursor };
+  }
+
+  const mappedNext: number[] = [];
+  let prev = mappedCursor;
+  for (const offset of nextCursorOffsets) {
+    const mapped = mapOffsetThroughChunks(insert, chunks, offset);
+    if (mapped !== prev) {
+      mappedNext.push(mapped);
+      prev = mapped;
+    }
+  }
+  return mappedNext.length > 0
+    ? { insert: out, cursorOffset: mappedCursor, nextCursorOffsets: mappedNext }
+    : { insert: out, cursorOffset: mappedCursor };
+}
+
 /**
  * Converts a math output snippet between `latex`, `unicode`, and `raw` at the token level,
  * accurately remapping `cursorOffset` across UTF-16 length changes (including surrogate pairs).
@@ -301,31 +362,8 @@ export function convertOutputDialect(
   cursorOffset: number,
   dialect: OutputDialect
 ): { insert: string; cursorOffset: number } {
-  const clampedCursor = Math.max(0, Math.min(cursorOffset, insert.length));
-  if (dialect === "raw" || insert.length === 0) {
-    return { insert, cursorOffset: clampedCursor };
-  }
-
-  const chunks = buildConvertedChunks(insert, dialect);
-  let out = "";
-  let mappedCursor = -1;
-
-  for (const chunk of chunks) {
-    if (mappedCursor === -1 && clampedCursor <= chunk.from) {
-      mappedCursor = out.length;
-    }
-    const origSlice = insert.slice(chunk.from, chunk.to);
-    if (mappedCursor === -1 && clampedCursor <= chunk.to && chunk.text === origSlice) {
-      mappedCursor = out.length + (clampedCursor - chunk.from);
-    }
-    out += chunk.text;
-    if (mappedCursor === -1 && clampedCursor <= chunk.to) {
-      mappedCursor = out.length;
-    }
-  }
-
-  if (mappedCursor === -1) mappedCursor = out.length;
-  return { insert: out, cursorOffset: mappedCursor };
+  const converted = convertOutputDialectWithOffsets(insert, cursorOffset, undefined, dialect);
+  return { insert: converted.insert, cursorOffset: converted.cursorOffset };
 }
 
 /**

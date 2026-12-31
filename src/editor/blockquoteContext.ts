@@ -273,6 +273,57 @@ export function isPosInMarkdownTable(state: EditorState, pos: number): boolean {
   return result;
 }
 
+function flattenSegmentWithOffsets(
+  segment: string,
+  offsets: readonly number[]
+): { text: string; mapped: number[] } {
+  if (offsets.length === 0) {
+    return { text: segment.replace(/\r?\n[ \t]*/g, " "), mapped: [] };
+  }
+
+  const re = /\r?\n[ \t]*/g;
+  const spans: Array<{ from: number; to: number; outFrom: number }> = [];
+  let text = "";
+  let lastEnd = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = re.exec(segment)) !== null) {
+    text += segment.slice(lastEnd, match.index);
+    const outFrom = text.length;
+    text += " ";
+    spans.push({ from: match.index, to: match.index + match[0].length, outFrom });
+    lastEnd = match.index + match[0].length;
+  }
+  text += segment.slice(lastEnd);
+
+  const mapped = offsets.map((rawOffset) => {
+    const pos = Math.max(0, Math.min(rawOffset, segment.length));
+    let delta = 0;
+    for (const span of spans) {
+      if (pos <= span.from) return pos + delta;
+      if (pos <= span.to) return span.outFrom + 1;
+      delta += 1 - (span.to - span.from);
+    }
+    return pos + delta;
+  });
+  return { text, mapped };
+}
+
+function remapOuterBlockTrimOffset(
+  rawPos: number,
+  fullLen: number,
+  bodyFrom: number,
+  bodyTo: number,
+  leadTrim: number,
+  nextLen: number
+): number {
+  if (rawPos <= 2) return rawPos;
+  if (rawPos <= bodyFrom) return 2;
+  if (rawPos >= fullLen - 2) return nextLen - (fullLen - rawPos);
+  if (rawPos >= bodyTo) return nextLen - 2;
+  return rawPos - leadTrim;
+}
+
 /**
  * Flattens a multiline smart-input insertion into a single-line form for single-line
  * constrained containers (inline `$...$` math, Markdown blockquotes/callouts, and
@@ -281,20 +332,51 @@ export function isPosInMarkdownTable(state: EditorState, pos: number): boolean {
  *
  * Splits at `cursorOffset` so leading indentation after `\n` collapses to a single space
  * without eating spaces after the cursor, then trims whitespace immediately inside outer
- * `$$...$$` delimiters symmetrically while mapping `cursorOffset` accurately.
+ * `$$...$$` delimiters symmetrically while mapping `cursorOffset` and any `extraOffsets`.
  */
 export function flattenMultilineInsert(
   insert: string,
-  cursorOffset: number
-): { insert: string; cursorOffset: number } {
+  cursorOffset: number,
+  extraOffsets?: readonly number[]
+): { insert: string; cursorOffset: number; extraOffsets?: number[] } {
+  const hasExtras = Boolean(extraOffsets && extraOffsets.length > 0);
   if (!insert.includes("\n") && !insert.includes("\r")) {
-    return { insert, cursorOffset };
+    return hasExtras
+      ? { insert, cursorOffset, extraOffsets: extraOffsets!.slice() }
+      : { insert, cursorOffset };
   }
 
   const clamped = Math.max(0, Math.min(cursorOffset, insert.length));
-  const left = insert.slice(0, clamped).replace(/\r?\n[ \t]*/g, " ");
-  const right = insert.slice(clamped).replace(/\r?\n[ \t]*/g, " ");
-  const full = left + right;
+  const leftInputs: number[] = [];
+  const rightInputs: number[] = [];
+  const isRight: boolean[] = [];
+
+  if (hasExtras) {
+    for (const offset of extraOffsets!) {
+      const pos = Math.max(0, Math.min(offset, insert.length));
+      if (pos <= clamped) {
+        isRight.push(false);
+        leftInputs.push(pos);
+      } else {
+        isRight.push(true);
+        rightInputs.push(pos - clamped);
+      }
+    }
+  }
+
+  const leftFlat = flattenSegmentWithOffsets(insert.slice(0, clamped), leftInputs);
+  const rightFlat = flattenSegmentWithOffsets(insert.slice(clamped), rightInputs);
+  const full = leftFlat.text + rightFlat.text;
+
+  let mappedExtras: number[] | undefined;
+  if (hasExtras) {
+    mappedExtras = [];
+    let li = 0;
+    let ri = 0;
+    for (const onRight of isRight) {
+      mappedExtras.push(onRight ? leftFlat.text.length + rightFlat.mapped[ri++] : leftFlat.mapped[li++]);
+    }
+  }
 
   if (full.startsWith("$$") && full.endsWith("$$") && full.length >= 4) {
     const inner = full.slice(2, -2);
@@ -303,23 +385,25 @@ export function flattenMultilineInsert(
     const trailTrim = full.slice(bodyFrom, -2).match(/[ \t]+$/)?.[0].length ?? 0;
     const bodyTo = full.length - 2 - trailTrim;
     const nextInsert = "$$" + full.slice(bodyFrom, bodyTo) + "$$";
-    const rawPos = left.length;
+    const nextCursor = remapOuterBlockTrimOffset(
+      leftFlat.text.length,
+      full.length,
+      bodyFrom,
+      bodyTo,
+      leadTrim,
+      nextInsert.length
+    );
 
-    let nextCursor: number;
-    if (rawPos <= 2) {
-      nextCursor = rawPos;
-    } else if (rawPos <= bodyFrom) {
-      nextCursor = 2;
-    } else if (rawPos >= full.length - 2) {
-      nextCursor = nextInsert.length - (full.length - rawPos);
-    } else if (rawPos >= bodyTo) {
-      nextCursor = nextInsert.length - 2;
-    } else {
-      nextCursor = rawPos - leadTrim;
+    if (mappedExtras) {
+      mappedExtras = mappedExtras.map((pos) =>
+        remapOuterBlockTrimOffset(pos, full.length, bodyFrom, bodyTo, leadTrim, nextInsert.length)
+      );
+      return { insert: nextInsert, cursorOffset: nextCursor, extraOffsets: mappedExtras };
     }
-
     return { insert: nextInsert, cursorOffset: nextCursor };
   }
 
-  return { insert: full, cursorOffset: left.length };
+  return mappedExtras
+    ? { insert: full, cursorOffset: leftFlat.text.length, extraOffsets: mappedExtras }
+    : { insert: full, cursorOffset: leftFlat.text.length };
 }

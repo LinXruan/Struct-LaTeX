@@ -82,7 +82,27 @@ function hasLoneSurrogate(str: string): boolean {
 
 test("input fuzz: expandTemplate and expandRegexTemplate cursor safety", () => {
   const rng = createRng(0x7501);
-  const tokens = ["$0", "\\$0", "\\\\$0", "$1", "$2", "$99", "α", "ℝ", "中文", "\\frac{", "}", " "];
+  const tokens = [
+    "$0",
+    "\\$0",
+    "\\\\$0",
+    "${0}",
+    "${1}",
+    "${2}",
+    "\\${1}",
+    "\\\\${2}",
+    "${foo}",
+    "${9999999}",
+    "$1",
+    "$2",
+    "$99",
+    "α",
+    "ℝ",
+    "中文",
+    "\\frac{",
+    "}",
+    " ",
+  ];
   for (let i = 0; i < 250; i++) {
     let tpl = "";
     const len = rng.int(0, 10);
@@ -93,6 +113,12 @@ test("input fuzz: expandTemplate and expandRegexTemplate cursor safety", () => {
       expanded.cursorOffset >= 0 && expanded.cursorOffset <= expanded.insert.length,
       `expandTemplate cursor out of bounds for ${JSON.stringify(tpl)}`
     );
+    for (const stop of expanded.nextCursorOffsets ?? []) {
+      assert.ok(
+        stop >= 0 && stop <= expanded.insert.length,
+        `expandTemplate nextCursorOffset out of bounds for ${JSON.stringify(tpl)}`
+      );
+    }
 
     const sub = expandRegexTemplate(tpl, [tpl, "A", "ℝ", ""]);
     const expandedSub = expandTemplate(sub);
@@ -101,11 +127,17 @@ test("input fuzz: expandTemplate and expandRegexTemplate cursor safety", () => {
       `expandRegexTemplate cursor out of bounds for ${JSON.stringify(tpl)}`
     );
 
-    const singlePass = expandRegexReplacement(tpl, [tpl, "q$0r", "ℝ", ""]);
+    const singlePass = expandRegexReplacement(tpl, [tpl, "q$0${1}r", "ℝ", ""]);
     assert.ok(
       singlePass.cursorOffset >= 0 && singlePass.cursorOffset <= singlePass.insert.length,
       `expandRegexReplacement cursor out of bounds for ${JSON.stringify(tpl)}`
     );
+    for (const stop of singlePass.nextCursorOffsets ?? []) {
+      assert.ok(
+        stop >= 0 && stop <= singlePass.insert.length,
+        `expandRegexReplacement nextCursorOffset out of bounds for ${JSON.stringify(tpl)}`
+      );
+    }
   }
 });
 

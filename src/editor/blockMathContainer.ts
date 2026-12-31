@@ -270,6 +270,7 @@ export interface AdaptedBlockInsert {
   readonly to: number;
   readonly insert: string;
   readonly cursorOffset: number;
+  readonly extraOffsets?: readonly number[];
 }
 
 /**
@@ -283,13 +284,19 @@ export function adaptTopLevelBlockMathInsert(
   baseTo: number,
   targetTo: number,
   insert: string,
-  cursorOffset: number
+  cursorOffset: number,
+  extraOffsets?: readonly number[]
 ): AdaptedBlockInsert {
+  const hasExtras = Boolean(extraOffsets && extraOffsets.length > 0);
   if (!insert.startsWith("$$") || !insert.endsWith("$$") || !insert.includes("\n")) {
-    return { from, to: targetTo, insert, cursorOffset };
+    return hasExtras
+      ? { from, to: targetTo, insert, cursorOffset, extraOffsets: extraOffsets!.slice() }
+      : { from, to: targetTo, insert, cursorOffset };
   }
   if (!isTopLevelBlockEligibleLine(baseState, from)) {
-    return { from, to: targetTo, insert, cursorOffset };
+    return hasExtras
+      ? { from, to: targetTo, insert, cursorOffset, extraOffsets: extraOffsets!.slice() }
+      : { from, to: targetTo, insert, cursorOffset };
   }
 
   const doc = baseState.doc;
@@ -302,6 +309,7 @@ export function adaptTopLevelBlockMathInsert(
   let nextTo = targetTo;
   let nextInsert = insert;
   let nextCursor = cursorOffset;
+  let nextExtras = hasExtras ? extraOffsets!.slice() : undefined;
 
   if (prefix.length > 0) {
     if (prefix.trim().length > 0) {
@@ -309,6 +317,7 @@ export function adaptTopLevelBlockMathInsert(
       nextFrom -= trailSpaces;
       nextInsert = "\n" + nextInsert;
       nextCursor += 1;
+      if (nextExtras) nextExtras = nextExtras.map((p) => p + 1);
     } else {
       nextFrom = fromLine.from;
     }
@@ -324,10 +333,18 @@ export function adaptTopLevelBlockMathInsert(
     }
   }
 
-  return {
-    from: nextFrom,
-    to: nextTo,
-    insert: nextInsert,
-    cursorOffset: nextCursor,
-  };
+  return nextExtras
+    ? {
+        from: nextFrom,
+        to: nextTo,
+        insert: nextInsert,
+        cursorOffset: nextCursor,
+        extraOffsets: nextExtras,
+      }
+    : {
+        from: nextFrom,
+        to: nextTo,
+        insert: nextInsert,
+        cursorOffset: nextCursor,
+      };
 }

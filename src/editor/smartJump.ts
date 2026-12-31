@@ -17,6 +17,13 @@ import {
   runMathInputTriggers,
   runPostCommitMathTriggers,
 } from "./mathTriggerRunner";
+import {
+  clearTabstopsEffect,
+  consumeTabstopEffect,
+  hasActiveTabstops,
+  tryConsumeTabstop,
+  tryResolveTabstopAfterTrigger,
+} from "./tabstopField";
 import { isVimCommandModeView } from "./vimMode";
 
 export { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
@@ -170,6 +177,10 @@ export function executeSmartJump(
   const sel = state.selection.main;
   if (!sel.empty) return false;
 
+  if (mode === "rightSingle" && tryConsumeTabstop(view, parseAmbiguousBars, visualMode)) {
+    return true;
+  }
+
   const pos = sel.head;
   const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
   if (!analyzed) return false;
@@ -221,6 +232,33 @@ function tryDispatchTriggerJump(
   const trigFrom = Math.max(contentFrom, pos - docDeleteBefore);
   const trigTo = Math.min(contentTo, pos + docDeleteAfter);
   const removedLen = trigTo - trigFrom;
+
+  if (mode === "rightSingle" && hasActiveTabstops(state)) {
+    const tabstopNext = tryResolveTabstopAfterTrigger(
+      state,
+      analyzed,
+      trigFrom,
+      trigTo,
+      unmatchedPrefix,
+      parseAmbiguousBars,
+      visualMode
+    );
+    if (tabstopNext) {
+      view.dispatch({
+        changes: { from: trigFrom, to: trigTo, insert: unmatchedPrefix },
+        selection: { anchor: tabstopNext.anchor },
+        scrollIntoView: true,
+        effects:
+          tabstopNext.remaining.length > 0
+            ? consumeTabstopEffect.of(tabstopNext.remaining)
+            : clearTabstopsEffect.of(null),
+        annotations: [isolateHistory.of("full")],
+        userEvent: "struct-latex.jump",
+      });
+      return true;
+    }
+    view.dispatch({ effects: clearTabstopsEffect.of(null) });
+  }
 
   const mathSource = analyzed.tree.source;
   const relTrigFrom = trigFrom - contentFrom;

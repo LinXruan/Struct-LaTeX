@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildRuleContext, splitLastCodePoint } from "../../src/input/contextBuilder";
+import { buildRuleContext, expandTemplate, splitLastCodePoint } from "../../src/input/contextBuilder";
 import {
   convertOutputDialect,
+  convertOutputDialectWithOffsets,
   convertSourceForMathJaxRender,
   convertTokenForMathJaxRender,
 } from "../../src/input/dialectConverter";
@@ -1037,5 +1038,170 @@ describe("Rule Engine — Triggers, Guards, Structural JS Context & Error Isolat
       relPos: 0,
     });
     assert.equal(evaluateAutoInput(anyCompiled, proseCtx, "latex")?.action.insert, "\\sum");
+  });
+});
+
+describe("Multi-Stop Template Placeholders (${1}, ${2}, ...)", () => {
+  it("parses ordered, out-of-order, escaped, non-numeric, and duplicate stops in expandTemplate", () => {
+    assert.deepEqual(expandTemplate("\\sum_{$0=${1}}^{${2}}${3}"), {
+      insert: "\\sum_{=}^{}",
+      cursorOffset: 6,
+      nextCursorOffsets: [7, 10, 11],
+    });
+
+    // ${0} is equivalent to $0; out-of-order indices sort numerically ascending
+    assert.deepEqual(expandTemplate("\\frac{${2}}{${1}}${3}"), {
+      insert: "\\frac{}{}",
+      cursorOffset: 8,
+      nextCursorOffsets: [6, 9],
+    });
+    assert.deepEqual(expandTemplate("\\frac{${0}}{${1}}"), {
+      insert: "\\frac{}{}",
+      cursorOffset: 6,
+      nextCursorOffsets: [8],
+    });
+
+    // Escaped markers stay literal; even backslashes (e.g. LaTeX line break `\\`) expand normally
+    assert.deepEqual(expandTemplate("\\$0\\${1}${1}"), {
+      insert: "\\$0\\${1}",
+      cursorOffset: 8,
+    });
+    assert.deepEqual(expandTemplate("$0\\\\${1}"), {
+      insert: "\\\\",
+      cursorOffset: 0,
+      nextCursorOffsets: [2],
+    });
+
+    // Non-numeric braces like `${foo}` stay untouched; duplicate indices keep first occurrence
+    assert.deepEqual(expandTemplate("${foo}$0a${1}b${1}c$0"), {
+      insert: "${foo}abc",
+      cursorOffset: 6,
+      nextCursorOffsets: [7],
+    });
+
+    // Coincident adjacent stops collapse without emitting empty `nextCursorOffsets`
+    assert.deepEqual(expandTemplate("a$0${1}b"), {
+      insert: "ab",
+      cursorOffset: 1,
+    });
+  });
+
+  it("mixes regex capture groups ($1/$2) and tabstop markers ($0/${1}/${2}) without collision", () => {
+    assert.deepEqual(
+      expandRegexReplacement("\\left\\Vert $0 \\right\\Vert_{$1}${1}", ["lv2", "2"]),
+      {
+        insert: "\\left\\Vert  \\right\\Vert_{2}",
+        cursorOffset: 11,
+        nextCursorOffsets: [27],
+      }
+    );
+
+    // Captured text containing literal `${1}` or `$0` is never re-parsed
+    assert.deepEqual(
+      expandRegexReplacement("\\frac{$1}{$0}${1}", ["x", "a${1}$0b"]),
+      {
+        insert: "\\frac{a${1}$0b}{}",
+        cursorOffset: 16,
+        nextCursorOffsets: [17],
+      }
+    );
+
+    // Escaped `\${1}` remains literal while `\$1` still expands regex capture group 1
+    assert.deepEqual(
+      expandRegexReplacement("\\$1\\${1}${1}", ["det", "det"]),
+      {
+        insert: "\\det\\${1}",
+        cursorOffset: 9,
+      }
+    );
+  });
+
+  it("remaps nextCursorOffsets accurately across dialect conversion, boundary spacing, JS rules, and preview", () => {
+    // Unicode -> LaTeX dialect conversion shifts UTF-16 lengths including surrogate pairs
+    const uToL = convertOutputDialectWithOffsets("∫_{}^{}ℝ", 3, [6, 7, 9], "latex");
+    assert.equal(uToL.insert, "\\int_{}^{}\\mathbb{R}");
+    assert.equal(uToL.cursorOffset, "\\int_{".length);
+    assert.deepEqual(uToL.nextCursorOffsets, [
+      "\\int_{}^{".length,
+      "\\int_{}^{}".length,
+      "\\int_{}^{}\\mathbb{R}".length,
+    ]);
+
+    // LaTeX -> Unicode dialect conversion shrinks lengths
+    const lToU = convertOutputDialectWithOffsets("\\int_{}^{}", 6, [9, 10], "unicode");
+    assert.equal(lToU.insert, "∫_{}^{}");
+    assert.equal(lToU.cursorOffset, 3);
+    assert.deepEqual(lToU.nextCursorOffsets, [6, 7]);
+
+    // Left-seam auto spacing shifts both cursorOffset and nextCursorOffsets by +1; right-seam keeps them intact
+    const rules: InputRule[] = [
+      {
+        id: "hk-multi",
+        name: "multi hotkey",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Alt+M",
+        trigger: "",
+        replacement: "f($0,${1})\\sum${2}",
+      },
+      {
+        id: "js-multi",
+        name: "js multi",
+        group: "g",
+        type: "js",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        code: 'if (!ctx.text.endsWith("jm")) return null; return Object.assign({ replaceLength: 2 }, ctx.helpers.expandTemplate("\\\\sum_{$0=${1}}^{${2}}${3}"));',
+      },
+      {
+        id: "js-bad-stops",
+        name: "js bad stops",
+        group: "g",
+        type: "js",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        code: 'if (!ctx.text.endsWith("jb")) return null; return { replaceLength: 2, insert: "ab", cursorOffset: 0, nextCursorOffsets: [NaN] };',
+      },
+    ];
+    const compiled = compileRules(rules);
+
+    const hk = evaluateHotkey(compiled, makeMathCtx("\\sin", "", "x"), "Alt+M", "latex");
+    assert.ok(hk);
+    assert.equal(hk.action.insert, " f(,)\\sum ");
+    assert.equal(hk.action.cursorOffset, 3);
+    assert.deepEqual(hk.action.nextCursorOffsets, [4, 9]);
+
+    const jsHit = evaluateAutoInput(compiled, makeMathCtx("j", "m", ""), "latex");
+    assert.ok(jsHit);
+    assert.equal(jsHit.action.insert, "\\sum_{=}^{}");
+    assert.equal(jsHit.action.cursorOffset, 6);
+    assert.deepEqual(jsHit.action.nextCursorOffsets, [7, 10, 11]);
+
+    // Malformed JS `nextCursorOffsets` is rejected safely
+    assert.equal(evaluateAutoInput(compiled, makeMathCtx("j", "b", ""), "latex"), null);
+
+    // Preview strips `${1}` / `${2}` cleanly
+    const preview = evaluateRulePreview(
+      {
+        id: "p-multi",
+        name: "sum preview",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "msu",
+        replacement: "\\sum_{$0=${1}}^{${2}}${3}",
+      },
+      "latex"
+    );
+    assert.equal(preview.error, undefined);
+    assert.equal(preview.rawOutput, "\\sum_{=}^{}");
+    assert.ok(!preview.tex.includes("${"));
   });
 });

@@ -1,8 +1,14 @@
 import { wouldMergeControlWord } from "../parser/tokenizer";
-import { expandTemplate, slicesBackslashToken } from "./contextBuilder";
-import { convertOutputDialect } from "./dialectConverter";
+import {
+  expandTemplate,
+  finalizeExpandedStops,
+  parseTabstopMarker,
+  slicesBackslashToken,
+} from "./contextBuilder";
+import { convertOutputDialectWithOffsets } from "./dialectConverter";
 import { CompiledRule, CompiledRuleSet } from "./ruleCompiler";
 import {
+  ExpandedTemplate,
   InputRule,
   InputRuleContext,
   InputRuleHelpers,
@@ -61,29 +67,27 @@ export function expandRegexTemplate(replacement: string, groups: readonly string
 
 /**
  * Expands a regex replacement template in a single pass:
- * - Unescaped `$0` in `replacement` (even preceding backslashes) sets `cursorOffset` (first only) and is omitted.
- * - `$1`, `$2`, ... append captured group text verbatim without re-scanning captured content for `$0`.
+ * - Unescaped `$0` and `${N}` (`N >= 0`) record ordered cursor/tabstop positions and are stripped.
+ * - `$1`, `$2`, ... append captured group text verbatim without re-scanning captured content.
  */
 export function expandRegexReplacement(
   replacement: string,
   groups: readonly string[]
-): { insert: string; cursorOffset: number } {
+): ExpandedTemplate {
   let out = "";
-  let cursorOffset: number | null = null;
+  const stops = new Map<number, number>();
   let i = 0;
 
   while (i < replacement.length) {
     if (replacement[i] === "$" && i + 1 < replacement.length) {
+      const marker = parseTabstopMarker(replacement, i);
+      if (marker) {
+        if (!stops.has(marker.stopIndex)) stops.set(marker.stopIndex, out.length);
+        i = marker.end;
+        continue;
+      }
       const next = replacement[i + 1];
-      if (next === "0") {
-        let backslashes = 0;
-        for (let j = i - 1; j >= 0 && replacement[j] === "\\"; j--) backslashes++;
-        if (backslashes % 2 === 0) {
-          if (cursorOffset === null) cursorOffset = out.length;
-          i += 2;
-          continue;
-        }
-      } else if (next >= "1" && next <= "9") {
+      if (next >= "1" && next <= "9") {
         let end = i + 2;
         while (end < replacement.length && replacement[end] >= "0" && replacement[end] <= "9") {
           end++;
@@ -98,10 +102,7 @@ export function expandRegexReplacement(
     i++;
   }
 
-  return {
-    insert: out,
-    cursorOffset: cursorOffset ?? out.length,
-  };
+  return finalizeExpandedStops(out, stops);
 }
 
 function resolveRawRuleAction(
@@ -177,11 +178,18 @@ function finalizeDialect(
 ): ResolvedRuleAction {
   if (rule.skipDialect || dialect === "raw") return action;
   if (rule.scope === "text" || (!ctx.inMath && rule.scope !== "math")) return action;
-  const converted = convertOutputDialect(action.insert, action.cursorOffset, dialect);
+  const converted = convertOutputDialectWithOffsets(
+    action.insert,
+    action.cursorOffset,
+    action.nextCursorOffsets,
+    dialect
+  );
   return {
-    ...action,
+    replaceLength: action.replaceLength,
+    deleteAfter: action.deleteAfter,
     insert: converted.insert,
     cursorOffset: converted.cursorOffset,
+    ...(converted.nextCursorOffsets ? { nextCursorOffsets: converted.nextCursorOffsets } : {}),
   };
 }
 
@@ -195,12 +203,15 @@ function applyControlWordBoundarySpacing(
   const leftBefore = ctx.text.slice(0, Math.max(0, ctx.text.length - action.replaceLength));
   const rightAfter = ctx.after.slice(action.deleteAfter);
 
-  let { insert, cursorOffset } = action;
+  let { insert, cursorOffset, nextCursorOffsets } = action;
   let changed = false;
 
   if (isExcludedInCommand(rule) && wouldMergeControlWord(leftBefore, insert)) {
     insert = " " + insert;
     cursorOffset += 1;
+    if (nextCursorOffsets) {
+      nextCursorOffsets = nextCursorOffsets.map((pos) => pos + 1);
+    }
     changed = true;
   }
 
@@ -209,7 +220,15 @@ function applyControlWordBoundarySpacing(
     changed = true;
   }
 
-  return changed ? { ...action, insert, cursorOffset } : action;
+  return changed
+    ? {
+        replaceLength: action.replaceLength,
+        deleteAfter: action.deleteAfter,
+        insert,
+        cursorOffset,
+        ...(nextCursorOffsets ? { nextCursorOffsets } : {}),
+      }
+    : action;
 }
 
 function finalizeRuleAction(

@@ -5,6 +5,7 @@ import { findCaretStopIndex } from "../../visual/caretModel";
 import { isImeComposingEvent } from "../editorRefresh";
 import { tryExecuteSmartInputKeydown } from "../smartInput";
 import { executeSmartJump } from "../smartJump";
+import { clearTabstopsEffect, hasActiveTabstops } from "../tabstopField";
 import {
   isVimInsertExitKeyEvent,
   resolveEffectiveVimMode,
@@ -310,6 +311,18 @@ export class VisualKeyboardController {
     }
 
     if (tryExitVimInsertFromVisualProxy(event, this.view, this.returnFocus)) {
+      return true;
+    }
+
+    if (
+      event.key === "Escape" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      hasActiveTabstops(this.view.state)
+    ) {
+      this.consume(event);
+      this.view.dispatch({ effects: clearTabstopsEffect.of(null) });
       return true;
     }
 

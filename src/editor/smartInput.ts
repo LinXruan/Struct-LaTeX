@@ -30,6 +30,7 @@ import {
 import { isImeComposingEvent } from "./editorRefresh";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, isExcludedMarkdownRegion } from "./mathRegion";
 import { extractComposeCommit, isComposeStateStillValid } from "./mathTriggerRunner";
+import { buildTabstopEntries, setTabstopsEffect } from "./tabstopField";
 import { isVimCommandModeView } from "./vimMode";
 
 const CHORD_TIMEOUT_MS = 1200;
@@ -55,6 +56,9 @@ export interface SmartInputEdit {
   to: number;
   insert: string;
   anchor: number;
+  tabstopScopeFrom?: number;
+  tabstopScopeTo?: number;
+  nextAnchors?: readonly number[];
 }
 
 interface ResolvedTextMatch {
@@ -168,14 +172,31 @@ function computeSmartInputEdit(
 
   const rawInsert = unmatchedPrefix + action.insert;
   const rawCursor = unmatchedPrefix.length + action.cursorOffset;
+  const rawNext =
+    action.nextCursorOffsets && action.nextCursorOffsets.length > 0
+      ? action.nextCursorOffsets.map((offset) => unmatchedPrefix.length + offset)
+      : undefined;
+
   if (mustStaySingleLine(baseState, from, baseTo, analyzed)) {
-    const flattened = flattenMultilineInsert(rawInsert, rawCursor);
-    return {
-      from,
-      to,
-      insert: flattened.insert,
-      anchor: from + flattened.cursorOffset,
-    };
+    const flattened = flattenMultilineInsert(rawInsert, rawCursor, rawNext);
+    const anchor = from + flattened.cursorOffset;
+    const nextAnchors = flattened.extraOffsets?.map((offset) => from + offset);
+    return nextAnchors && nextAnchors.length > 0
+      ? {
+          from,
+          to,
+          insert: flattened.insert,
+          anchor,
+          tabstopScopeFrom: from,
+          tabstopScopeTo: from + flattened.insert.length,
+          nextAnchors,
+        }
+      : {
+          from,
+          to,
+          insert: flattened.insert,
+          anchor,
+        };
   }
 
   const adapted = adaptTopLevelBlockMathInsert(
@@ -184,20 +205,47 @@ function computeSmartInputEdit(
     baseTo,
     to,
     rawInsert,
-    rawCursor
+    rawCursor,
+    rawNext
   );
-  return {
-    from: adapted.from,
-    to: adapted.to,
-    insert: adapted.insert,
-    anchor: adapted.from + adapted.cursorOffset,
-  };
+  const anchor = adapted.from + adapted.cursorOffset;
+  const nextAnchors = adapted.extraOffsets?.map((offset) => adapted.from + offset);
+  return nextAnchors && nextAnchors.length > 0
+    ? {
+        from: adapted.from,
+        to: adapted.to,
+        insert: adapted.insert,
+        anchor,
+        tabstopScopeFrom: adapted.from,
+        tabstopScopeTo: adapted.from + adapted.insert.length,
+        nextAnchors,
+      }
+    : {
+        from: adapted.from,
+        to: adapted.to,
+        insert: adapted.insert,
+        anchor,
+      };
 }
 
 function dispatchSmartInputEdit(view: EditorView, edit: SmartInputEdit): void {
+  const stops = edit.nextAnchors ? buildTabstopEntries(edit.anchor, edit.nextAnchors) : [];
+  const tabstopEffect =
+    stops.length > 0 &&
+    edit.tabstopScopeFrom !== undefined &&
+    edit.tabstopScopeTo !== undefined &&
+    edit.tabstopScopeTo > edit.tabstopScopeFrom
+      ? setTabstopsEffect.of({
+          scopeFrom: edit.tabstopScopeFrom,
+          scopeTo: edit.tabstopScopeTo,
+          stops,
+        })
+      : undefined;
+
   view.dispatch({
     changes: { from: edit.from, to: edit.to, insert: edit.insert },
     selection: { anchor: edit.anchor },
+    ...(tabstopEffect ? { effects: tabstopEffect } : {}),
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
     userEvent: "struct-latex.input",
