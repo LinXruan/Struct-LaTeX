@@ -1,29 +1,15 @@
 {
   "name": "struct-latex-editing-core",
+  "profile": "official-default",
+  "settingsPatch": {
+    "smartJumpRightMultiKey": "Alt+]",
+    "smartJumpLeftSingleKey": "Shift+Tab",
+    "smartJumpLeftMultiKey": "Alt+[",
+    "visualMathEnabled": false
+  },
   "cleanup": true,
   "allowErrors": false,
   "steps": [
-    {
-      "label": "pin-core-editing-settings",
-      "action": "settings",
-      "patch": {
-        "smartInputEnabled": true,
-        "smartBackspaceEnabled": true,
-        "smartBackspaceKey": "Backspace",
-        "smartJumpEnabled": true,
-        "smartJumpKey": "Tab",
-        "smartJumpRightMultiEnabled": true,
-        "smartJumpRightMultiKey": "Alt+]",
-        "smartJumpLeftSingleEnabled": true,
-        "smartJumpLeftSingleKey": "Shift+Tab",
-        "smartJumpLeftMultiEnabled": true,
-        "smartJumpLeftMultiKey": "Alt+[",
-        "outputDialect": "latex",
-        "parseAmbiguousBars": true,
-        "autoSizeParens": "both",
-        "visualMathEnabled": false
-      }
-    },
     {
       "label": "empty-doc-setup",
       "action": "sandbox",

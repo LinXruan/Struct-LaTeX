@@ -2,6 +2,8 @@
 
 当 Gemini 运行在仅具备本地文件读写权限的桌面模式时，通过本地桥接器 `tools/gemini-console/` 间接执行预设验证指令与 PowerShell 命令。
 
+> **适用范围说明**：本文件仅面向无法直接执行 Shell 命令的 Desktop 间接模式；若运行在具备原生终端与异步后台任务能力的 CLI 环境，直接执行 npm 命令、`tools/deploy_pc.bat` 与 `node tools/obs-debug/cli.mjs` 即可，无需启动 `gemini-console` 控制台窗口（也不受其同步轮询限制）。
+
 ## 1. 用户启动方式
 
 略
@@ -50,14 +52,14 @@
 | `action` | 参数示例 | 说明 |
 | :--- | :--- | :--- |
 | `obs_status` | `{}` | 检查测试库、插件、冲突与产物同步；健康或 9222 未连上（自动区分 `running_without_9222` / `obsidian_not_running`）时均压缩进 `summary` 并免读 `response.md` |
-| `obs_launch` | `{ "restart": false }` | 启动带本机 CDP 端口 `9222` 的 Obsidian（成功时在 `summary` 返回端口/PID 并免读 `response.md`） |
+| `obs_launch` | `{ "restart": false }` | 默认以独立 `--user-data-dir` 调试分身启动带本地 CDP 端口 `9222` 的 Obsidian（不干扰用户正在使用的普通 Obsidian；`restart: true` 仅重启受管分身，绝不强杀外部进程；成功时免读 `response.md`） |
 | `obs_reload` | `{ "skip_build": true }` | 部署并热重载 `struct-latex`（成功时免读 `response.md`） |
 | `obs_inspect` | `{ "no_syntax": false, "brief": false }` | 获取光标/选区、焦点、双渲染与拉长光标诊断 JSON；传 `brief: true` 时仅看 `summary` 免读 `response.md` |
 | `obs_shot` | `{ "selector": "...", "full": false, "freeze_caret": true }` | 局部裁切截图至 `tools/obs-debug/.tmp/`（成功时在 `summary` 返回路径/尺寸/字节数并免读 `response.md`） |
 | `obs_eval` | `{ "expr": "app.workspace..." }` | 在 Obsidian 渲染进程执行诊断 JS 表达式（经 Base64 传给 `cli.mjs eval --b64`，免引号转义）；返回 JSON ≤140 字符时压缩至 `summary` 并免读 `response.md` |
-| `obs_run` | `{ "file": "tools/obs-debug/scenarios/smoke.json" }` 或 `{ "scenario": { ... } }` | 运行声明式真机回归剧本（`scenarios/` 现有 `smoke` / `editing-core` / `extreme-containers` / `visual-math` 4 份剧本；全绿零报错时免读 `response.md`，失败时输出完整失败步骤） |
-| `obs_cmd` | `{ "args": ["run", "--all"] }` / `{ "args": ["sandbox", "set", "$x+<|>1$"] }` | 安全透传 `cli.mjs` 白名单子命令（`shell: false`）：`health` / `status` / `launch` / `reload` / `sandbox`（支持 `--b64` / `--mode live|source|reading` / `--no-markers`）/ `inspect` / `act`（`type` 支持 `--b64` / `--key-by-key`）/ `shot` / `settings` / `mobile` / `eval`（支持 `--b64`）/ `run`（支持 `--all [--stop-on-fail]`）/ `clean` / `help` |
-| `obs_clean` | `{}` | 关闭并硬删沙盒笔记 `_sl_debug_sandbox.md` 且清空临时截图目录（成功时免读 `response.md`） |
+| `obs_run` | `{ "file": "tools/obs-debug/scenarios/smoke.json" }` 或 `{ "scenario": { ... } }` | 运行声明式真机回归剧本（`scenarios/` 现有 `smoke` / `editing-core` / `extreme-containers` / `visual-math` 4 份剧本，均声明 `"profile": "official-default"`，运行期间通过插件纯内存覆盖层切至官方默认模板并锁死写盘，结束自动还原，零改动磁盘 `data.json`/`rules.json`/`trigger.json`；全绿零报错时免读 `response.md`） |
+| `obs_cmd` | `{ "args": ["run", "--all"] }` / `{ "args": ["profile", "use", "official-default"] }` / `{ "args": ["stop"] }` | 安全透传 `cli.mjs` 白名单子命令（`shell: false`）：`health` / `status` / `launch`（`--restart` / `--shared`）/ `stop` / `reload` / `profile`（`status` \| `use <official-default\|official-en\|vault-current\|filePath>` \| `clear`）/ `sandbox`（支持 `--b64` / `--mode live\|source\|reading` / `--no-markers`）/ `inspect` / `act`（`type` 支持 `--b64` / `--key-by-key`）/ `shot` / `settings` / `mobile` / `eval`（支持 `--b64`）/ `run`（支持 `--all [--with-local \| --only-local] [--stop-on-fail]`）/ `clean`（`--all-tmp`）/ `help` |
+| `obs_clean` | `{}` | 关闭并硬删沙盒笔记 `_sl_debug_sandbox.md`，清理 `.tmp/` 下临时截图与 inline 剧本，默认保留持久化隔离分身目录 `obsidian-profile/` 与 `isolated-instance.json`（全清可经 `obs_cmd` 传 `["clean", "--all-tmp"]`；成功时免读 `response.md`） |
 
 ### 通用通道（10% 灵活场景）
 | `action` | 参数示例 | 安全机制 |
@@ -67,6 +69,6 @@
 
 ## 4. PLAN 规范、发版与安全检查要点
 
-- **PLAN 目录与提交规范**：统一遵循 `GEMINI.md` 第 1、5 节——新建计划落盘于两级分桶目录 `PLAN/PLAN_001~100/PLAN_nnn~mmm/PLAN_nnn.md`（满 100 后建 `PLAN/PLAN_101~200/...`）；`git_commit` 提交信息按改动范围四选一（非插件改动不递增 `BUILD_TAG`）。
+- **PLAN 目录与提交规范**：统一遵循 `GEMINI.md` 第 1、5 节——新建计划落盘于两级分桶目录 `PLAN/PLAN_<百位区间>/PLAN_<十位区间>/PLAN_<nnn>.md`（如当前区间 `PLAN/PLAN_101~200/PLAN_101~110/PLAN_108.md`）；`git_commit` 提交信息按改动范围四选一（非插件改动不递增 `BUILD_TAG`）。
 - **工具链自测**：修改 `tools/gemini-console/` 或 `tools/obs-debug/` 后，通过 `node --test tools/gemini-console/console.test.mjs tools/obs-debug/obs-debug.test.mjs` 单独验证（不在 `npm test` 范围内）。
 - **发版安全检查**：涉及插件发版时，统一遵循 `GEMINI.md` 第 4、5 节：先通过 `community.obsidian.md` 的 `Review branch` 预发布扫描与本地 `npm run lint` 基线核验，再使用 `git push --atomic origin main <version>` 原子推送提交与无前缀标签，并在 GitHub Actions 构建签章完成后触发 `Check for new releases` 复核 Scorecard。

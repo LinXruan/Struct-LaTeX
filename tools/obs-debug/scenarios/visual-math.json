@@ -1,31 +1,14 @@
 {
   "name": "struct-latex-visual-math",
+  "profile": "official-default",
+  "settingsPatch": {
+    "smartJumpRightMultiKey": "Alt+]",
+    "smartJumpLeftSingleKey": "Shift+Tab",
+    "smartJumpLeftMultiKey": "Alt+["
+  },
   "cleanup": true,
   "allowErrors": false,
   "steps": [
-    {
-      "label": "pin-visual-math-settings",
-      "action": "settings",
-      "patch": {
-        "smartInputEnabled": true,
-        "smartBackspaceEnabled": true,
-        "smartBackspaceKey": "Backspace",
-        "smartJumpEnabled": true,
-        "smartJumpKey": "Tab",
-        "smartJumpRightMultiEnabled": true,
-        "smartJumpRightMultiKey": "Alt+]",
-        "smartJumpLeftSingleEnabled": true,
-        "smartJumpLeftSingleKey": "Shift+Tab",
-        "smartJumpLeftMultiEnabled": true,
-        "smartJumpLeftMultiKey": "Alt+[",
-        "outputDialect": "latex",
-        "parseAmbiguousBars": true,
-        "autoSizeParens": "both",
-        "visualMathEnabled": true,
-        "visualMathArrowEntry": true,
-        "visualMathDisableSmartJumpTriggers": false
-      }
-    },
     {
       "label": "inline-entry-from-left-setup",
       "action": "sandbox",

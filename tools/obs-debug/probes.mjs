@@ -77,6 +77,7 @@ export async function probeHealth(cdp) {
       layoutReady: Boolean(app?.workspace?.layoutReady),
       pluginLoaded: Boolean(plugin),
       pluginVersion: plugin?.manifest?.version || null,
+      ephemeralProfileActive: Boolean(plugin?.getEphemeralProfileStatus?.()?.active),
       enabledPlugins,
       conflictPlugins: conflicts,
       hasEasyTypingConflict: conflicts.includes("easy-typing-obsidian"),
@@ -440,14 +441,43 @@ export async function probeSettings(cdp, { patch = null, restoreSnapshot = null 
     const previous = JSON.parse(JSON.stringify(plugin.settings || {}));
     const target = opts.restoreSnapshot || opts.patch;
     if (target && typeof target === "object") {
-      Object.assign(plugin.settings, target);
-      plugin.onSpecialSettingsChanged?.();
+      if (opts.patch && typeof plugin.patchEphemeralSettings === "function") {
+        plugin.patchEphemeralSettings(opts.patch);
+      } else {
+        Object.assign(plugin.settings, target);
+        plugin.onSpecialSettingsChanged?.();
+      }
     }
     return {
       previous,
       current: JSON.parse(JSON.stringify(plugin.settings || {})),
       applied: Boolean(target),
     };
+  `));
+}
+
+export async function probeProfile(cdp, { profile = null, clear = false } = {}) {
+  const payload = JSON.stringify({ profile, clear: Boolean(clear) });
+  return cdp.evalJs(withVaultGuard(`
+    const plugin = window.app.plugins.plugins[${JSON.stringify(PLUGIN_ID)}];
+    if (!plugin) throw new Error("struct-latex 插件未加载");
+    const opts = ${payload};
+    if (opts.clear) {
+      if (typeof plugin.clearEphemeralProfile !== "function") {
+        throw new Error("当前插件版本不支持 clearEphemeralProfile，请重新构建并部署");
+      }
+      return plugin.clearEphemeralProfile();
+    }
+    if (opts.profile) {
+      if (typeof plugin.applyEphemeralProfile !== "function") {
+        throw new Error("当前插件版本不支持 applyEphemeralProfile，请重新构建并部署");
+      }
+      return plugin.applyEphemeralProfile(opts.profile);
+    }
+    if (typeof plugin.getEphemeralProfileStatus !== "function") {
+      return { active: false, supported: false };
+    }
+    return plugin.getEphemeralProfileStatus();
   `));
 }
 

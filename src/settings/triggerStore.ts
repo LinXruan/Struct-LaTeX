@@ -41,6 +41,10 @@ export class TriggerStore {
   private readonly enqueue = createSerialAsyncQueue();
   private readonly rulesByCategory = new Map<TriggerCategory, TriggerRule[]>();
   private readonly compiledByCategory = new Map<TriggerCategory, CompiledTriggerRule[]>();
+  private ephemeral: {
+    rulesByCategory: Map<TriggerCategory, TriggerRule[]>;
+    compiledByCategory: Map<TriggerCategory, CompiledTriggerRule[]>;
+  } | null = null;
   private lastPersistedData: TriggerFileData;
   private loadError: string | null = null;
   private saveEpoch = 0;
@@ -57,18 +61,48 @@ export class TriggerStore {
   }
 
   getRules(category: TriggerCategory): TriggerRule[] {
-    return this.rulesByCategory.get(category) ?? [];
+    const map = this.ephemeral ? this.ephemeral.rulesByCategory : this.rulesByCategory;
+    return map.get(category) ?? [];
   }
 
   getCompiled(category: TriggerCategory): CompiledTriggerRule[] {
-    return this.compiledByCategory.get(category) ?? [];
+    const map = this.ephemeral ? this.ephemeral.compiledByCategory : this.compiledByCategory;
+    return map.get(category) ?? [];
+  }
+
+  hasEphemeralOverride(): boolean {
+    return this.ephemeral !== null;
+  }
+
+  getOfficialDefaultData(): TriggerFileData {
+    return createDefaultTriggerFile();
+  }
+
+  /**
+   * Installs or clears a pure in-memory trigger override without touching persisted disk state.
+   */
+  setEphemeralData(data: TriggerFileData | null): void {
+    if (data === null) {
+      this.ephemeral = null;
+      return;
+    }
+    const validation = validateTriggerFile(data);
+    if (!validation.valid) {
+      throw new Error(validation.errors[0] ?? t("store.saveRejected"));
+    }
+    this.ephemeral = this.buildCategoryMaps(data);
   }
 
   getLoadError(): string | null {
     return this.loadError;
   }
 
-  private applyData(data: TriggerFileData): void {
+  private buildCategoryMaps(data: TriggerFileData): {
+    rulesByCategory: Map<TriggerCategory, TriggerRule[]>;
+    compiledByCategory: Map<TriggerCategory, CompiledTriggerRule[]>;
+  } {
+    const rulesByCategory = new Map<TriggerCategory, TriggerRule[]>();
+    const compiledByCategory = new Map<TriggerCategory, CompiledTriggerRule[]>();
     const rawMap: Record<TriggerCategory, readonly TriggerRule[]> = {
       jump: data.jumpRules,
       jumpRightMulti: data.jumpRightMultiRules ?? [],
@@ -78,8 +112,17 @@ export class TriggerStore {
     };
     for (const cat of TRIGGER_CATEGORIES) {
       const cloned = rawMap[cat].map((r) => cloneTriggerRule(r));
-      this.rulesByCategory.set(cat, cloned);
-      this.compiledByCategory.set(cat, compileTriggerRules(cloned));
+      rulesByCategory.set(cat, cloned);
+      compiledByCategory.set(cat, compileTriggerRules(cloned));
+    }
+    return { rulesByCategory, compiledByCategory };
+  }
+
+  private applyData(data: TriggerFileData): void {
+    const built = this.buildCategoryMaps(data);
+    for (const cat of TRIGGER_CATEGORIES) {
+      this.rulesByCategory.set(cat, built.rulesByCategory.get(cat) ?? []);
+      this.compiledByCategory.set(cat, built.compiledByCategory.get(cat) ?? []);
     }
   }
 
@@ -126,6 +169,9 @@ export class TriggerStore {
   }
 
   private async commitPayload(payload: TriggerFileData): Promise<void> {
+    if (this.ephemeral !== null) {
+      throw new Error("Cannot persist triggers while an ephemeral profile is active.");
+    }
     const epoch = ++this.saveEpoch;
     this.applyData(payload);
     this.loadError = null;

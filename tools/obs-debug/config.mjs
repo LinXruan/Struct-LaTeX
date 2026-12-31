@@ -1,4 +1,4 @@
-import { existsSync } from "fs";
+import { existsSync, readdirSync, rmSync } from "fs";
 import { homedir } from "os";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -6,8 +6,50 @@ import { fileURLToPath } from "url";
 export const OBS_DEBUG_DIR = dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = resolve(OBS_DEBUG_DIR, "..", "..");
 export const SHOT_DIR = join(OBS_DEBUG_DIR, ".tmp");
+export const ISOLATED_PROFILE_DIR = join(SHOT_DIR, "obsidian-profile");
+export const ISOLATED_STATE_FILE = join(SHOT_DIR, "isolated-instance.json");
+export const ISOLATED_VAULT_ID = "sltest0000000001";
 export const SCENARIOS_DIR = join(OBS_DEBUG_DIR, "scenarios");
+export const LOCAL_DIR = join(OBS_DEBUG_DIR, "local");
+export const LOCAL_SCENARIOS_DIR = join(LOCAL_DIR, "scenarios");
 export const DEPLOY_PC_BAT = join(ROOT_DIR, "tools", "deploy_pc.bat");
+
+/**
+ * Resolves the OS-default Obsidian AppData directory (used to mirror the latest
+ * `obsidian-*.asar` bundle into the isolated debug profile so versions match).
+ */
+export function resolveSystemObsidianAppDataDir() {
+  if (process.platform === "win32") {
+    return process.env.APPDATA ? join(process.env.APPDATA, "obsidian") : "";
+  }
+  if (process.platform === "darwin") {
+    return join(homedir(), "Library", "Application Support", "obsidian");
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "obsidian");
+}
+
+/**
+ * Removes transient debug screenshots and temporary inline scenario files inside `tmpDir`
+ * while preserving the persistent isolated Obsidian profile and PID state by default.
+ */
+export function cleanTransientArtifacts(tmpDir = SHOT_DIR, { includeProfile = false } = {}) {
+  if (!existsSync(tmpDir)) {
+    return { removedFiles: [], removedAll: false };
+  }
+  if (includeProfile) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    return { removedFiles: [], removedAll: true };
+  }
+  const removedFiles = [];
+  for (const entry of readdirSync(tmpDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    if (entry.name.endsWith(".png") || entry.name.startsWith("inline-scenario-")) {
+      rmSync(join(tmpDir, entry.name), { force: true });
+      removedFiles.push(entry.name);
+    }
+  }
+  return { removedFiles, removedAll: false };
+}
 
 /**
  * Resolves the Obsidian executable path from `OBSIDIAN_EXE` or common install locations.

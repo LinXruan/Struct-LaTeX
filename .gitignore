@@ -5,14 +5,13 @@ main.js
 .DS_Store
 
 # Local reference materials, promo workflow, personal scripts, and internal docs
-sources/*
-!sources/REQUIREMENT.md
-!sources/OBSIDIAN_API.md
+sources/
 promo/
 tools/*
 !tools/deploy_pc.bat
 !tools/obs-debug/
 tools/obs-debug/.tmp/
+tools/obs-debug/local/
 !tools/gemini-console/
 tools/gemini-console/*
 !tools/gemini-console/*.mjs

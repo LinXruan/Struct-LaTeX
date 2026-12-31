@@ -1,13 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   DEFAULT_VAULT_PATH,
+  cleanTransientArtifacts,
   formatMarkedText,
   isAllowedVaultPath,
   normalizeVaultPath,
   parseContentMarkers,
 } from "./config.mjs";
+import { listObsidianPageTargets, prepareIsolatedProfileDir } from "./cdp.mjs";
 import {
   captureScreenshot,
   dispatchClick,
@@ -23,11 +27,12 @@ import {
   probeCleanSandbox,
   probeFreezeCaret,
   probeInspect,
+  probeProfile,
   probeResolveRect,
   probeSetSandbox,
 } from "./probes.mjs";
 import { parseCliArgs } from "./cli.mjs";
-import { evaluateAssertion } from "./scenarios.mjs";
+import { evaluateAssertion, resolveProfileSpec, runScenarioObject } from "./scenarios.mjs";
 import { listScenarioFiles } from "./suite.mjs";
 
 function runGuardSnippetAgainst(snippet, fakeWindow) {
@@ -423,4 +428,176 @@ test("probeInspect doubleRenderDetected pairs visual block with same-position na
   const nSame = makeEl("math-block", 0);
   const resDouble = await runInspect(w1, nSame);
   assert.equal(resDouble.visual.doubleRenderDetected, true);
+});
+
+test("prepareIsolatedProfileDir writes vault-bound obsidian.json and incrementally syncs asar files", () => {
+  const root = mkdtempSync(join(tmpdir(), "sl-iso-profile-"));
+  try {
+    const profileDir = join(root, "profile");
+    const fakeAppData = join(root, "appdata");
+    mkdirSync(fakeAppData, { recursive: true });
+    writeFileSync(join(fakeAppData, "obsidian-1.16.2.asar"), "asar-v1", "utf8");
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(join(profileDir, "obsidian-1.15.0.asar"), "stale", "utf8");
+
+    const info1 = prepareIsolatedProfileDir({
+      profileDir,
+      vaultPath: DEFAULT_VAULT_PATH,
+      systemAppDataDir: fakeAppData,
+    });
+    assert.deepEqual(info1.syncedAsars, ["obsidian-1.16.2.asar"]);
+    assert.equal(existsSync(join(profileDir, "obsidian-1.16.2.asar")), true);
+    assert.equal(existsSync(join(profileDir, "obsidian-1.15.0.asar")), false);
+
+    const cfg1 = JSON.parse(readFileSync(join(profileDir, "obsidian.json"), "utf8"));
+    assert.equal(cfg1.vaults[info1.vaultId].open, true);
+    assert.equal(normalizeVaultPath(cfg1.vaults[info1.vaultId].path), normalizeVaultPath(DEFAULT_VAULT_PATH));
+
+    const info2 = prepareIsolatedProfileDir({
+      profileDir,
+      vaultPath: DEFAULT_VAULT_PATH,
+      systemAppDataDir: fakeAppData,
+    });
+    const cfg2 = JSON.parse(readFileSync(join(profileDir, "obsidian.json"), "utf8"));
+    assert.equal(cfg2.vaults[info2.vaultId].ts, cfg1.vaults[info1.vaultId].ts);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cleanTransientArtifacts removes screenshots/inline scenarios while preserving isolated profile", () => {
+  const root = mkdtempSync(join(tmpdir(), "sl-clean-tmp-"));
+  try {
+    const profileDir = join(root, "obsidian-profile");
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(join(profileDir, "obsidian.json"), "{}", "utf8");
+    writeFileSync(join(root, "isolated-instance.json"), "{}", "utf8");
+    writeFileSync(join(root, "shot-1.png"), "png", "utf8");
+    writeFileSync(join(root, "inline-scenario-1.json"), "{}", "utf8");
+
+    const res = cleanTransientArtifacts(root);
+    assert.deepEqual(res.removedFiles.sort(), ["inline-scenario-1.json", "shot-1.png"]);
+    assert.equal(existsSync(join(root, "shot-1.png")), false);
+    assert.equal(existsSync(join(root, "inline-scenario-1.json")), false);
+    assert.equal(existsSync(join(profileDir, "obsidian.json")), true);
+    assert.equal(existsSync(join(root, "isolated-instance.json")), true);
+
+    const full = cleanTransientArtifacts(root, { includeProfile: true });
+    assert.equal(full.removedAll, true);
+    assert.equal(existsSync(root), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listObsidianPageTargets filters devtools and prioritizes app://obsidian.md windows", () => {
+  const targets = [
+    { type: "page", url: "devtools://devtools/bundled/inspector.html", webSocketDebuggerUrl: "ws://1" },
+    { type: "worker", url: "app://obsidian.md/worker.js", webSocketDebuggerUrl: "ws://2" },
+    { type: "page", url: "app://obsidian.md/index.html", webSocketDebuggerUrl: "ws://3" },
+    { type: "page", url: "app://obsidian.md/index.html#2", webSocketDebuggerUrl: "ws://4" },
+  ];
+  const pages = listObsidianPageTargets(targets);
+  assert.deepEqual(pages.map((p) => p.webSocketDebuggerUrl), ["ws://3", "ws://4"]);
+});
+
+test("resolveProfileSpec resolves official aliases, vault-current, inline objects, and JSON files", () => {
+  assert.deepEqual(resolveProfileSpec("official-default"), { base: "official", locale: "zh" });
+  assert.deepEqual(resolveProfileSpec("official-en", { settingsPatch: { visualMathEnabled: false } }), {
+    base: "official",
+    locale: "en",
+    settingsPatch: { visualMathEnabled: false },
+  });
+  assert.equal(resolveProfileSpec("vault-current"), null);
+  assert.deepEqual(resolveProfileSpec("vault-current", { settingsPatch: { outputDialect: "unicode" } }), {
+    base: "current",
+    settingsPatch: { outputDialect: "unicode" },
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "sl-profile-spec-"));
+  try {
+    const file = join(root, "custom.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        base: "official",
+        locale: "zh",
+        settingsPatch: { outputDialect: "unicode" },
+        rules: [{ id: "r1", type: "text", trigger: "aa", replacement: "a" }],
+      }),
+      "utf8"
+    );
+    const resolved = resolveProfileSpec(`file:${file}`, { settingsPatch: { visualMathEnabled: false } });
+    assert.equal(resolved.base, "official");
+    assert.equal(resolved.settingsPatch.outputDialect, "unicode");
+    assert.equal(resolved.settingsPatch.visualMathEnabled, false);
+    assert.equal(resolved.rules.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listScenarioFiles supports includeLocal and onlyLocal against a local scenarios directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "sl-local-scen-"));
+  try {
+    writeFileSync(join(root, "b-local.json"), "{}", "utf8");
+    writeFileSync(join(root, "a-local.json"), "{}", "utf8");
+    const onlyLocal = listScenarioFiles(undefined, { onlyLocal: true, localDir: root }).map((p) => basename(p));
+    assert.deepEqual(onlyLocal, ["a-local.json", "b-local.json"]);
+
+    const combined = listScenarioFiles(undefined, { includeLocal: true, localDir: root }).map((p) => basename(p));
+    assert.equal(combined[0], "smoke.json");
+    assert.deepEqual(combined.slice(-2), ["a-local.json", "b-local.json"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("probeProfile enforces vault guard and runScenarioObject always clears ephemeral profile on failure", async () => {
+  const wrongCdp = createFakeCdp({ vaultPath: "D:\\Other\\TestObsidian" });
+  await assert.rejects(() => probeProfile(wrongCdp, { profile: { base: "official" } }), /VAULT_GUARD_BLOCKED/);
+
+  const calls = [];
+  const fakePlugin = {
+    settings: { outputDialect: "unicode" },
+    applyEphemeralProfile(req) {
+      calls.push(["apply", req]);
+      return { active: true };
+    },
+    clearEphemeralProfile() {
+      calls.push(["clear"]);
+      return { active: false };
+    },
+    getEphemeralProfileStatus() {
+      return { active: false };
+    },
+  };
+  const fakeWindow = {
+    app: {
+      vault: { adapter: { basePath: DEFAULT_VAULT_PATH } },
+      plugins: { plugins: { "struct-latex": fakePlugin } },
+      workspace: { iterateAllLeaves() {} },
+    },
+  };
+  const okCdp = {
+    clearCapturedErrors() {},
+    getCapturedErrors() {
+      return [];
+    },
+    async evalJs(expr) {
+      return new Function("window", `return (${expr});`)(fakeWindow);
+    },
+  };
+
+  const res = await runScenarioObject(okCdp, {
+    name: "failing-profile-test",
+    profile: "official-default",
+    cleanup: false,
+    steps: [{ action: "eval", expr: "1 + 1", expectEquals: 999 }],
+  });
+  assert.equal(res.ok, false);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][0], "apply");
+  assert.equal(calls[0][1].base, "official");
+  assert.equal(calls[1][0], "clear");
 });

@@ -1,5 +1,6 @@
 {
   "name": "struct-latex-smoke",
+  "profile": "official-default",
   "cleanup": true,
   "allowErrors": false,
   "steps": [

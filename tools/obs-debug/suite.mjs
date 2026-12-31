@@ -1,24 +1,23 @@
-import { readdirSync } from "fs";
+import { existsSync, readdirSync } from "fs";
 import { join } from "path";
-import { SCENARIOS_DIR } from "./config.mjs";
+import { LOCAL_SCENARIOS_DIR, SCENARIOS_DIR } from "./config.mjs";
 import { runScenarioFile } from "./scenarios.mjs";
 
 const PRIORITY_SCENARIOS = ["smoke.json"];
 
-/**
- * Discovers scenario JSON files inside `dir`, placing `PRIORITY_SCENARIOS` first
- * followed by remaining files in deterministic lexicographic order.
- */
-export function listScenarioFiles(dir = SCENARIOS_DIR) {
+function readSortedJsonFiles(dir, prioritize = false) {
+  if (!dir || !existsSync(dir)) return [];
   const entries = readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
     .sort((a, b) => {
-      const pa = PRIORITY_SCENARIOS.indexOf(a);
-      const pb = PRIORITY_SCENARIOS.indexOf(b);
-      if (pa !== -1 || pb !== -1) {
-        if (pa === -1) return 1;
-        if (pb === -1) return -1;
-        return pa - pb;
+      if (prioritize) {
+        const pa = PRIORITY_SCENARIOS.indexOf(a);
+        const pb = PRIORITY_SCENARIOS.indexOf(b);
+        if (pa !== -1 || pb !== -1) {
+          if (pa === -1) return 1;
+          if (pb === -1) return -1;
+          return pa - pb;
+        }
       }
       return a.localeCompare(b);
     });
@@ -26,14 +25,36 @@ export function listScenarioFiles(dir = SCENARIOS_DIR) {
 }
 
 /**
- * Runs all scenario JSON files in `dir` sequentially over a single CDP session and
+ * Discovers scenario JSON files inside `dir` (and optionally local private scenarios
+ * under `localDir`), placing `PRIORITY_SCENARIOS` first followed by lexicographic order.
+ */
+export function listScenarioFiles(
+  dir = SCENARIOS_DIR,
+  { includeLocal = false, onlyLocal = false, localDir = LOCAL_SCENARIOS_DIR } = {}
+) {
+  if (onlyLocal) {
+    return readSortedJsonFiles(localDir, false);
+  }
+  const official = readSortedJsonFiles(dir, true);
+  if (!includeLocal) return official;
+  return [...official, ...readSortedJsonFiles(localDir, false)];
+}
+
+/**
+ * Runs discovered scenario JSON files sequentially over a single CDP session and
  * returns an aggregated pass/fail summary report.
  */
 export async function runScenarioSuite(
   cdp,
-  { dir = SCENARIOS_DIR, stopOnFail = false } = {}
+  {
+    dir = SCENARIOS_DIR,
+    stopOnFail = false,
+    includeLocal = false,
+    onlyLocal = false,
+    localDir = LOCAL_SCENARIOS_DIR,
+  } = {}
 ) {
-  const files = listScenarioFiles(dir);
+  const files = listScenarioFiles(dir, { includeLocal, onlyLocal, localDir });
   const startAt = Date.now();
   const scenarios = [];
   let passedScenarios = 0;

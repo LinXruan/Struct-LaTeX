@@ -2,10 +2,10 @@
 
 ## 0. Agent 守则
 
-- 动手前先读本文件，按任务需要查阅 [sources/REQUIREMENT.md](sources/REQUIREMENT.md) 与 [sources/OBSIDIAN_API.md](sources/OBSIDIAN_API.md)。
+- 动手前先读本文件，按任务需要查阅相关 `PLAN/` 与 `node_modules/obsidian/obsidian.d.ts`。
 - 非平凡改动前必须先落盘 `PLAN/PLAN_<百位区间>/PLAN_<十位区间>/PLAN_<nnn>.md`，再开始编码。
 - 阻塞、需求模糊或语义不确定时停下来问用户，不要猜测。
-- 完成标准是**类型检查/单测/Lint/构建全绿，并默认部署到本机测试库且完成测试验证**（通过 `tools/gemini-console` 执行 `verify deploy=true` 及真机 CDP 验证）。
+- 完成标准是**类型检查/单测/Lint/构建全绿，并默认部署到本机测试库且完成测试验证**（CLI 环境直接执行 npm 命令、`tools/deploy_pc.bat` 与 `node tools/obs-debug/cli.mjs`，原生支持后台异步；仅具备文件读写权限的 Desktop 间接模式通过 `tools/gemini-console` 执行，详见 [GEMINI-DESKTOP.md](GEMINI-DESKTOP.md)）。
 
 ## 1. PLAN 管理机制
 
@@ -24,17 +24,17 @@
 - **本地调试环境**：
   - Obsidian 可执行文件：自动探测常见安装路径，或通过环境变量 `OBSIDIAN_EXE` 指定
   - 测试仓库：默认 `~/Desktop/TestObsidian`，或通过环境变量 `OBS_TEST_VAULT` 指定（真机验证时注意停用 `easy-typing-obsidian` 以免按键冲突；写配置文件务必使用无 BOM UTF-8）
-  - CDP 调试端口：默认 `9222`，或通过环境变量 `OBS_DEBUG_PORT` 指定
+  - CDP 调试端口：默认 `9222`，或通过环境变量 `OBS_DEBUG_PORT` 指定（`tools/obs-debug/cli.mjs launch` 默认以独立 `--user-data-dir` 调试分身拉起，可与用户正在使用的普通 Obsidian 并行互不干扰，`stop` 仅精准退出该分身；所有回归剧本通过插件纯内存覆盖层按需切至官方默认模板，绝不改动测试库磁盘 `data.json`/`rules.json`/`trigger.json`）
 - **源码结构与常用命令**：
   - `src/parser/`：纯解析层（`types` / `commandTable` / `tokenizer` / `matcher` / `objectFactory` / `bracketBuilders` / `builder` / `deleteResolver` / `jumpResolver` / `autoDelimResolver` / `rainbowResolver`），零 Obsidian/DOM 依赖。
   - `src/input/`：纯输入与触发引擎（`types` / `keybindUtils` / `validation` / `commandCatalog` / `dialectConverter` / `contextBuilder` / `ruleCompiler` / `ruleEngine` / `ruleHash` / `previewEvaluator` / `triggerTypes` / `triggerEngine` / `defaultJsRules` / `defaultMatrixRules` / `defaultSymbolRules` / `defaultRuleLabels` / `defaultRules`），零 Obsidian/DOM 依赖。
   - `src/visual/`：纯可视化数学模型（`visualTreeModel` / `bracelessNormalizer` / `visualProjection` / `renderTexBuilder` / `mathNormalizer` / `caretModel` / `selectionModel` / `selectionOps` / `selectionCommands`），零 Obsidian/DOM 依赖。
   - `src/i18n/`：中英双语国际化（`types` / `en` / `zh` / `index`），零 Obsidian/DOM 依赖。
   - `src/editor/`：CM6 集成层（`mathRegion` / `mathRegionScan` / `blockquoteContext` / `blockMathContainer` / `emptyInlineMathField` / `editorRefresh` / `vimMode` / `smartBackspace` / `smartJump` / `smartInput` / `autoDelim` / `keybindHijack` / `mathTriggerRunner` / `mathNormalization` / `inlineMathPreview` / `inlineMathPreviewState` / `mathJaxCache` / `mathJaxCacheCore` / `rainbowBrackets` / `oddBarHighlight`）；子目录 `src/editor/visual/` 负责所见即所得数学编辑（Widget、被动护盾、代理输入协议、焦点桥接、几何映射、选区叠加与手柄、触控手势、浮动操作胶囊与菜单等；引用块/Callout 与非独占块级公式经 `visualRegionLocator` 降级源码或按自动规范化开关晋升，Vim 非插入态自动让权源码并在插入态桥接 `Esc`/`Ctrl+[`/`Ctrl+C` 退回普通态）。
-  - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈与 `mobileTransition`、通用/跳转/输入/可视化数学/自动规范化/关于等分页、规则与触发器存储/列表/编辑/筛选/`pointerDrag` 拖拽排序/预览、彩虹色与行内取色器、`settingsNormalizer` / `storeUtils` / `colorMath` / `mathPreview` 等）。
+  - `src/settings/`：设置持久化与面板 UI（桌面端导航/移动端单 Modal 滑屏栈与 `mobileTransition`、通用/跳转/输入/可视化数学/自动规范化/关于等分页、规则与触发器存储/列表/编辑/筛选/`pointerDrag` 拖拽排序/预览、彩虹色与行内取色器、`ephemeralProfile` 纯内存覆盖层、`settingsNormalizer` / `storeUtils` / `colorMath` / `mathPreview` 等）。
   - `src/main.ts` 为插件入口、`styles.css` 为样式表。
-  - `tests/` & `scripts/run-tests.mjs`：自动化单测（递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`，辅助夹具位于 `tests/helpers/`，当前共 45 个单测文件）。
-  - `tools/`：受控调试与部署工具链——`deploy_pc.bat`、`gemini-console/`（桥接控制台 v2.9）、`obs-debug/`（本地 CDP 与 `scenarios/` 下 4 份回归剧本：`smoke` / `editing-core` / `extreme-containers` / `visual-math`）；修改工具链时另跑 `node --test tools/gemini-console/console.test.mjs tools/obs-debug/obs-debug.test.mjs`。
+  - `tests/` & `scripts/run-tests.mjs`：自动化单测（递归执行 `tests/{editor,input,parser,settings,visual}/**/*.test.ts`，辅助夹具位于 `tests/helpers/`，当前共 46 个单测文件）。
+  - `tools/`：受控调试与部署工具链——`deploy_pc.bat`、`gemini-console/`（桥接控制台 v2.9）、`obs-debug/`（本地 CDP 独立分身启动/停机、三件套内存 `profile` 隔离、`scenarios/` 下 4 份回归剧本：`smoke` / `editing-core` / `extreme-containers` / `visual-math`，以及 `.gitignore` 忽略的 `local/scenarios/` 私有习惯剧本槽位）；修改工具链时另跑 `node --test tools/gemini-console/console.test.mjs tools/obs-debug/obs-debug.test.mjs`。
   - 常用命令：`npm run typecheck`、`npm test`、`npm run lint`、`npm run build`、`npm run dev`。
 
 ## 3. 核心架构与工程约束
@@ -48,9 +48,9 @@
 
 ## 4. 修改后检查
 
-1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖；**每次代码改动默认同步部署到本机测试库**（优先执行 `node tools/gemini-console/call.mjs verify deploy=true`）。
+1. `npm run typecheck`、`npm test` 与 `npm run build` 全部通过，且产物 `main.js` 未内联外部依赖；**每次代码改动默认同步部署到本机测试库**（CLI 环境直接执行上述命令及 `tools/deploy_pc.bat --no-pause --skip-build --vault <TestObsidian>`，无需启动控制台窗口；Desktop 间接模式执行 `node tools/gemini-console/call.mjs verify deploy=true`）。
 2. `npm run lint`（`eslint-plugin-obsidianmd`）不得新增告警；已知 ESLint 基线为 2E/1W——`src/input/validation.ts:28` 的单点 `compileJsCallback`（2 条 `new Function` 报错：`@typescript-eslint/no-implied-eval` 与 `obsidianmd/rule-custom-message`，供自定义 JS 规则/触发器使用）与 `src/settings/settingTab.ts:51` 的 1 条声明式设置警告（兼容 `minAppVersion: 1.4.0`）；另 `styles.css:1032` 保留 1 条 CSS `text-decoration` 兼容性提示（非 ESLint 检查项）。禁止重新引入 `DOMParser`、`importNode`、原生 `createElement` 或未公开 Obsidian 配置 API（如 `getConfig` / `setConfig` / `mobileToolbarCommands`）。
-3. **默认真机测试**：代码改动部署后，默认使用 `tools/obs-debug/cli.mjs`（如 `run --all`，或 `gemini-console` 的 `obs_reload` / `obs_run` / `obs_eval` / `obs_shot`，本地 CDP、不抢鼠标、仅限 `TestObsidian`）完成插件热重载与对应功能的真机实测（编辑器改动须跑冒烟/回归剧本并确认不破坏原生输入、缩进、撤销栈与 IME），确认控制台零报错。
+3. **默认真机测试**：代码改动部署后，默认使用 `tools/obs-debug/cli.mjs`（CLI 直接执行 `launch` / `run --all` / `stop`，自动以独立调试分身 + 纯内存 `official-default` 覆盖层隔离执行且零写盘；Desktop 间接模式经 `gemini-console` 的 `obs_launch` / `obs_reload` / `obs_run` / `obs_eval` / `obs_shot` / `obs_cmd` 调用，本地 CDP、不抢鼠标、仅限 `TestObsidian`）完成插件热重载与对应功能的真机实测（编辑器改动须跑冒烟/回归剧本并确认不破坏原生输入、缩进、撤销栈与 IME），确认控制台零报错。
 4. 仓库与测试仓库均不残留临时笔记、日志、截图或备份文件；行为变化已同步更新 `PLAN/` 与相关文档。
 
 ## 5. 版本管理与提交规范

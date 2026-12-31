@@ -48,6 +48,11 @@ import { isVisualMathActive } from "./editor/visual/visualRegionLocator";
 import { Locale, resolveAppLocale, setLocale, t } from "./i18n";
 import { I18nKey } from "./i18n/types";
 import { DEFAULT_PLUGIN_SETTINGS, PluginSettings } from "./input/types";
+import {
+  EphemeralProfileController,
+  EphemeralProfileRequest,
+  EphemeralProfileStatus,
+} from "./settings/ephemeralProfile";
 import { RuleStore } from "./settings/ruleStore";
 import {
   JUMP_FEATURE_CONFIGS,
@@ -106,6 +111,7 @@ export default class StructLatexPlugin extends Plugin {
   private readonly registeredCommands: RegisteredCommandEntry[] = [];
   private readonly liveViews = createLiveEditorViewRegistry();
   private unloaded = false;
+  private ephemeralProfile: EphemeralProfileController | null = null;
   private visualKeymapManager: VisualKeymapScopeManager<Scope> | null = null;
   private readonly enqueueSave = createSerialAsyncQueue();
   private lastJsErrorAt = 0;
@@ -139,6 +145,12 @@ export default class StructLatexPlugin extends Plugin {
 
     this.ruleStore = new RuleStore(this.app, this.manifest);
     this.triggerStore = new TriggerStore(this.app, this.manifest);
+    this.ephemeralProfile = new EphemeralProfileController({
+      settings: this.settings,
+      ruleStore: this.ruleStore,
+      triggerStore: this.triggerStore,
+      onProfileChanged: () => this.onSpecialSettingsChanged(),
+    });
 
     const [{ loadError }, { loadError: trigErr }] = await Promise.all([
       this.ruleStore.load(activeLocale),
@@ -285,12 +297,36 @@ export default class StructLatexPlugin extends Plugin {
     this.liveViews.dispatchEffects(effects);
   }
 
+  private requireEphemeralProfile(): EphemeralProfileController {
+    if (!this.ephemeralProfile) {
+      throw new Error("Ephemeral profile controller is not initialized.");
+    }
+    return this.ephemeralProfile;
+  }
+
+  applyEphemeralProfile(request?: EphemeralProfileRequest): EphemeralProfileStatus {
+    return this.requireEphemeralProfile().apply(request);
+  }
+
+  patchEphemeralSettings(patch: Partial<PluginSettings>): EphemeralProfileStatus {
+    return this.requireEphemeralProfile().patchSettings(patch);
+  }
+
+  clearEphemeralProfile(): EphemeralProfileStatus {
+    return this.requireEphemeralProfile().clear();
+  }
+
+  getEphemeralProfileStatus(): EphemeralProfileStatus {
+    return this.requireEphemeralProfile().getStatus();
+  }
+
   async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as Partial<PluginSettings> | null;
     this.settings = normalizePluginSettings(loaded);
   }
 
   saveSettings(): Promise<void> {
+    if (this.ephemeralProfile?.isActive()) return Promise.resolve();
     return this.enqueueSave(() => this.saveData(this.settings));
   }
 
@@ -315,6 +351,7 @@ export default class StructLatexPlugin extends Plugin {
 
   onunload(): void {
     this.unloaded = true;
+    this.ephemeralProfile = null;
     this.visualKeymapManager?.pop();
     this.liveViews.clear();
     this.registeredCommands.length = 0;

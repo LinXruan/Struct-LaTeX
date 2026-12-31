@@ -26,6 +26,7 @@ export class RuleStore {
   private rules: InputRule[] = [];
   private lastPersistedRules: InputRule[] = [];
   private compiled: CompiledRuleSet;
+  private ephemeral: { rules: InputRule[]; compiled: CompiledRuleSet } | null = null;
   private loadError: string | null = null;
   private saveEpoch = 0;
 
@@ -46,11 +47,38 @@ export class RuleStore {
   }
 
   getRules(): InputRule[] {
-    return this.rules;
+    return this.ephemeral ? this.ephemeral.rules : this.rules;
   }
 
   getCompiled(): CompiledRuleSet {
-    return this.compiled;
+    return this.ephemeral ? this.ephemeral.compiled : this.compiled;
+  }
+
+  hasEphemeralOverride(): boolean {
+    return this.ephemeral !== null;
+  }
+
+  getOfficialDefaultRules(locale: Locale = "zh"): InputRule[] {
+    return createDefaultRulesFile(locale).rules.map((r) => cloneRule(r));
+  }
+
+  /**
+   * Installs or clears a pure in-memory rule override without touching persisted disk state.
+   */
+  setEphemeralRules(nextRules: readonly InputRule[] | null): void {
+    if (nextRules === null) {
+      this.ephemeral = null;
+      return;
+    }
+    const cloned = nextRules.map((r) => cloneRule(r));
+    const validation = validateRulesFile({ version: 1, rules: cloned });
+    if (!validation.valid) {
+      throw new Error(validation.errors[0] ?? t("store.saveRejected"));
+    }
+    this.ephemeral = {
+      rules: cloned,
+      compiled: compileRules(cloned),
+    };
   }
 
   getLoadError(): string | null {
@@ -189,6 +217,7 @@ export class RuleStore {
    * template (`rules_zh.json` or `rules_en.json`), preserving user-edited files.
    */
   async syncRulesForLocale(targetLocale: Locale): Promise<boolean> {
+    if (this.ephemeral !== null) return false;
     const baseSaveEpoch = this.saveEpoch;
     return this.enqueue(async () => {
       const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
@@ -214,6 +243,9 @@ export class RuleStore {
   }
 
   async save(nextRules: InputRule[]): Promise<void> {
+    if (this.ephemeral !== null) {
+      throw new Error("Cannot persist rules while an ephemeral profile is active.");
+    }
     const payload: RulesFileData = {
       version: 1,
       rules: nextRules.map((r) => cloneRule(r)),
@@ -261,6 +293,9 @@ export class RuleStore {
   }
 
   async resetToDefaults(activeLocale: Locale = "zh"): Promise<void> {
+    if (this.ephemeral !== null) {
+      throw new Error("Cannot reset persisted rules while an ephemeral profile is active.");
+    }
     const baseSaveEpoch = this.saveEpoch;
     await this.enqueue(async () => {
       await this.syncOfficialTemplates();

@@ -1,24 +1,9 @@
 {
   "name": "struct-latex-extreme-containers",
+  "profile": "official-default",
   "cleanup": true,
   "allowErrors": false,
   "steps": [
-    {
-      "label": "pin-container-settings",
-      "action": "settings",
-      "patch": {
-        "smartInputEnabled": true,
-        "smartBackspaceEnabled": true,
-        "smartBackspaceKey": "Backspace",
-        "smartJumpEnabled": true,
-        "smartJumpKey": "Tab",
-        "outputDialect": "latex",
-        "parseAmbiguousBars": true,
-        "autoSizeParens": "both",
-        "visualMathEnabled": true,
-        "visualMathArrowEntry": true
-      }
-    },
     {
       "label": "callout-nested-autodelim-setup",
       "action": "sandbox",

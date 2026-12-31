@@ -1,4 +1,3 @@
-import { existsSync, rmSync } from "fs";
 import { spawnSync } from "child_process";
 import { resolve } from "path";
 import { fileURLToPath } from "url";
@@ -12,11 +11,12 @@ import {
   runObsidianCommand,
   setMobileMode,
 } from "./actions.mjs";
-import { connectObsidianCdp, launchObsidianDebug } from "./cdp.mjs";
+import { connectObsidianCdp, launchObsidianDebug, stopObsidianDebug } from "./cdp.mjs";
 import {
   DEFAULT_VAULT_PATH,
   DEPLOY_PC_BAT,
   SHOT_DIR,
+  cleanTransientArtifacts,
   parseContentMarkers,
 } from "./config.mjs";
 import {
@@ -25,12 +25,13 @@ import {
   probeEval,
   probeHealth,
   probeInspect,
+  probeProfile,
   probeReloadPlugin,
   probeResolveRect,
   probeSetSandbox,
   probeSettings,
 } from "./probes.mjs";
-import { runScenarioFile } from "./scenarios.mjs";
+import { resolveProfileSpec, runScenarioFile } from "./scenarios.mjs";
 import { runScenarioSuite } from "./suite.mjs";
 
 function printJson(obj) {
@@ -100,8 +101,10 @@ function printHelp() {
   printJson({
     commands: [
       "health | status",
-      "launch [--restart]",
+      "launch [--restart] [--shared]",
+      "stop",
       "reload [--skip-build]",
+      "profile [status | use <official-default|official-en|vault-current|filePath> | clear]",
       "sandbox set <content> [--b64 <base64>] [--mode live|source|reading] [--no-markers]",
       "sandbox clean",
       "inspect [--no-syntax]",
@@ -115,8 +118,8 @@ function printHelp() {
       "settings [--get] [--set key=jsonVal ...]",
       "mobile <on|off>",
       "eval <expr> [--b64 <base64>]",
-      "run <scenario.json> | run --all [--stop-on-fail]",
-      "clean",
+      "run <scenario.json> | run --all [--with-local | --only-local] [--stop-on-fail]",
+      "clean [--all-tmp]",
     ],
   });
 }
@@ -206,6 +209,28 @@ async function handleSettings(args) {
   });
 }
 
+async function handleProfile(args) {
+  const sub = args[0] || "status";
+  return withCdp(async (cdp) => {
+    if (sub === "status") {
+      return probeProfile(cdp);
+    }
+    if (sub === "clear" || sub === "reset") {
+      return probeProfile(cdp, { clear: true });
+    }
+    if (sub === "use") {
+      const spec = args[1];
+      if (!spec) throw new Error("profile use 需要指定配置名或文件路径（如 official-default）");
+      const profile = resolveProfileSpec(spec);
+      if (!profile) {
+        return probeProfile(cdp, { clear: true });
+      }
+      return probeProfile(cdp, { profile });
+    }
+    throw new Error(`未知 profile 子命令: "${sub}"（可用 status | use <spec> | clear）`);
+  });
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0] || "help";
@@ -218,12 +243,19 @@ async function main() {
 
   let result;
   if (cmd === "launch") {
-    result = await launchObsidianDebug({ restart: hasFlag(rest, "--restart") });
+    result = await launchObsidianDebug({
+      restart: hasFlag(rest, "--restart"),
+      shared: hasFlag(rest, "--shared"),
+    });
+  } else if (cmd === "stop") {
+    result = await stopObsidianDebug();
   } else if (cmd === "health" || cmd === "status") {
     result = await withCdp((cdp) => probeHealth(cdp));
   } else if (cmd === "reload") {
     runDeploy(hasFlag(rest, "--skip-build"));
     result = await withCdp((cdp) => probeReloadPlugin(cdp));
+  } else if (cmd === "profile") {
+    result = await handleProfile(rest);
   } else if (cmd === "sandbox") {
     const sub = rest[0];
     const subArgs = rest.slice(1);
@@ -269,9 +301,11 @@ async function main() {
   } else if (cmd === "run") {
     if (hasFlag(rest, "--all")) {
       const stopOnFail = hasFlag(rest, "--stop-on-fail");
+      const includeLocal = hasFlag(rest, "--with-local");
+      const onlyLocal = hasFlag(rest, "--only-local");
       result = await withCdp(async (cdp) => {
         await assertAllowedVault(cdp);
-        return runScenarioSuite(cdp, { stopOnFail });
+        return runScenarioSuite(cdp, { stopOnFail, includeLocal, onlyLocal });
       });
     } else {
       if (!rest[0]) throw new Error("run 需要 <scenario.json> 路径或 --all");
@@ -283,12 +317,8 @@ async function main() {
     if (!result.ok) process.exitCode = 1;
   } else if (cmd === "clean") {
     const sandbox = await withCdp((cdp) => probeCleanSandbox(cdp));
-    let removedShots = false;
-    if (existsSync(SHOT_DIR)) {
-      rmSync(SHOT_DIR, { recursive: true, force: true });
-      removedShots = true;
-    }
-    result = { ok: true, sandbox, removedShots };
+    const cleaned = cleanTransientArtifacts(SHOT_DIR, { includeProfile: hasFlag(rest, "--all-tmp") });
+    result = { ok: true, sandbox, ...cleaned };
   } else {
     throw new Error(`未知命令: "${cmd}"（运行 help 查看可用命令）`);
   }
