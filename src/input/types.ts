@@ -8,7 +8,14 @@ export type TriggerMode = "auto" | "confirm" | "hotkey";
 export type OutputDialect = "latex" | "unicode" | "raw";
 export type AutoSizeParensMode = "both" | "shrink" | "expand" | "off";
 export type InlineMathPreviewPosition = "above" | "below" | "off";
+export type InlineMathPreviewAlign = "center" | "left";
 export type MathNormalizationScope = "off" | "visual" | "all";
+
+export interface InlineMathPreviewConfig {
+  inlineMathPreview: InlineMathPreviewPosition;
+  inlineMathPreviewOccupyLine: boolean;
+  inlineMathPreviewAlign: InlineMathPreviewAlign;
+}
 
 export interface MathNormalizationConfig {
   mathNormalizationScope: MathNormalizationScope;
@@ -86,6 +93,8 @@ export interface PluginSettings {
   parseAmbiguousBars: boolean;
   autoSizeParens: AutoSizeParensMode;
   inlineMathPreview: InlineMathPreviewPosition;
+  inlineMathPreviewOccupyLine: boolean;
+  inlineMathPreviewAlign: InlineMathPreviewAlign;
   visualMathEnabled: boolean;
   visualMathArrowEntry: boolean;
   visualMathDisableSmartJumpTriggers: boolean;
@@ -114,6 +123,8 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   parseAmbiguousBars: true,
   autoSizeParens: "both",
   inlineMathPreview: "below",
+  inlineMathPreviewOccupyLine: true,
+  inlineMathPreviewAlign: "center",
   visualMathEnabled: true,
   visualMathArrowEntry: true,
   visualMathDisableSmartJumpTriggers: false,

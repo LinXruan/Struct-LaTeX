@@ -401,6 +401,8 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       autoSizeParens: s.autoSizeParens,
       rainbowBracketsEnabled: s.rainbowBracketsEnabled,
       inlineMathPreview: s.inlineMathPreview,
+      inlineMathPreviewOccupyLine: s.inlineMathPreviewOccupyLine,
+      inlineMathPreviewAlign: s.inlineMathPreviewAlign,
       outputDialect: s.outputDialect,
     } : null;
 

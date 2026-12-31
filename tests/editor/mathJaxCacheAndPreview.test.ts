@@ -434,8 +434,13 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
   it("clears and restores tooltip StateField on Compartment readOnly reconfiguration", () => {
     const readOnlyComp = new Compartment();
 
+    const previewCfg = {
+      inlineMathPreview: "below" as const,
+      inlineMathPreviewOccupyLine: true,
+      inlineMathPreviewAlign: "center" as const,
+    };
     const previewField = StateField.define<InlineMathPreviewTarget | null>({
-      create: (state) => resolveInlineMathPreviewTarget(state, "below"),
+      create: (state) => resolveInlineMathPreviewTarget(state, previewCfg),
       update(prev, tr) {
         const transition = classifyInlinePreviewTransition({
           docChanged: tr.docChanged,
@@ -452,7 +457,7 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
         });
         if (transition === "keep") return prev;
         if (transition === "clear") return null;
-        return resolveInlineMathPreviewTarget(tr.state, "below");
+        return resolveInlineMathPreviewTarget(tr.state, previewCfg);
       },
     });
 

@@ -143,8 +143,13 @@ describe("BUG 3 — syntaxTree & readOnly refresh guards (E-01, VE-07)", () => {
     const doc = "Lead text and then $x^2 + 1$ tail";
     const cursorPos = doc.indexOf("x^2") + 1;
 
+    const previewCfg = {
+      inlineMathPreview: "below" as const,
+      inlineMathPreviewOccupyLine: true,
+      inlineMathPreviewAlign: "center" as const,
+    };
     const previewField = StateField.define<InlineMathPreviewTarget | null>({
-      create: (state) => resolveInlineMathPreviewTarget(state, "below"),
+      create: (state) => resolveInlineMathPreviewTarget(state, previewCfg),
       update(prev, tr) {
         const transition = classifyInlinePreviewTransition({
           docChanged: tr.docChanged,
@@ -161,7 +166,7 @@ describe("BUG 3 — syntaxTree & readOnly refresh guards (E-01, VE-07)", () => {
         });
         if (transition === "keep") return prev;
         if (transition === "clear") return null;
-        return resolveInlineMathPreviewTarget(tr.state, "below");
+        return resolveInlineMathPreviewTarget(tr.state, previewCfg);
       },
     });
 

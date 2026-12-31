@@ -217,6 +217,8 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(DEFAULT_PLUGIN_SETTINGS.parseAmbiguousBars, true);
     assert.equal(DEFAULT_PLUGIN_SETTINGS.autoSizeParens, "both");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreview, "below");
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewOccupyLine, true);
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewAlign, "center");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.rainbowBracketsEnabled, true);
     assert.equal(
       DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors,
@@ -237,6 +239,10 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(t("settings.special.autoSizeParens.off", undefined, "zh"), "关闭功能");
     assert.ok(t("settings.special.inlineMathPreview.name", undefined, "zh").includes("行内公式"));
     assert.ok(t("settings.special.inlineMathPreview.name", undefined, "en").includes("Inline Math"));
+    assert.ok(t("settings.special.inlineMathPreview.occupyLine.name", undefined, "zh").includes("行占据"));
+    assert.ok(t("settings.special.inlineMathPreview.occupyLine.name", undefined, "en").includes("Reserve"));
+    assert.ok(t("settings.special.inlineMathPreview.align.center", undefined, "zh").includes("居中"));
+    assert.ok(t("settings.special.inlineMathPreview.align.center", undefined, "en").includes("Centered"));
     assert.ok(t("settings.special.rainbow.enable.name", undefined, "zh").includes("彩虹括号"));
     assert.ok(t("settings.special.rainbow.enable.name", undefined, "en").toLowerCase().includes("rainbow"));
 

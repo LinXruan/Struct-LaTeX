@@ -26,6 +26,18 @@
   z-index: var(--layer-popover, 30);
 }
 
+.cm-tooltip.struct-latex-inline-preview-tooltip.is-measuring {
+  opacity: 0;
+}
+
+.cm-tooltip.struct-latex-inline-preview-tooltip .struct-latex-inline-preview-content {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .cm-tooltip.struct-latex-inline-preview-tooltip .MathJax.MathJax {
   display: inline-flex;
   align-items: center;
@@ -45,6 +57,31 @@
   color: var(--text-error);
   font-size: 12px;
   font-family: var(--font-monospace);
+}
+
+.cm-editor .cm-line .struct-latex-inline-preview-strut-below,
+.cm-editor .cm-line .struct-latex-inline-preview-strut-above {
+  white-space: nowrap;
+}
+
+.cm-editor .cm-line .struct-latex-inline-preview-strut-below::after {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  vertical-align: text-top;
+  margin-bottom: var(--struct-latex-inline-preview-reserve, 0px);
+  pointer-events: none;
+}
+
+.cm-editor .cm-line .struct-latex-inline-preview-strut-above::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  vertical-align: text-bottom;
+  margin-top: var(--struct-latex-inline-preview-reserve, 0px);
+  pointer-events: none;
 }
 
 .struct-latex-hidden.struct-latex-hidden.struct-latex-hidden {

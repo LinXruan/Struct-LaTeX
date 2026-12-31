@@ -240,7 +240,7 @@ export default class StructLatexPlugin extends Plugin {
         getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
       }),
       createInlineMathPreviewExtension({
-        getPosition: () => this.settings.inlineMathPreview,
+        getConfig: () => this.settings,
       })
     );
 

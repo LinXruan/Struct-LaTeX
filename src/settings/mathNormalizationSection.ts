@@ -23,15 +23,14 @@ export function formatMathNormalizationSummary(config: MathNormalizationConfig):
 }
 
 /**
- * Renders the clickable entry row inside Special Settings that navigates into the
- * dedicated Math Auto-Normalization sub-page.
+ * Renders the clickable entry row inside a Special Settings navigation card that navigates
+ * into the dedicated Math Auto-Normalization sub-page.
  */
 export function renderMathNormalizationNavRow(
-  parent: HTMLElement,
+  card: HTMLElement,
   host: GeneralSettingsHost,
   onOpen: () => void
 ): void {
-  const card = createSettingCard(parent);
   renderNavRow(card, {
     icon: "wand-2",
     title: t("settings.special.normalization.section"),

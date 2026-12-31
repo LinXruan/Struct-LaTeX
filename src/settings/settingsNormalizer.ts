@@ -4,6 +4,7 @@ import { TriggerCategory } from "../input/triggerTypes";
 import {
   AutoSizeParensMode,
   DEFAULT_PLUGIN_SETTINGS,
+  InlineMathPreviewAlign,
   InlineMathPreviewPosition,
   MathNormalizationScope,
   OutputDialect,
@@ -81,6 +82,7 @@ export const JUMP_FEATURE_CONFIGS: readonly JumpFeatureConfig[] = [
 const LANGUAGE_VALUES: readonly LanguageSetting[] = ["auto", "zh", "en"];
 const DIALECT_VALUES: readonly OutputDialect[] = ["latex", "unicode", "raw"];
 const INLINE_PREVIEW_VALUES: readonly InlineMathPreviewPosition[] = ["above", "below", "off"];
+const INLINE_PREVIEW_ALIGN_VALUES: readonly InlineMathPreviewAlign[] = ["center", "left"];
 const NORMALIZATION_SCOPE_VALUES: readonly MathNormalizationScope[] = ["off", "visual", "all"];
 
 function boolOrDefault(val: unknown, fallback: boolean): boolean {
@@ -149,6 +151,15 @@ export function normalizePluginSettings(loaded: unknown): PluginSettings {
       src.inlineMathPreview,
       INLINE_PREVIEW_VALUES,
       d.inlineMathPreview
+    ),
+    inlineMathPreviewOccupyLine: boolOrDefault(
+      src.inlineMathPreviewOccupyLine,
+      d.inlineMathPreviewOccupyLine
+    ),
+    inlineMathPreviewAlign: enumOrDefault(
+      src.inlineMathPreviewAlign,
+      INLINE_PREVIEW_ALIGN_VALUES,
+      d.inlineMathPreviewAlign
     ),
     visualMathEnabled: boolOrDefault(src.visualMathEnabled, d.visualMathEnabled),
     visualMathArrowEntry: boolOrDefault(src.visualMathArrowEntry, d.visualMathArrowEntry),

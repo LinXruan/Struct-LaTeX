@@ -1,172 +1,76 @@
-import { EditorSelection, Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { EditorState, Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
+  Decoration,
+  DecorationSet,
   EditorView,
-  Rect,
-  repositionTooltips,
   showTooltip,
   Tooltip,
-  TooltipView,
   ViewPlugin,
   ViewUpdate,
 } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
-import { InlineMathPreviewPosition } from "../input/types";
+import { InlineMathPreviewConfig } from "../input/types";
 import { didSyntaxTreeChange } from "./editorRefresh";
 import {
   classifyInlinePreviewTransition,
-  computeInlineMathPreviewAnchorRect,
   InlineMathPreviewTarget,
-  isMultiLinePreviewSpan,
   resolveInlineMathPreviewTarget,
+  resolveInlinePreviewStrutRange,
 } from "./inlineMathPreviewState";
-import {
-  ensureMathJax,
-  flushFinishRenderMath,
-  getCachedTexDom,
-  isMathJaxLoaded,
-  renderTexToElement,
-} from "./mathJaxCache";
+import { InlinePreviewTooltipController } from "./inlineMathPreviewView";
 import { isVisualMathActive } from "./visual/visualRegionLocator";
 
 export const refreshInlineMathPreviewEffect = StateEffect.define<null>();
 
 const setEditorFocusEffect = StateEffect.define<boolean>();
 
+const STRUT_BELOW_MARK = Decoration.mark({ class: "struct-latex-inline-preview-strut-below" });
+const STRUT_ABOVE_MARK = Decoration.mark({ class: "struct-latex-inline-preview-strut-above" });
+
 export interface InlineMathPreviewOptions {
-  getPosition: () => InlineMathPreviewPosition;
+  getConfig: () => InlineMathPreviewConfig;
 }
 
 interface PreviewTooltip extends Tooltip {
   readonly target: InlineMathPreviewTarget;
 }
 
+interface PreviewFieldState {
+  readonly tooltip: PreviewTooltip | null;
+  readonly strutDecos: DecorationSet;
+}
+
+const EMPTY_FIELD_STATE: PreviewFieldState = {
+  tooltip: null,
+  strutDecos: Decoration.none,
+};
+
 function targetsEqual(a: InlineMathPreviewTarget, b: InlineMathPreviewTarget): boolean {
   return (
     a.blockFrom === b.blockFrom &&
     a.blockTo === b.blockTo &&
     a.tex === b.tex &&
-    a.position === b.position
+    a.position === b.position &&
+    a.occupyLine === b.occupyLine &&
+    a.align === b.align
   );
 }
 
-function renderIntoTooltipDom(view: EditorView, dom: HTMLElement, tex: string): void {
-  const apply = (): void => {
-    dom.replaceChildren();
-    const res = renderTexToElement(dom, tex, false);
-    if (!res.ok) {
-      dom.createSpan({
-        cls: "struct-latex-inline-preview-error",
-        text: res.error ?? "",
-      });
-      return;
-    }
-    if (!res.cached) {
-      void flushFinishRenderMath()
-        .then(() => {
-          if (dom.isConnected) repositionTooltips(view);
-        })
-        .catch(() => {});
-    }
-  };
-
-  if (isMathJaxLoaded()) {
-    const win = view.dom.ownerDocument.defaultView ?? window;
-    const cachedNode = getCachedTexDom(tex, false);
-    if (cachedNode) {
-      dom.replaceChildren(cachedNode);
-      win.requestAnimationFrame(() => {
-        if (dom.isConnected) repositionTooltips(view);
-      });
-      return;
-    }
-    win.requestAnimationFrame(() => {
-      if (!dom.isConnected) return;
-      apply();
-      repositionTooltips(view);
-    });
-    return;
-  }
-
-  void ensureMathJax()
-    .then(() => {
-      if (!dom.isConnected) return;
-      apply();
-      repositionTooltips(view);
-    })
-    .catch(() => {});
-}
-
-function syncTooltipFontSize(view: EditorView, dom: HTMLElement): void {
-  const win = view.dom.ownerDocument.defaultView;
-  const fontSize = win?.getComputedStyle(view.contentDOM).fontSize;
-  if (fontSize && dom.style.fontSize !== fontSize) {
-    dom.style.fontSize = fontSize;
-  }
-}
-
-const OFFSCREEN_RECT: Rect = {
-  left: -100_000,
-  right: -100_000,
-  top: -100_000,
-  bottom: -100_000,
-};
-
-function resolveTooltipCoords(view: EditorView, target: InlineMathPreviewTarget): Rect {
-  const startCoords = view.coordsAtPos(target.blockFrom, 1);
-  const endCoords = view.coordsAtPos(target.blockTo, -1);
-
-  let lastLineStartCoords: Rect | null = null;
-  if (
-    endCoords &&
-    target.position === "below" &&
-    (!startCoords || isMultiLinePreviewSpan(startCoords, endCoords))
-  ) {
-    const lineStart = view.moveToLineBoundary(
-      EditorSelection.cursor(target.blockTo, -1),
-      false,
-      true
-    );
-    lastLineStartCoords = view.coordsAtPos(lineStart.head, 1);
-  }
-
-  return (
-    computeInlineMathPreviewAnchorRect(
-      startCoords,
-      endCoords,
-      lastLineStartCoords,
-      target.position
-    ) ?? OFFSCREEN_RECT
-  );
-}
-
-function createPreviewTooltip(target: InlineMathPreviewTarget): PreviewTooltip {
-  return {
-    pos: target.blockFrom,
-    end: target.blockTo,
-    above: target.position === "above",
-    strictSide: false,
-    target,
-    create(view: EditorView): TooltipView {
-      const dom = createDiv({ cls: "struct-latex-inline-preview-tooltip" });
-      syncTooltipFontSize(view, dom);
-      renderIntoTooltipDom(view, dom, target.tex);
-      return {
-        dom,
-        offset: { x: 0, y: 4 },
-        getCoords: () => resolveTooltipCoords(view, target),
-        update(update: ViewUpdate): void {
-          if (update.geometryChanged) {
-            syncTooltipFontSize(update.view, dom);
-          }
-        },
-      };
-    },
-  };
+function buildStrutDecorations(
+  state: EditorState,
+  target: InlineMathPreviewTarget | null
+): DecorationSet {
+  if (!target) return Decoration.none;
+  const strut = resolveInlinePreviewStrutRange(state.doc, target);
+  if (!strut) return Decoration.none;
+  const mark = strut.side === "above" ? STRUT_ABOVE_MARK : STRUT_BELOW_MARK;
+  return Decoration.set([mark.range(strut.from, strut.to)]);
 }
 
 /**
- * Displays a pure non-interactive MathJax live preview tooltip above or below
- * inline `$...$` / `\(...\)` formulas when editing in Obsidian Live Preview.
+ * Displays a live MathJax preview above or below inline `$...$` / `\(...\)` formulas
+ * in Obsidian Live Preview, with single-line centering, wrapped flush-left alignment,
+ * optional visual-line space reservation, and continuous display during selections.
  */
 export function createInlineMathPreviewExtension(options: InlineMathPreviewOptions): Extension {
   const editorFocusField = StateField.define<boolean>({
@@ -179,16 +83,52 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
     },
   });
 
-  const computeTooltip = (state: EditorView["state"]): PreviewTooltip | null => {
-    if (!state.field(editorFocusField, false)) return null;
-    if (!state.field(editorLivePreviewField, false)) return null;
-    if (state.readOnly || isVisualMathActive(state)) return null;
-    const target = resolveInlineMathPreviewTarget(state, options.getPosition());
-    return target ? createPreviewTooltip(target) : null;
+  const getActiveTarget = (state: EditorState): InlineMathPreviewTarget | null =>
+    state.field(previewStateField, false)?.tooltip?.target ?? null;
+
+  // Distinct stable create functions per (position, occupyLine) pair let CM6 reuse the same
+  // TooltipView DOM across keystrokes/selections while cleanly resetting CM6's internal `above`
+  // state whenever the user switches position or occupancy settings.
+  const createFactories = {
+    belowOccupy: (view: EditorView) => new InlinePreviewTooltipController(view, getActiveTarget, true),
+    belowFloat: (view: EditorView) => new InlinePreviewTooltipController(view, getActiveTarget, false),
+    aboveOccupy: (view: EditorView) => new InlinePreviewTooltipController(view, getActiveTarget, true),
+    aboveFloat: (view: EditorView) => new InlinePreviewTooltipController(view, getActiveTarget, false),
   };
 
-  const previewTooltipField = StateField.define<PreviewTooltip | null>({
-    create: (state) => computeTooltip(state),
+  const makeTooltip = (target: InlineMathPreviewTarget): PreviewTooltip => {
+    const create =
+      target.position === "above"
+        ? target.occupyLine
+          ? createFactories.aboveOccupy
+          : createFactories.aboveFloat
+        : target.occupyLine
+          ? createFactories.belowOccupy
+          : createFactories.belowFloat;
+    return {
+      pos: target.blockFrom,
+      end: target.blockTo,
+      above: target.position === "above",
+      strictSide: target.occupyLine,
+      target,
+      create,
+    };
+  };
+
+  const computeState = (state: EditorState): PreviewFieldState => {
+    if (!state.field(editorFocusField, false)) return EMPTY_FIELD_STATE;
+    if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_STATE;
+    if (state.readOnly || isVisualMathActive(state)) return EMPTY_FIELD_STATE;
+    const target = resolveInlineMathPreviewTarget(state, options.getConfig());
+    if (!target) return EMPTY_FIELD_STATE;
+    return {
+      tooltip: makeTooltip(target),
+      strutDecos: buildStrutDecorations(state, target),
+    };
+  };
+
+  const previewStateField = StateField.define<PreviewFieldState>({
+    create: (state) => computeState(state),
     update(prev, tr) {
       const transition = classifyInlinePreviewTransition({
         docChanged: tr.docChanged,
@@ -207,16 +147,22 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
       });
 
       if (transition === "keep") return prev;
-      if (transition === "clear") return null;
+      if (transition === "clear") return EMPTY_FIELD_STATE;
 
-      const target = resolveInlineMathPreviewTarget(tr.state, options.getPosition());
-      if (!target) return null;
-      if (prev && targetsEqual(prev.target, target)) {
+      const target = resolveInlineMathPreviewTarget(tr.state, options.getConfig());
+      if (!target) return EMPTY_FIELD_STATE;
+      if (prev.tooltip && targetsEqual(prev.tooltip.target, target)) {
         return prev;
       }
-      return createPreviewTooltip(target);
+      return {
+        tooltip: makeTooltip(target),
+        strutDecos: buildStrutDecorations(tr.state, target),
+      };
     },
-    provide: (field) => showTooltip.from(field),
+    provide: (field) => [
+      showTooltip.from(field, (value) => value.tooltip),
+      EditorView.decorations.from(field, (value) => value.strutDecos),
+    ],
   });
 
   const focusSyncPlugin = ViewPlugin.fromClass(
@@ -254,5 +200,5 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
     }
   );
 
-  return [editorFocusField, previewTooltipField, focusSyncPlugin];
+  return [editorFocusField, previewStateField, focusSyncPlugin];
 }

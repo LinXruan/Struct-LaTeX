@@ -135,6 +135,8 @@ describe("Keybind Type Guard & Strict PluginSettings Normalization [6.1, 6.5]", 
       language: 123,
       outputDialect: "unicodee",
       inlineMathPreview: "left",
+      inlineMathPreviewOccupyLine: "yes",
+      inlineMathPreviewAlign: "right",
       rainbowBracketColors: ["FF0000"],
       mobileToolbarInitialized: true,
       unknownDirtyKey: "should-not-leak",
@@ -145,6 +147,14 @@ describe("Keybind Type Guard & Strict PluginSettings Normalization [6.1, 6.5]", 
     assert.equal(normalized.language, DEFAULT_PLUGIN_SETTINGS.language);
     assert.equal(normalized.outputDialect, DEFAULT_PLUGIN_SETTINGS.outputDialect);
     assert.equal(normalized.inlineMathPreview, DEFAULT_PLUGIN_SETTINGS.inlineMathPreview);
+    assert.equal(
+      normalized.inlineMathPreviewOccupyLine,
+      DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewOccupyLine
+    );
+    assert.equal(
+      normalized.inlineMathPreviewAlign,
+      DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewAlign
+    );
     assert.equal(normalized.rainbowBracketColors, DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors);
     assert.equal("mobileToolbarInitialized" in normalized, false);
     assert.equal("unknownDirtyKey" in normalized, false);
@@ -164,11 +174,15 @@ describe("Keybind Type Guard & Strict PluginSettings Normalization [6.1, 6.5]", 
       language: "en",
       outputDialect: "unicode",
       inlineMathPreview: "above",
+      inlineMathPreviewOccupyLine: false,
+      inlineMathPreviewAlign: "left",
       smartJumpLeftSingleKey: "shift+left",
     });
     assert.equal(valid.language, "en");
     assert.equal(valid.outputDialect, "unicode");
     assert.equal(valid.inlineMathPreview, "above");
+    assert.equal(valid.inlineMathPreviewOccupyLine, false);
+    assert.equal(valid.inlineMathPreviewAlign, "left");
     assert.equal(valid.smartJumpLeftSingleKey, "Shift+ArrowLeft");
   });
 });

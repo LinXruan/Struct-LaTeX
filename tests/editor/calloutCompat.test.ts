@@ -547,7 +547,11 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     const calloutInline = "> [!note]+ Title\n> $x + y$";
     const calloutState = makeState(calloutInline, calloutInline.indexOf("x"));
     assert.equal(isPosInBlockquote(calloutState, calloutInline.indexOf("x")), true);
-    const preview = resolveInlineMathPreviewTarget(calloutState, "below");
+    const preview = resolveInlineMathPreviewTarget(calloutState, {
+      inlineMathPreview: "below",
+      inlineMathPreviewOccupyLine: true,
+      inlineMathPreviewAlign: "center",
+    });
     assert.ok(preview);
     assert.equal(preview.tex, "x + y");
 

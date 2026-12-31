@@ -1,13 +1,16 @@
 import { Notice, PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
-import { AutoSizeParensMode, InlineMathPreviewPosition } from "../input/types";
+import { AutoSizeParensMode } from "../input/types";
+import { renderInlineMathPreviewNavRow } from "./inlineMathPreviewSection";
 import { renderMathNormalizationNavRow } from "./mathNormalizationSection";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 
+export type SpecialSubPage = "inlineMathPreview" | "normalization";
+
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "193";
+export const BUILD_TAG = "194";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
@@ -63,7 +66,7 @@ const LOGO_PATHS: readonly LogoPathDef[] = [
 export function renderSpecialSettingsPage(
   parent: HTMLElement,
   host: GeneralSettingsHost,
-  onOpenNormalization?: () => void
+  onOpenDetail?: (detail: SpecialSubPage) => void
 ): void {
   const card = createSettingCard(parent);
 
@@ -94,24 +97,10 @@ export function renderSpecialSettingsPage(
         })
     );
 
-  new Setting(card)
-    .setName(t("settings.special.inlineMathPreview.name"))
-    .setDesc(t("settings.special.inlineMathPreview.desc"))
-    .addDropdown((dd) =>
-      dd
-        .addOption("below", t("settings.special.inlineMathPreview.below"))
-        .addOption("above", t("settings.special.inlineMathPreview.above"))
-        .addOption("off", t("settings.special.inlineMathPreview.off"))
-        .setValue(host.settings.inlineMathPreview)
-        .onChange(async (v) => {
-          host.settings.inlineMathPreview = v as InlineMathPreviewPosition;
-          await host.saveSettings();
-          host.onSpecialSettingsChanged?.(["inlineMathPreview"]);
-        })
-    );
-
-  if (onOpenNormalization) {
-    renderMathNormalizationNavRow(parent, host, onOpenNormalization);
+  if (onOpenDetail) {
+    const navCard = createSettingCard(parent);
+    renderInlineMathPreviewNavRow(navCard, host, () => onOpenDetail("inlineMathPreview"));
+    renderMathNormalizationNavRow(navCard, host, () => onOpenDetail("normalization"));
   }
   renderRainbowBracketsSection(parent, host);
 }

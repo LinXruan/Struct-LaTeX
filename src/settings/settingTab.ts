@@ -3,12 +3,13 @@ import { Locale, t } from "../i18n";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { InputRule, PluginSettings } from "../input/types";
 import { DesktopSettingsNavigator } from "./desktopSettingsNavigator";
+import { renderInlineMathPreviewPage } from "./inlineMathPreviewSection";
 import { renderMathNormalizationPage } from "./mathNormalizationSection";
 import { cancelActiveDragSort } from "./ruleDragSort";
 import { renderRuleEditorView } from "./ruleEditorView";
 import { cancelActiveKeyRecorder } from "./ruleInlinePanels";
 import { RuleStore } from "./ruleStore";
-import { renderAboutPage, renderSpecialSettingsPage } from "./settingAboutAndSpecial";
+import { renderAboutPage, renderSpecialSettingsPage, SpecialSubPage } from "./settingAboutAndSpecial";
 import { renderVisualMathSettingsPage } from "./settingVisualMathPage";
 import {
   EditorRefreshScope,
@@ -48,9 +49,19 @@ function formatRuleEditorTitle(type: "text" | "regex" | "js", isNew: boolean, is
   return `${isNew ? t("modal.newPrefix") : t("modal.editPrefix")}${typeTitle}`;
 }
 
+function isSpecialSubPage(detail: JumpSubPage | SpecialSubPage | null): detail is SpecialSubPage {
+  return detail === "inlineMathPreview" || detail === "normalization";
+}
+
+function getSpecialSubPageTitle(detail: SpecialSubPage): string {
+  return detail === "inlineMathPreview"
+    ? t("settings.special.inlineMathPreview.name")
+    : t("settings.special.normalization.section");
+}
+
 export class StructLatexSettingTab extends PluginSettingTab {
   private activePage: SettingsPage = "home";
-  private activeDetail: JumpSubPage | "normalization" | null = null;
+  private activeDetail: JumpSubPage | SpecialSubPage | null = null;
   private disposeSubPage: (() => void) | null = null;
   private disposeEditor: (() => void) | null = null;
   private savedSubScrollTop = 0;
@@ -209,10 +220,10 @@ export class StructLatexSettingTab extends PluginSettingTab {
 
     if (page === "special") {
       this.pushMobileHub(title, (bodyEl, refresh) => {
-        renderSpecialSettingsPage(bodyEl, this.host, () => {
+        renderSpecialSettingsPage(bodyEl, this.host, (detail) => {
           this.mobileStack.push(
-            t("settings.special.normalization.section"),
-            (detailEl) => renderMathNormalizationPage(detailEl, this.host),
+            getSpecialSubPageTitle(detail),
+            (detailEl) => this.renderSpecialDetailBody(detailEl, detail),
             refresh
           );
         });
@@ -248,10 +259,18 @@ export class StructLatexSettingTab extends PluginSettingTab {
     this.syncNavScope();
   }
 
-  private enterDesktopDetail(page: "jump" | "special", detail: JumpSubPage | "normalization"): void {
+  private enterDesktopDetail(page: "jump" | "special", detail: JumpSubPage | SpecialSubPage): void {
     this.savedSubScrollTop = this.desktopNav.scrollToY(0);
     this.activeDetail = detail;
     this.renderSubPage(page);
+  }
+
+  private renderSpecialDetailBody(container: HTMLElement, detail: SpecialSubPage): void {
+    if (detail === "inlineMathPreview") {
+      renderInlineMathPreviewPage(container, this.host);
+    } else {
+      renderMathNormalizationPage(container, this.host);
+    }
   }
 
   private renderSubPage(page: SettingsSubPage): void {
@@ -263,7 +282,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
       this.openTriggerEditor(r, c, n, s);
 
     if (page === "jump") {
-      if (!this.activeDetail || this.activeDetail === "normalization") {
+      if (!this.activeDetail || isSpecialSubPage(this.activeDetail)) {
         renderBreadcrumbHeader(container, [t("settings.nav.jump")], () => this.backToHome());
         renderJumpHubPage(container, this.host, (mode) => this.enterDesktopDetail("jump", mode));
       } else {
@@ -276,16 +295,18 @@ export class StructLatexSettingTab extends PluginSettingTab {
     }
 
     if (page === "special") {
-      if (this.activeDetail !== "normalization") {
+      if (!isSpecialSubPage(this.activeDetail)) {
         renderBreadcrumbHeader(container, [t("settings.nav.special")], () => this.backToHome());
-        renderSpecialSettingsPage(container, this.host, () => this.enterDesktopDetail("special", "normalization"));
+        renderSpecialSettingsPage(container, this.host, (detail) =>
+          this.enterDesktopDetail("special", detail)
+        );
       } else {
         renderBreadcrumbHeader(
           container,
-          [t("settings.nav.special"), t("settings.special.normalization.section")],
+          [t("settings.nav.special"), getSpecialSubPageTitle(this.activeDetail)],
           () => this.navigateBackOneLevel()
         );
-        renderMathNormalizationPage(container, this.host);
+        this.renderSpecialDetailBody(container, this.activeDetail);
       }
       this.syncNavScope();
       return;

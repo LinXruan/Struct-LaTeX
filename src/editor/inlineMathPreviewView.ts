@@ -1,0 +1,383 @@
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView, Rect, repositionTooltips, TooltipView, ViewUpdate } from "@codemirror/view";
+import {
+  computeAboveScrollCompensation,
+  computeInlineMathPreviewAnchorRect,
+  computeInlinePreviewReservePx,
+  HorizontalClampBounds,
+  InlineMathPreviewTarget,
+  isMultiLinePreviewSpan,
+} from "./inlineMathPreviewState";
+import {
+  ensureMathJax,
+  flushFinishRenderMath,
+  getCachedTexDom,
+  isMathJaxLoaded,
+  renderTexToElement,
+} from "./mathJaxCache";
+
+const TOOLTIP_OFFSET_Y = 4;
+const RESERVE_TRAILING_MARGIN = 4;
+const MANUAL_SCROLL_TOLERANCE_PX = 4;
+const RESERVE_CSS_VAR = "--struct-latex-inline-preview-reserve";
+
+const OFFSCREEN_RECT: Rect = {
+  left: -100_000,
+  right: -100_000,
+  top: -100_000,
+  bottom: -100_000,
+};
+
+interface PendingReserveMeasure {
+  readonly occupyLine: boolean;
+  readonly position: "above" | "below";
+  readonly reservePx: number;
+  readonly startTop: number | null;
+  readonly roomAboveLine: number;
+  readonly scrollTop: number;
+}
+
+interface PendingAboveShiftCheck {
+  readonly startTopBefore: number;
+  readonly roomAboveBefore: number;
+  readonly scrollTopBefore: number;
+  readonly requiredTopRoomPx: number;
+}
+
+function syncTooltipFontSize(view: EditorView, dom: HTMLElement): void {
+  const win = view.dom.ownerDocument.defaultView;
+  const fontSize = win?.getComputedStyle(view.contentDOM).fontSize;
+  if (fontSize && dom.style.fontSize !== fontSize) {
+    dom.style.fontSize = fontSize;
+  }
+}
+
+function measureVisualLineStart(view: EditorView, pos: number, assoc: 1 | -1): Rect | null {
+  const boundary = view.moveToLineBoundary(EditorSelection.cursor(pos, assoc), false, true);
+  return view.coordsAtPos(boundary.head, 1);
+}
+
+function resolveLineHorizontalBounds(
+  view: EditorView,
+  anchorPos: number,
+  visualLineStart: Rect | null,
+  scrollRect: DOMRect
+): HorizontalClampBounds | null {
+  let lineLeft = visualLineStart?.left ?? scrollRect.left;
+  let lineRight = scrollRect.right;
+
+  try {
+    const domPos = view.domAtPos(anchorPos);
+    const node = domPos.node;
+    const baseEl = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    const lineEl = baseEl?.closest?.(".cm-line") as HTMLElement | null;
+    if (lineEl) {
+      const rect = lineEl.getBoundingClientRect();
+      const win = view.dom.ownerDocument.defaultView;
+      const style = win?.getComputedStyle(lineEl);
+      const padLeft = Number.parseFloat(style?.paddingLeft ?? "0") || 0;
+      const padRight = Number.parseFloat(style?.paddingRight ?? "0") || 0;
+      if (!visualLineStart) lineLeft = rect.left + padLeft;
+      lineRight = rect.right - padRight;
+    }
+  } catch {
+    // Fall back to viewport bounds when anchor DOM is not mounted.
+  }
+
+  const left = Math.max(scrollRect.left, lineLeft);
+  const right = Math.min(scrollRect.right, lineRight);
+  return right > left ? { left, right } : null;
+}
+
+/**
+ * Reusable CM6 `TooltipView` controller for inline math live previews.
+ * Keeps a stable layered DOM (`tooltip -> content`) across edits and selections,
+ * coordinates CSS visual-line space reservation without layout thrashing, and
+ * compensates scrollTop from exact measured line shift in `"above"` occupancy mode.
+ */
+export class InlinePreviewTooltipController implements TooltipView {
+  readonly dom: HTMLElement;
+  readonly offset = { x: 0, y: TOOLTIP_OFFSET_Y };
+  readonly resize: boolean;
+
+  private readonly contentEl: HTMLElement;
+  private renderedTex: string | null = null;
+  private lastBlockFrom: number | null = null;
+  private lastBlockTo: number | null = null;
+  private lastAlign: InlineMathPreviewTarget["align"] | null = null;
+  private renderSeq = 0;
+  private appliedReservePx = 0;
+  private appliedAboveCompensation = 0;
+  private lastCompensatedScrollTop: number | null = null;
+  private pendingMeasure: PendingReserveMeasure | null = null;
+  private pendingAboveShift: PendingAboveShiftCheck | null = null;
+  private repositionQueued = false;
+  private destroyed = false;
+
+  constructor(
+    private readonly view: EditorView,
+    private readonly getTarget: (state: EditorState) => InlineMathPreviewTarget | null,
+    occupyLine: boolean
+  ) {
+    this.resize = !occupyLine;
+    this.dom = createDiv({ cls: "struct-latex-inline-preview-tooltip is-measuring" });
+    this.contentEl = this.dom.createDiv({ cls: "struct-latex-inline-preview-content" });
+    syncTooltipFontSize(view, this.dom);
+    const initial = this.getTarget(view.state);
+    if (initial) {
+      this.syncTarget(initial);
+    }
+  }
+
+  update(update: ViewUpdate): void {
+    if (update.geometryChanged) {
+      syncTooltipFontSize(update.view, this.dom);
+    }
+    const target = this.getTarget(update.state);
+    if (target) {
+      this.syncTarget(target);
+    }
+  }
+
+  getCoords(): Rect {
+    const target = this.getTarget(this.view.state);
+    if (!target || this.renderedTex === null) {
+      this.pendingMeasure = null;
+      return OFFSCREEN_RECT;
+    }
+
+    const startCoords = this.view.coordsAtPos(target.blockFrom, 1);
+    const endCoords = this.view.coordsAtPos(target.blockTo, -1);
+    const multiLine = Boolean(
+      startCoords && endCoords && isMultiLinePreviewSpan(startCoords, endCoords)
+    );
+
+    const firstLineStartCoords =
+      startCoords && (multiLine || !endCoords || target.position === "above")
+        ? measureVisualLineStart(this.view, target.blockFrom, 1)
+        : null;
+    const lastLineStartCoords =
+      endCoords && (multiLine || !startCoords || target.position === "below")
+        ? measureVisualLineStart(this.view, target.blockTo, -1)
+        : null;
+
+    const scrollRect = this.view.scrollDOM.getBoundingClientRect();
+    const anchorPos = target.position === "above" ? target.blockFrom : target.blockTo;
+    const anchorLineStart = target.position === "above" ? firstLineStartCoords : lastLineStartCoords;
+    const clampBounds = resolveLineHorizontalBounds(
+      this.view,
+      anchorPos,
+      anchorLineStart,
+      scrollRect
+    );
+    const tooltipRect = this.dom.getBoundingClientRect();
+
+    const anchorRect = computeInlineMathPreviewAnchorRect({
+      startCoords,
+      endCoords,
+      firstLineStartCoords,
+      lastLineStartCoords,
+      position: target.position,
+      align: target.align,
+      tooltipWidth: tooltipRect.width,
+      clampBounds,
+      fallbackClampBounds: { left: scrollRect.left, right: scrollRect.right },
+    });
+
+    if (!anchorRect) {
+      this.pendingMeasure = null;
+      return OFFSCREEN_RECT;
+    }
+
+    this.pendingMeasure = {
+      occupyLine: target.occupyLine,
+      position: target.position,
+      reservePx: target.occupyLine
+        ? computeInlinePreviewReservePx(
+            tooltipRect.height,
+            TOOLTIP_OFFSET_Y,
+            RESERVE_TRAILING_MARGIN
+          )
+        : 0,
+      startTop: startCoords ? startCoords.top : null,
+      roomAboveLine: startCoords ? startCoords.top - scrollRect.top : 0,
+      scrollTop: this.view.scrollDOM.scrollTop,
+    };
+
+    return anchorRect;
+  }
+
+  positioned(): void {
+    const measured = this.pendingMeasure;
+    this.pendingMeasure = null;
+    if (this.destroyed || this.renderedTex === null || !measured) return;
+
+    if (!measured.occupyLine) {
+      this.clearReserveVars(false);
+      this.dom.removeClass("is-measuring");
+      return;
+    }
+
+    // Step 2 of `"above"` compensation: measure exact line shift after strut applied and pin it.
+    if (this.pendingAboveShift && measured.position === "above") {
+      const check = this.pendingAboveShift;
+      this.pendingAboveShift = null;
+      if (
+        measured.startTop !== null &&
+        Math.abs(measured.scrollTop - check.scrollTopBefore) <= MANUAL_SCROLL_TOLERANCE_PX
+      ) {
+        const actualShift = measured.startTop - check.startTopBefore;
+        const comp = computeAboveScrollCompensation(
+          actualShift,
+          check.requiredTopRoomPx,
+          check.roomAboveBefore,
+          this.appliedAboveCompensation,
+          measured.scrollTop
+        );
+        if (Math.abs(comp.scrollDelta) > 0.5) {
+          this.view.scrollDOM.scrollTop = Math.max(0, measured.scrollTop + comp.scrollDelta);
+          this.appliedAboveCompensation = comp.nextApplied;
+          this.lastCompensatedScrollTop = this.view.scrollDOM.scrollTop;
+          this.scheduleReposition();
+          return;
+        }
+      }
+    }
+
+    if (measured.reservePx === this.appliedReservePx) {
+      this.dom.removeClass("is-measuring");
+      return;
+    }
+
+    const prevReserve = this.appliedReservePx;
+    this.appliedReservePx = measured.reservePx;
+    this.view.dom.style.setProperty(RESERVE_CSS_VAR, `${measured.reservePx}px`);
+
+    if (measured.position === "above") {
+      if (measured.startTop !== null) {
+        this.pendingAboveShift = {
+          startTopBefore: measured.startTop,
+          roomAboveBefore: measured.roomAboveLine,
+          scrollTopBefore: measured.scrollTop,
+          requiredTopRoomPx: measured.reservePx,
+        };
+      }
+      if (prevReserve > 0) this.dom.removeClass("is-measuring");
+      this.scheduleReposition();
+      return;
+    }
+
+    this.dom.removeClass("is-measuring");
+    this.scheduleReposition();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.renderSeq += 1;
+    this.pendingMeasure = null;
+    this.pendingAboveShift = null;
+    this.clearReserveVars(true);
+  }
+
+  private clearReserveVars(revertAboveScroll: boolean): void {
+    const hadReserve = this.appliedReservePx > 0;
+    if (
+      revertAboveScroll &&
+      this.appliedAboveCompensation > 0 &&
+      this.lastCompensatedScrollTop !== null
+    ) {
+      const curTop = this.view.scrollDOM.scrollTop;
+      if (Math.abs(curTop - this.lastCompensatedScrollTop) <= MANUAL_SCROLL_TOLERANCE_PX) {
+        this.view.scrollDOM.scrollTop = Math.max(0, curTop - this.appliedAboveCompensation);
+      }
+    }
+    this.appliedReservePx = 0;
+    this.appliedAboveCompensation = 0;
+    this.lastCompensatedScrollTop = null;
+    this.pendingAboveShift = null;
+    if (hadReserve) {
+      this.view.dom.style.removeProperty(RESERVE_CSS_VAR);
+      this.view.requestMeasure();
+    }
+  }
+
+  private scheduleReposition(): void {
+    if (this.repositionQueued || this.destroyed) return;
+    this.repositionQueued = true;
+    const win = this.view.dom.ownerDocument.defaultView ?? window;
+    win.requestAnimationFrame(() => {
+      this.repositionQueued = false;
+      if (this.destroyed || !this.dom.isConnected) return;
+      repositionTooltips(this.view);
+    });
+  }
+
+  private syncTarget(target: InlineMathPreviewTarget): void {
+    const switchedFormula = this.lastBlockFrom !== null && this.lastBlockFrom !== target.blockFrom;
+    const spanOrAlignChanged =
+      switchedFormula ||
+      this.lastBlockTo !== target.blockTo ||
+      this.lastAlign !== target.align;
+
+    if (switchedFormula) {
+      this.appliedAboveCompensation = 0;
+      this.lastCompensatedScrollTop = null;
+      this.pendingAboveShift = null;
+    }
+
+    this.lastBlockFrom = target.blockFrom;
+    this.lastBlockTo = target.blockTo;
+    this.lastAlign = target.align;
+
+    if (this.renderedTex !== target.tex) {
+      this.renderTex(target.tex);
+    } else if (spanOrAlignChanged) {
+      this.scheduleReposition();
+    }
+  }
+
+  private renderTex(tex: string): void {
+    const seq = ++this.renderSeq;
+    const apply = (): void => {
+      if (this.destroyed || seq !== this.renderSeq || !this.dom.isConnected) return;
+      this.contentEl.replaceChildren();
+      const res = renderTexToElement(this.contentEl, tex, false);
+      this.renderedTex = tex;
+      if (!res.ok) {
+        this.contentEl.createSpan({
+          cls: "struct-latex-inline-preview-error",
+          text: res.error ?? "",
+        });
+        this.scheduleReposition();
+        return;
+      }
+      if (!res.cached) {
+        void flushFinishRenderMath()
+          .then(() => {
+            if (!this.destroyed && seq === this.renderSeq && this.dom.isConnected) {
+              this.scheduleReposition();
+            }
+          })
+          .catch(() => {});
+      }
+      this.scheduleReposition();
+    };
+
+    if (isMathJaxLoaded()) {
+      const cachedNode = getCachedTexDom(tex, false);
+      if (cachedNode) {
+        this.contentEl.replaceChildren(cachedNode);
+        this.renderedTex = tex;
+        this.scheduleReposition();
+        return;
+      }
+      const win = this.view.dom.ownerDocument.defaultView ?? window;
+      win.requestAnimationFrame(apply);
+      return;
+    }
+
+    void ensureMathJax()
+      .then(apply)
+      .catch(() => {});
+  }
+}
