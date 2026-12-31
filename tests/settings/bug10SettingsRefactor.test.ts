@@ -13,11 +13,12 @@ import { attachPointerDragSort, cancelActiveDragSort } from "../../src/settings/
 import { renderRuleEditorView } from "../../src/settings/ruleEditorView";
 import { createDefaultFilterState, createDraftRule } from "../../src/settings/ruleFilter";
 import { attachKeyRecorder } from "../../src/settings/ruleInlinePanels";
+import { renderRuleRow } from "../../src/settings/ruleRowRenderer";
 import { RuleStore } from "../../src/settings/ruleStore";
 import { renderRuleSectionToolbar } from "../../src/settings/settingToolbar";
-import { ListDraftCoordinator, RuleStorageAdapter } from "../../src/settings/storeUtils";
+import { InlineDraftRowGuard, ListDraftCoordinator, RuleStorageAdapter } from "../../src/settings/storeUtils";
 import { renderTriggerRuleEditorView } from "../../src/settings/triggerEditorView";
-import { createDraftTriggerRule } from "../../src/settings/triggerRowRenderer";
+import { createDraftTriggerRule, renderTriggerRuleRow } from "../../src/settings/triggerRowRenderer";
 
 type AnyListener = (ev: Record<string, unknown>) => void;
 
@@ -178,8 +179,18 @@ function createMockEl(
     disabled: false,
     isConnected: true,
     parentElement: null,
-    nextElementSibling: null,
-    previousElementSibling: null,
+    get nextElementSibling(): MockEl | null {
+      if (!el.parentElement) return null;
+      const idx = el.parentElement.children.indexOf(el);
+      return idx >= 0 && idx + 1 < el.parentElement.children.length
+        ? el.parentElement.children[idx + 1]
+        : null;
+    },
+    get previousElementSibling(): MockEl | null {
+      if (!el.parentElement) return null;
+      const idx = el.parentElement.children.indexOf(el);
+      return idx > 0 ? el.parentElement.children[idx - 1] : null;
+    },
     ownerDocument: {
       defaultView: win,
       body: undefined as unknown as MockEl,
@@ -706,5 +717,271 @@ describe("BUG 10 — Settings Refactor (Shared Pointer Drag, Transactional Draft
     handle.destroy();
     assert.equal(win.timers.size, 0);
     assert.equal(filterChanges, 0);
+  });
+
+  it("[BUG-70] InlineDraftRowGuard & ListDraftCoordinator roll back on delete failure and delete unsaved drafts while write-locked", async () => {
+    const guard = new InlineDraftRowGuard(false);
+    await assert.rejects(
+      () =>
+        guard.discardAndDelete(async () => {
+          assert.equal(guard.isDiscarded, true);
+          throw new Error("write locked");
+        }),
+      /write locked/
+    );
+    assert.equal(guard.isDiscarded, false);
+    assert.equal(guard.canPersistToggle(() => true), true);
+
+    // Unsaved draft deletion succeeds without invoking mutate even when RuleStore is write-locked
+    const files = new Map<string, string>();
+    const adapter: RuleStorageAdapter = {
+      async exists(path: string) {
+        return files.has(path);
+      },
+      async mkdir() {},
+      async read(path: string) {
+        const v = files.get(path);
+        if (v === undefined) throw new Error("ENOENT");
+        return v;
+      },
+      async write(path: string, data: string) {
+        files.set(path, data);
+      },
+    };
+    const store = new RuleStore(
+      { vault: { configDir: ".obsidian", adapter } },
+      { id: "struct-latex", dir: ".obsidian/plugins/struct-latex" }
+    );
+    const persistedRule: TextInputRule = {
+      id: "persisted-1",
+      name: "alpha",
+      group: "Greek",
+      type: "text",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: ";a",
+      replacement: "\\alpha",
+    };
+    await store.save([persistedRule]);
+    store.setWriteLocked(true);
+
+    const beforeDeleted: string[] = [];
+    const coordinator = new ListDraftCoordinator<InputRule>({
+      getItems: () => store.getRules(),
+      mutate: (updater) => store.mutate(updater),
+      onBeforeDelete: (id) => beforeDeleted.push(id),
+    });
+
+    const unsavedDraft: TextInputRule = { ...persistedRule, id: "unsaved-draft-1", trigger: "" };
+    coordinator.startDraft(unsavedDraft);
+    const res = await coordinator.deleteItem(unsavedDraft.id);
+    assert.deepEqual(res, { wasPending: true, removedFromStore: false });
+    assert.equal(coordinator.pendingDraft, null);
+    assert.deepEqual(beforeDeleted, ["unsaved-draft-1"]);
+
+    // Deleting a persisted item while locked rejects and does not evict cache
+    await assert.rejects(() => coordinator.deleteItem(persistedRule.id), /ephemeral profile/i);
+    assert.deepEqual(beforeDeleted, ["unsaved-draft-1"]);
+
+    // Pending draft already present in store restores pendingDraft when mutate rejects
+    const inStoreDraft: TextInputRule = { ...persistedRule };
+    coordinator.startDraft(inStoreDraft);
+    await assert.rejects(() => coordinator.deleteItem(inStoreDraft.id), /ephemeral profile/i);
+    assert.equal(coordinator.isPendingDraft(inStoreDraft.id), true);
+  });
+
+  it("[BUG-70] renderRuleRow & renderTriggerRuleRow roll back toggle and surface Notice on failed toggle/delete", async () => {
+    const g = globalThis as unknown as {
+      __STRUCT_LATEX_ON_NOTICE__?: (msg: string) => void;
+    };
+    const prevNotice = g.__STRUCT_LATEX_ON_NOTICE__;
+    const notices: string[] = [];
+    g.__STRUCT_LATEX_ON_NOTICE__ = (msg: string) => notices.push(msg);
+
+    try {
+      const win = createMockWindow();
+      const body = createMockEl("body", win);
+      const container = createMockEl("div", win, body);
+      const previewManager = {
+        observe() {},
+        refresh() {},
+      } as unknown as LazyMathPreviewManager;
+
+      const rule: TextInputRule = {
+        id: "row-r1",
+        name: "Alpha",
+        group: "Greek",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: ";a",
+        replacement: "\\alpha",
+      };
+      let failRuleToggle = true;
+      let ruleToggleCalls = 0;
+      const ruleRow = renderRuleRow(container as unknown as HTMLElement, rule, false, {
+        getDialect: () => "latex",
+        previewManager,
+        onCommitRule: async () => {},
+        onToggleEnabled: async () => {
+          ruleToggleCalls += 1;
+          if (failRuleToggle) throw new Error("rule toggle locked");
+        },
+        onOpenEditor: () => {},
+        onDeleteRule: async () => {
+          throw new Error("rule delete locked");
+        },
+        onReorderRule: async () => {},
+      }) as unknown as MockEl;
+
+      const ruleToggleEl = ruleRow.findAll((el) => el.hasClass("checkbox-container"))[0];
+      const ruleToggleComp = (ruleToggleEl as unknown as {
+        _toggleComponent: { value: boolean; tooltip: string };
+      })._toggleComponent;
+      const origRuleTip = ruleToggleComp.tooltip;
+      const ruleDelBtn = ruleRow.findAll((el) => el.hasClass("struct-latex-del-btn"))[0];
+
+      // Toggle fails -> value & tooltip revert, Notice shown
+      ruleToggleEl.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ruleToggleComp.value, true);
+      assert.equal(ruleToggleComp.tooltip, origRuleTip);
+      assert.equal(ruleToggleEl.hasClass("is-enabled"), true);
+      assert.equal(notices[notices.length - 1], "rule toggle locked");
+
+      // Delete fails -> Notice shown and row remains interactive (discarded reset)
+      ruleDelBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(notices[notices.length - 1], "rule delete locked");
+
+      failRuleToggle = false;
+      ruleToggleEl.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ruleToggleCalls, 2);
+      assert.equal(ruleToggleComp.value, false);
+
+      // Symmetrical verification for renderTriggerRuleRow
+      const trig: TriggerRule = {
+        id: "row-t1",
+        name: "Jump o",
+        group: "Jump",
+        type: "text",
+        enabled: true,
+        trigger: "o",
+      };
+      let failTrigToggle = true;
+      let trigToggleCalls = 0;
+      const trigRow = renderTriggerRuleRow(container as unknown as HTMLElement, trig, false, {
+        category: "jump",
+        onCommitRule: async () => {},
+        onToggleEnabled: async () => {
+          trigToggleCalls += 1;
+          if (failTrigToggle) throw new Error("trigger toggle locked");
+        },
+        onOpenEditor: () => {},
+        onDeleteRule: async () => {
+          throw new Error("trigger delete locked");
+        },
+        onReorderRule: async () => {},
+      }) as unknown as MockEl;
+
+      const trigToggleEl = trigRow.findAll((el) => el.hasClass("checkbox-container"))[0];
+      const trigToggleComp = (trigToggleEl as unknown as {
+        _toggleComponent: { value: boolean; tooltip: string };
+      })._toggleComponent;
+      const origTrigTip = trigToggleComp.tooltip;
+      const trigDelBtn = trigRow.findAll((el) => el.hasClass("struct-latex-del-btn"))[0];
+
+      trigToggleEl.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(trigToggleComp.value, true);
+      assert.equal(trigToggleComp.tooltip, origTrigTip);
+      assert.equal(notices[notices.length - 1], "trigger toggle locked");
+
+      trigDelBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(notices[notices.length - 1], "trigger delete locked");
+
+      failTrigToggle = false;
+      trigToggleEl.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(trigToggleCalls, 2);
+      assert.equal(trigToggleComp.value, false);
+    } finally {
+      g.__STRUCT_LATEX_ON_NOTICE__ = prevNotice;
+    }
+  });
+
+  it("[BUG-70] attachPointerDragSort restores original DOM order and shows Notice when onReorder rejects", async () => {
+    const g = globalThis as unknown as {
+      HTMLElement?: unknown;
+      __STRUCT_LATEX_ON_NOTICE__?: (msg: string) => void;
+    };
+    const prevHtmlElement = g.HTMLElement;
+    const prevNotice = g.__STRUCT_LATEX_ON_NOTICE__;
+    const notices: string[] = [];
+    g.HTMLElement = class FakeHTMLElement {};
+    g.__STRUCT_LATEX_ON_NOTICE__ = (msg: string) => notices.push(msg);
+
+    try {
+      const win = createMockWindow();
+      const body = createMockEl("body", win);
+      const list = createMockEl("div", win, body);
+
+      const makeRow = (id: string, top: number) => {
+        const row = list.createDiv({ cls: "struct-latex-rule-row" });
+        row.dataset.ruleId = id;
+        row.getBoundingClientRect = () => ({ top, left: 0, width: 200, height: 40, bottom: top + 40 });
+        const handle = row.createSpan({ cls: "struct-latex-drag-handle" });
+        attachPointerDragSort(
+          handle as unknown as HTMLElement,
+          row as unknown as HTMLElement,
+          id,
+          async () => {
+            throw new Error(`reorder rejected: ${id}`);
+          }
+        );
+        return { row, handle };
+      };
+
+      const r1 = makeRow("r-1", 0);
+      makeRow("r-2", 50);
+      const r3 = makeRow("r-3", 100);
+
+      // Case A: drag first row (r-1) to end -> rejected -> restored to [r-1, r-2, r-3]
+      r1.handle.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 10, clientY: 20 });
+      win.dispatch("pointermove", { pointerId: 1, clientX: 10, clientY: 160 });
+      win.dispatch("pointerup", { pointerId: 1, clientX: 10, clientY: 160 });
+      assert.deepEqual(
+        list.children.map((c) => c.dataset.ruleId),
+        ["r-2", "r-3", "r-1"]
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(
+        list.children.map((c) => c.dataset.ruleId),
+        ["r-1", "r-2", "r-3"]
+      );
+      assert.equal(notices[notices.length - 1], "reorder rejected: r-1");
+
+      // Case B: drag last row (r-3, origNextSibling === null) to start -> rejected -> restored to [r-1, r-2, r-3]
+      r3.handle.dispatch("pointerdown", { button: 0, pointerId: 2, clientX: 10, clientY: 120 });
+      win.dispatch("pointermove", { pointerId: 2, clientX: 10, clientY: 0 });
+      win.dispatch("pointerup", { pointerId: 2, clientX: 10, clientY: 0 });
+      assert.deepEqual(
+        list.children.map((c) => c.dataset.ruleId),
+        ["r-3", "r-1", "r-2"]
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(
+        list.children.map((c) => c.dataset.ruleId),
+        ["r-1", "r-2", "r-3"]
+      );
+      assert.equal(notices[notices.length - 1], "reorder rejected: r-3");
+    } finally {
+      g.HTMLElement = prevHtmlElement;
+      g.__STRUCT_LATEX_ON_NOTICE__ = prevNotice;
+    }
   });
 });

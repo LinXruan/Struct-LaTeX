@@ -30,7 +30,7 @@
    - 当 `ephemeral !== null` 时，`commitPayload()` 拒绝写盘，防止测试态误覆写磁盘 `trigger.json`。
 3. **`EphemeralProfileController`（新增 `src/settings/ephemeralProfile.ts`）**：
    - 集中编排三件套覆盖生命周期，避免膨胀 `src/main.ts`：
-     - `apply(request)`：首次进入时深拷贝当前 `settings` 到 `persistedSettingsBackup`（**崩溃幂等**：已处于覆盖态时再次 `apply` 绝不覆盖原始备份）；根据 `base: "official" | "current"`（默认 `"official"`）与 `locale`（默认 `"zh"`）经 `normalizePluginSettings` 生成完整 25 字段 `settings` 并叠加 `settingsPatch`，同步设置 `ruleStore` / `triggerStore` 覆盖槽，最后回调 `onProfileChanged()` 广播全量 CM6 视图刷新；
+     - `apply(request)`：首次进入时深拷贝当前 `settings` 到 `persistedSettingsBackup`（**崩溃幂等**：已处于覆盖态时再次 `apply` 绝不覆盖原始备份）；根据 `base: "official" | "current"`（默认 `"official"`）与 `locale`（默认 `"zh"`）经 `normalizePluginSettings` 生成完整 30 字段 `settings` 并叠加 `settingsPatch`，同步设置 `ruleStore` / `triggerStore` 覆盖槽，最后回调 `onProfileChanged()` 广播全量 CM6 视图刷新；
      - `patchSettings(patch)`：在保留当前覆盖层（或首次基于 `"current"` 建备份）的前提下原地更新 `settings` 并刷新视图，支持剧本中途单步切换开关且仍受零写盘保护；
      - `clear()`：还原 `settings` 为 `persistedSettingsBackup`、清空备份与两个 store 的 `ephemeral` 槽，再次广播视图刷新；
      - `isActive()` / `getStatus()`：查询当前覆盖状态与生效规则计数。

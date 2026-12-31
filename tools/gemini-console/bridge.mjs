@@ -14,6 +14,7 @@ import { spawn, spawnSync } from "child_process";
 import readline from "readline";
 import { fileURLToPath } from "url";
 import { acquireLockFile, DEFAULT_MAX_STALE_MS, releaseLockFile } from "./lock.mjs";
+import { resolveRealPathInside } from "../obs-debug/config.mjs";
 
 const BRIDGE_VERSION = "2.9";
 export const LINT_BASELINE_COUNTS = new Map([
@@ -402,7 +403,7 @@ function writeStatusAndResponse({
   atomicWrite(RESPONSE_PATH, mdLines.join("\n"));
 }
 
-function runProcess(command, args, { shell = false, timeoutSec = DEFAULT_TIMEOUT_SEC, cwd = ROOT_DIR }) {
+function runProcess(command, args, { shell = false, timeoutSec = DEFAULT_TIMEOUT_SEC, cwd = ROOT_DIR, env = null }) {
   return new Promise((resolvePromise) => {
     const start = Date.now();
     let headBuf = "";
@@ -444,6 +445,7 @@ function runProcess(command, args, { shell = false, timeoutSec = DEFAULT_TIMEOUT
         ...process.env,
         FORCE_COLOR: "0",
         NO_COLOR: "1",
+        ...(env || {}),
       },
     });
 
@@ -555,7 +557,295 @@ function askUserConfirmation(label, command, timeoutSec = APPROVAL_TIMEOUT_SEC) 
   });
 }
 
-function buildObsDebugArgs(action, params) {
+const OBS_PROFILE_BUILTIN_ALIASES = new Set([
+  "official-default",
+  "official",
+  "official-zh",
+  "official-en",
+  "vault-current",
+  "current",
+]);
+
+function confineObsPath(rawPath, { mustExist, obsDebugDir = OBS_DEBUG_DIR, rootDir = ROOT_DIR, allowObsRelative = false }) {
+  if (typeof rawPath !== "string" || !rawPath.trim() || /[\r\n\0]/.test(rawPath)) {
+    throw new Error(`非法路径参数: ${rawPath}`);
+  }
+  const trimmed = rawPath.trim();
+  if (isAbsolute(trimmed)) {
+    return resolveRealPathInside(trimmed, obsDebugDir, { mustExist });
+  }
+  const primary = resolve(rootDir, trimmed);
+  if (allowObsRelative && !existsSync(primary)) {
+    const secondary = resolve(obsDebugDir, trimmed);
+    if (existsSync(secondary)) {
+      return resolveRealPathInside(secondary, obsDebugDir, { mustExist });
+    }
+  }
+  return resolveRealPathInside(primary, obsDebugDir, { mustExist });
+}
+
+function isStrictFiniteNumber(raw) {
+  return typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw.trim()));
+}
+
+function validateSettingsCmdArgs(rest) {
+  if (rest.length === 0 || (rest.length === 1 && rest[0] === "--get")) return rest;
+  let inSet = false;
+  let countSinceSet = 0;
+  let totalPairs = 0;
+  for (const tok of rest) {
+    if (tok === "--set") {
+      if (inSet && countSinceSet === 0) throw new Error("--set 后缺少 key=jsonVal 参数");
+      inSet = true;
+      countSinceSet = 0;
+      continue;
+    }
+    if (tok === "--get" || !inSet || tok.startsWith("-")) {
+      throw new Error(`非法的 settings 参数: ${tok}`);
+    }
+    const eq = tok.indexOf("=");
+    if (eq === -1) throw new Error(`无效 --set 参数: ${tok}`);
+    const key = tok.slice(0, eq).trim();
+    const val = tok.slice(eq + 1).trim();
+    if (!key || !val) throw new Error(`--set 键名或值不能为空: ${tok}`);
+    countSinceSet += 1;
+    totalPairs += 1;
+  }
+  if ((inSet && countSinceSet === 0) || totalPairs === 0) {
+    throw new Error("--set 后缺少 key=jsonVal 参数");
+  }
+  return rest;
+}
+
+function validateActCmdArgs(rest) {
+  const sub = rest[0];
+  const actRest = rest.slice(1);
+  if (sub === "keys") {
+    if (actRest.length === 0) throw new Error("act keys 至少需要 1 个按键参数");
+    return rest;
+  }
+  if (sub === "cmd") {
+    if (actRest.length !== 1 || !actRest[0].trim()) throw new Error("act cmd 需要且仅需要 1 个 commandId");
+    return rest;
+  }
+  if (sub === "type") {
+    let stopFlags = false;
+    for (let i = 0; i < actRest.length; i += 1) {
+      const a = actRest[i];
+      if (!stopFlags && a === "--") { stopFlags = true; continue; }
+      if (!stopFlags && a === "--key-by-key") continue;
+      if (!stopFlags && a === "--b64") {
+        if (i + 1 >= actRest.length) throw new Error("act type --b64 缺少参数");
+        i += 1;
+        continue;
+      }
+      if (!stopFlags && /^--[a-z]/i.test(a)) throw new Error(`不允许的 act type 参数: ${a}`);
+    }
+    return rest;
+  }
+  if (sub === "ime") {
+    let pos = 0;
+    for (let i = 0; i < actRest.length; i += 1) {
+      const a = actRest[i];
+      if (a === "--key" || a === "--commit") {
+        if (i + 1 >= actRest.length) throw new Error(`act ime ${a} 缺少参数`);
+        i += 1;
+        continue;
+      }
+      if (/^--[a-z]/i.test(a)) throw new Error(`不允许的 act ime 参数: ${a}`);
+      pos += 1;
+      if (pos > 1) throw new Error("act ime 仅允许至多 1 个位置参数");
+    }
+    return rest;
+  }
+  if (sub === "click") {
+    let hasSelector = false;
+    let hasX = false;
+    let hasY = false;
+    for (let i = 0; i < actRest.length; i += 1) {
+      const a = actRest[i];
+      if (a === "--double") continue;
+      if (a === "--selector") {
+        if (i + 1 >= actRest.length || !actRest[i + 1].trim()) throw new Error("act click --selector 缺少参数");
+        hasSelector = true;
+        i += 1;
+        continue;
+      }
+      if (a === "--index" || a === "--x" || a === "--y") {
+        if (i + 1 >= actRest.length || !isStrictFiniteNumber(actRest[i + 1])) {
+          throw new Error(`act click ${a} 必须是有限数值`);
+        }
+        if (a === "--x") hasX = true;
+        if (a === "--y") hasY = true;
+        i += 1;
+        continue;
+      }
+      throw new Error(`不允许的 act click 参数: ${a}`);
+    }
+    if (!hasSelector && !(hasX && hasY)) {
+      throw new Error("act click 需要 --selector 或同时指定 --x 与 --y");
+    }
+    return rest;
+  }
+  if (sub === "drag") {
+    const required = new Set(["--from-x", "--from-y", "--to-x", "--to-y"]);
+    const seen = new Set();
+    for (let i = 0; i < actRest.length; i += 1) {
+      const a = actRest[i];
+      if (required.has(a) || a === "--steps") {
+        if (i + 1 >= actRest.length || !isStrictFiniteNumber(actRest[i + 1])) {
+          throw new Error(`act drag ${a} 必须是有限数值`);
+        }
+        seen.add(a);
+        i += 1;
+        continue;
+      }
+      throw new Error(`不允许的 act drag 参数: ${a}`);
+    }
+    for (const req of required) {
+      if (!seen.has(req)) throw new Error(`act drag 缺少必要参数 ${req}`);
+    }
+    return rest;
+  }
+  throw new Error(`不允许的 act 子命令: ${sub || ""}`);
+}
+
+function validateObsCmdArgs(rawArgs, { obsDebugDir = OBS_DEBUG_DIR, rootDir = ROOT_DIR } = {}) {
+  const [sub, ...rest] = rawArgs;
+  if (!OBS_DEBUG_ALLOWED_SUBCOMMANDS.has(sub)) {
+    throw new Error(`不允许的 obs-debug 子命令: ${sub}`);
+  }
+  if (sub === "health" || sub === "status" || sub === "stop" || sub === "help") {
+    if (rest.length > 0) throw new Error(`${sub} 不允许附加参数: ${rest.join(" ")}`);
+    return [sub];
+  }
+  if (sub === "clean") {
+    if (rest.length > 0) throw new Error(`obs_cmd clean 禁止附加参数（含 --all-tmp）: ${rest.join(" ")}`);
+    return [sub];
+  }
+  if (sub === "launch") {
+    for (const a of rest) {
+      if (a !== "--restart" && a !== "--shared") throw new Error(`不允许的 launch 参数: ${a}`);
+    }
+    return [sub, ...rest];
+  }
+  if (sub === "reload") {
+    for (const a of rest) {
+      if (a !== "--skip-build") throw new Error(`不允许的 reload 参数: ${a}`);
+    }
+    return [sub, ...rest];
+  }
+  if (sub === "inspect") {
+    for (const a of rest) {
+      if (a !== "--no-syntax") throw new Error(`不允许的 inspect 参数: ${a}`);
+    }
+    return [sub, ...rest];
+  }
+  if (sub === "mobile") {
+    if (rest.length !== 1 || !["on", "off"].includes(rest[0].toLowerCase())) {
+      throw new Error("mobile 仅允许单一参数 on 或 off");
+    }
+    return [sub, rest[0].toLowerCase()];
+  }
+  if (sub === "shot") {
+    const outArgs = [sub];
+    for (let i = 0; i < rest.length; i += 1) {
+      const a = rest[i];
+      if (a === "--full" || a === "--freeze-caret") {
+        outArgs.push(a);
+      } else if (a === "--selector") {
+        if (i + 1 >= rest.length || !rest[i + 1].trim()) throw new Error("shot --selector 缺少参数");
+        outArgs.push(a, rest[i + 1]);
+        i += 1;
+      } else if (a === "--out") {
+        if (i + 1 >= rest.length || !rest[i + 1].trim()) throw new Error("shot --out 缺少路径参数");
+        const safeOut = confineObsPath(rest[i + 1], { mustExist: false, obsDebugDir, rootDir });
+        outArgs.push(a, safeOut);
+        i += 1;
+      } else {
+        throw new Error(`不允许的 shot 参数: ${a}`);
+      }
+    }
+    return outArgs;
+  }
+  if (sub === "profile") {
+    if (rest.length === 0) return [sub];
+    if (rest.length === 1 && ["status", "clear", "reset"].includes(rest[0])) return [sub, rest[0]];
+    if (rest.length === 2 && rest[0] === "use") {
+      const spec = rest[1].trim();
+      if (!spec) throw new Error("profile use 缺少配置名或路径");
+      if (OBS_PROFILE_BUILTIN_ALIASES.has(spec)) return [sub, "use", spec];
+      const rawPath = spec.startsWith("file:") ? spec.slice(5).trim() : spec;
+      const safePath = confineObsPath(rawPath, {
+        mustExist: true,
+        obsDebugDir,
+        rootDir,
+        allowObsRelative: true,
+      });
+      return [sub, "use", safePath];
+    }
+    throw new Error(`不允许的 profile 参数: ${rest.join(" ")}`);
+  }
+  if (sub === "run") {
+    if (rest.includes("--all")) {
+      const allowed = new Set(["--all", "--with-local", "--only-local", "--stop-on-fail"]);
+      for (const a of rest) {
+        if (!allowed.has(a)) throw new Error(`不允许的 run --all 参数: ${a}`);
+      }
+      return [sub, ...rest];
+    }
+    if (rest.length === 1 && !rest[0].startsWith("-")) {
+      const safeFile = confineObsPath(rest[0], {
+        mustExist: true,
+        obsDebugDir,
+        rootDir,
+        allowObsRelative: true,
+      });
+      return [sub, safeFile];
+    }
+    throw new Error(`不允许的 run 参数: ${rest.join(" ")}`);
+  }
+  if (sub === "sandbox") {
+    if (rest.length === 1 && rest[0] === "clean") return [sub, "clean"];
+    if (rest[0] === "set") {
+      let stopFlags = false;
+      for (let i = 1; i < rest.length; i += 1) {
+        const a = rest[i];
+        if (!stopFlags && a === "--") { stopFlags = true; continue; }
+        if (!stopFlags && a === "--no-markers") continue;
+        if (!stopFlags && a === "--b64") {
+          if (i + 1 >= rest.length) throw new Error("sandbox set --b64 缺少参数");
+          i += 1;
+          continue;
+        }
+        if (!stopFlags && a === "--mode") {
+          if (i + 1 >= rest.length || !["live", "source", "reading"].includes(rest[i + 1])) {
+            throw new Error("sandbox set --mode 必须是 live|source|reading");
+          }
+          i += 1;
+          continue;
+        }
+        if (!stopFlags && /^--[a-z]/i.test(a)) throw new Error(`不允许的 sandbox set 参数: ${a}`);
+      }
+      return [sub, ...rest];
+    }
+    throw new Error(`不允许的 sandbox 参数: ${rest.join(" ")}`);
+  }
+  if (sub === "settings") return [sub, ...validateSettingsCmdArgs(rest)];
+  if (sub === "act") return [sub, ...validateActCmdArgs(rest)];
+  if (sub === "eval") {
+    if (rest.length === 2 && rest[0] === "--b64" && rest[1].trim()) return [sub, ...rest];
+    if (rest.length >= 1 && !/^--[a-z]/i.test(rest[0])) return [sub, ...rest];
+    throw new Error(`不允许的 eval 参数: ${rest.join(" ")}`);
+  }
+  throw new Error(`不允许的 obs-debug 子命令: ${sub}`);
+}
+
+export function buildObsDebugArgs(
+  action,
+  params = {},
+  { obsDebugDir = OBS_DEBUG_DIR, rootDir = ROOT_DIR } = {}
+) {
   if (action === "obs_status") return { args: ["health"] };
   if (action === "obs_launch") {
     return { args: params.restart ? ["launch", "--restart"] : ["launch"] };
@@ -575,9 +865,12 @@ function buildObsDebugArgs(action, params) {
     if (params.full) args.push("--full");
     if (params.freeze_caret !== false) args.push("--freeze-caret");
     if (typeof params.out === "string" && params.out.trim()) {
-      const safeOut = sanitizeRelativeFile(params.out);
-      if (!safeOut) return { error: `非法截图输出路径: ${params.out}` };
-      args.push("--out", resolve(ROOT_DIR, safeOut));
+      try {
+        const safeOut = confineObsPath(params.out, { mustExist: false, obsDebugDir, rootDir });
+        args.push("--out", safeOut);
+      } catch (err) {
+        return { error: `非法截图输出路径: ${err?.message || params.out}` };
+      }
     }
     return { args };
   }
@@ -589,8 +882,8 @@ function buildObsDebugArgs(action, params) {
     return { args: ["eval", "--b64", b64] };
   }
   if (action === "obs_run") {
-    if (params.scenario && typeof params.scenario === "object") {
-      const tmpDir = join(OBS_DEBUG_DIR, ".tmp");
+    if (params.scenario && typeof params.scenario === "object" && !Array.isArray(params.scenario)) {
+      const tmpDir = join(obsDebugDir, ".tmp");
       mkdirSync(tmpDir, { recursive: true });
       const tmpFile = join(tmpDir, `inline-scenario-${Date.now()}.json`);
       atomicWrite(tmpFile, JSON.stringify(params.scenario, null, 2) + "\n");
@@ -602,14 +895,17 @@ function buildObsDebugArgs(action, params) {
         ? params.scenario
         : null;
     if (fileArg) {
-      const safeFile = sanitizeRelativeFile(fileArg);
-      if (!safeFile) return { error: `非法剧本路径: ${fileArg}` };
-      const full = resolve(ROOT_DIR, safeFile);
-      const relToObs = relative(OBS_DEBUG_DIR, full);
-      if (relToObs.startsWith("..") || isAbsolute(relToObs)) {
-        return { error: `剧本文件必须位于 tools/obs-debug/ 下: ${fileArg}` };
+      try {
+        const safeFile = confineObsPath(fileArg, {
+          mustExist: true,
+          obsDebugDir,
+          rootDir,
+          allowObsRelative: true,
+        });
+        return { args: ["run", safeFile] };
+      } catch (err) {
+        return { error: `非法剧本路径: ${err?.message || fileArg}` };
       }
-      return { args: ["run", full] };
     }
     return { error: "obs_run 需要 params.file（路径）或 params.scenario（对象）" };
   }
@@ -617,10 +913,12 @@ function buildObsDebugArgs(action, params) {
     if (!Array.isArray(params.args) || params.args.length === 0 || !params.args.every((a) => typeof a === "string")) {
       return { error: "obs_cmd 需要非空字符串数组 params.args" };
     }
-    if (!OBS_DEBUG_ALLOWED_SUBCOMMANDS.has(params.args[0])) {
-      return { error: `不允许的 obs-debug 子命令: ${params.args[0]}` };
+    try {
+      const validated = validateObsCmdArgs(params.args, { obsDebugDir, rootDir });
+      return { args: validated };
+    } catch (err) {
+      return { error: err?.message || String(err) };
     }
-    return { args: params.args };
   }
   return { error: `未知 Obsidian 调试指令: ${action}` };
 }
@@ -657,6 +955,7 @@ async function handleObsDebugAction(id, action, params, timeoutSec) {
       shell: false,
       timeoutSec,
       cwd: ROOT_DIR,
+      env: { OBS_DEBUG_CONFINED_DIR: OBS_DEBUG_DIR },
     });
     const status = res.timedOut ? "timeout" : res.exitCode === 0 ? "success" : "failed";
     const { summary, silent } = summarizeObsResult(action, status, res, params);
@@ -902,6 +1201,7 @@ async function runBatchStep(action, params, timeoutSec) {
         shell: false,
         timeoutSec,
         cwd: ROOT_DIR,
+        env: { OBS_DEBUG_CONFINED_DIR: OBS_DEBUG_DIR },
       });
       const status = res.timedOut ? "timeout" : res.exitCode === 0 ? "success" : "failed";
       const { summary, silent } = summarizeObsResult(action, status, res, params);

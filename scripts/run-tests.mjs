@@ -135,9 +135,35 @@ export class Menu {
   showAtPosition() {}
 }
 export class ToggleComponent {
-  constructor() { this.value = false; }
-  setValue(v) { this.value = v; return this; }
-  onChange() { return this; }
+  constructor(containerEl) {
+    this.containerEl = containerEl;
+    this.value = false;
+    this.tooltip = "";
+    this._onChange = null;
+    this.toggleEl = containerEl?.createDiv?.({ cls: "checkbox-container" }) ?? null;
+    if (this.toggleEl) {
+      this.toggleEl._toggleComponent = this;
+      this.toggleEl.addEventListener?.("click", () => {
+        this.value = !this.value;
+        this.toggleEl.toggleClass?.("is-enabled", this.value);
+        return this._onChange?.(this.value);
+      });
+    }
+  }
+  setValue(v) {
+    this.value = Boolean(v);
+    this.toggleEl?.toggleClass?.("is-enabled", this.value);
+    return this;
+  }
+  setTooltip(tip) {
+    this.tooltip = tip;
+    this.toggleEl?.setAttr?.("aria-label", tip);
+    return this;
+  }
+  onChange(fn) {
+    this._onChange = fn;
+    return this;
+  }
 }
 export class Plugin {}
 export class PluginSettingTab {}

@@ -131,10 +131,15 @@ export default class StructLatexPlugin extends Plugin {
     return locale;
   }
 
-  async onLanguageUpdated(): Promise<void> {
-    if (this.unloaded) return;
+  private syncLocaleAndCommandNames(): Locale {
     const locale = this.syncLocale();
     refreshRegisteredCommandNames(this.registeredCommands, this.manifest.name);
+    return locale;
+  }
+
+  async onLanguageUpdated(): Promise<void> {
+    if (this.unloaded) return;
+    const locale = this.syncLocaleAndCommandNames();
     await this.ruleStore.syncRulesForLocale(locale);
   }
 
@@ -158,7 +163,11 @@ export default class StructLatexPlugin extends Plugin {
       settings: this.settings,
       ruleStore: this.ruleStore,
       triggerStore: this.triggerStore,
-      onProfileChanged: () => this.onSpecialSettingsChanged(),
+      onProfileChanged: () => {
+        if (this.unloaded) return;
+        this.syncLocaleAndCommandNames();
+        this.onSpecialSettingsChanged();
+      },
     });
 
     const [{ loadError }, { loadError: trigErr }] = await Promise.all([
@@ -307,6 +316,7 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   onSpecialSettingsChanged(scopes?: readonly EditorRefreshScope[]): void {
+    if (this.unloaded) return;
     const effects = buildEditorRefreshEffects(scopes);
     this.liveViews.dispatchEffects(effects);
   }
@@ -340,8 +350,12 @@ export default class StructLatexPlugin extends Plugin {
   }
 
   saveSettings(): Promise<void> {
-    if (this.ephemeralProfile?.isActive()) return Promise.resolve();
-    return this.enqueueSave(() => this.saveData(this.settings));
+    if (this.unloaded || this.ephemeralProfile?.isActive()) return Promise.resolve();
+    const snapshot: PluginSettings = { ...this.settings };
+    return this.enqueueSave(async () => {
+      if (this.unloaded || this.ephemeralProfile?.isActive()) return;
+      await this.saveData(snapshot);
+    });
   }
 
   private getVisualKeymapManager(): VisualKeymapScopeManager<Scope> {
@@ -365,6 +379,8 @@ export default class StructLatexPlugin extends Plugin {
 
   onunload(): void {
     this.unloaded = true;
+    this.ephemeralProfile?.clear({ silent: true });
+    this.syncLocale();
     this.ephemeralProfile = null;
     this.visualKeymapManager?.pop();
     this.liveViews.clear();

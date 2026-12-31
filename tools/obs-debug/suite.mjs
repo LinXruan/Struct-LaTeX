@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 import { LOCAL_SCENARIOS_DIR, SCENARIOS_DIR } from "./config.mjs";
 import { runScenarioFile } from "./scenarios.mjs";
 
@@ -63,7 +63,29 @@ export async function runScenarioSuite(
   let passedSteps = 0;
 
   for (const file of files) {
-    const res = await runScenarioFile(cdp, file);
+    let res;
+    try {
+      res = await runScenarioFile(cdp, file);
+    } catch (err) {
+      res = {
+        name: basename(file, ".json"),
+        file,
+        ok: false,
+        durationMs: 0,
+        focusEmulated: false,
+        passedSteps: 0,
+        totalSteps: 0,
+        results: [],
+        errors: [],
+        failure: {
+          index: -1,
+          label: "load",
+          error: err?.message || String(err),
+          snapshot: null,
+          failureShot: null,
+        },
+      };
+    }
     scenarios.push(res);
     totalSteps += res.totalSteps;
     passedSteps += res.passedSteps;

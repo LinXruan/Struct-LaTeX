@@ -144,7 +144,12 @@ export class InlineDraftRowGuard {
 
   async discardAndDelete(onDelete: () => Promise<void>): Promise<void> {
     this.discarded = true;
-    await onDelete();
+    try {
+      await onDelete();
+    } catch (err) {
+      this.discarded = false;
+      throw err;
+    }
   }
 }
 
@@ -205,13 +210,27 @@ export class ListDraftCoordinator<T extends { id: string; enabled: boolean }> {
   }
 
   async deleteItem(id: string): Promise<{ wasPending: boolean; removedFromStore: boolean }> {
-    const wasPending = this.pendingDraft?.id === id;
+    const prevDraft = this.pendingDraft;
+    const wasPending = prevDraft?.id === id;
+    const existsInStore = this.hooks.getItems().some((item) => item.id === id);
+    if (wasPending && !existsInStore) {
+      this.pendingDraft = null;
+      this.hooks.onBeforeDelete?.(id);
+      return { wasPending: true, removedFromStore: false };
+    }
     if (wasPending) {
       this.pendingDraft = null;
     }
-    this.hooks.onBeforeDelete?.(id);
-    const removedFromStore = await this.hooks.mutate((items) => removeItemById(items, id));
-    return { wasPending, removedFromStore };
+    try {
+      const removedFromStore = await this.hooks.mutate((items) => removeItemById(items, id));
+      this.hooks.onBeforeDelete?.(id);
+      return { wasPending, removedFromStore };
+    } catch (err) {
+      if (wasPending && this.pendingDraft === null) {
+        this.pendingDraft = prevDraft;
+      }
+      throw err;
+    }
   }
 
   async reorderItem(

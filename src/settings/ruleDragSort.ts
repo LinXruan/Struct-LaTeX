@@ -1,3 +1,7 @@
+import { Notice } from "obsidian";
+import { formatErrorMessage } from "../input/validation";
+import { bindSinglePointerDrag, SinglePointerDragHandle } from "./pointerDrag";
+
 export type ReorderCallback = (
   draggedId: string,
   beforeId: string | null,
@@ -26,8 +30,6 @@ export function reorderItemsById<T extends { id: string }>(
   return next;
 }
 
-import { bindSinglePointerDrag, SinglePointerDragHandle } from "./pointerDrag";
-
 let activeDragHandle: SinglePointerDragHandle | null = null;
 
 /**
@@ -51,16 +53,20 @@ function findScrollContainer(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+function isCommittedRuleRow(el: Element, excludeRow: HTMLElement): el is HTMLElement {
+  return (
+    el.instanceOf(HTMLElement) &&
+    el !== excludeRow &&
+    el.classList.contains("struct-latex-rule-row") &&
+    !el.classList.contains("struct-latex-rule-draft")
+  );
+}
+
 function getOrderedRuleSiblings(listEl: HTMLElement, excludeRow: HTMLElement): HTMLElement[] {
   const result: HTMLElement[] = [];
   for (let i = 0; i < listEl.children.length; i++) {
     const child = listEl.children[i];
-    if (
-      child.instanceOf(HTMLElement) &&
-      child !== excludeRow &&
-      child.classList.contains("struct-latex-rule-row") &&
-      !child.classList.contains("struct-latex-rule-draft")
-    ) {
+    if (isCommittedRuleRow(child, excludeRow)) {
       result.push(child);
     }
   }
@@ -113,30 +119,12 @@ function findAdjacentIds(
   excludeRow: HTMLElement
 ): { beforeId: string | null; afterId: string | null } {
   let prevEl: Element | null = placeholder.previousElementSibling;
-  while (prevEl) {
-    if (
-      prevEl.instanceOf(HTMLElement) &&
-      prevEl !== excludeRow &&
-      prevEl.classList.contains("struct-latex-rule-row") &&
-      !prevEl.classList.contains("struct-latex-rule-draft") &&
-      prevEl.dataset.ruleId
-    ) {
-      break;
-    }
+  while (prevEl && !(isCommittedRuleRow(prevEl, excludeRow) && prevEl.dataset.ruleId)) {
     prevEl = prevEl.previousElementSibling;
   }
 
   let nextEl: Element | null = placeholder.nextElementSibling;
-  while (nextEl) {
-    if (
-      nextEl.instanceOf(HTMLElement) &&
-      nextEl !== excludeRow &&
-      nextEl.classList.contains("struct-latex-rule-row") &&
-      !nextEl.classList.contains("struct-latex-rule-draft") &&
-      nextEl.dataset.ruleId
-    ) {
-      break;
-    }
+  while (nextEl && !(isCommittedRuleRow(nextEl, excludeRow) && nextEl.dataset.ruleId)) {
     nextEl = nextEl.nextElementSibling;
   }
 
@@ -167,6 +155,7 @@ export function attachPointerDragSort(
     let active = false;
     let ghost: HTMLElement | null = null;
     let placeholder: HTMLElement | null = null;
+    let origNextSibling: Element | null = null;
     let scrollRaf: number | null = null;
     const scrollContainer = findScrollContainer(listEl);
 
@@ -220,6 +209,7 @@ export function attachPointerDragSort(
       ghost.style.top = `${rowRect.top}px`;
       doc.body.appendChild(ghost);
 
+      origNextSibling = row.nextElementSibling;
       placeholder = listEl.createDiv({ cls: "struct-latex-drop-placeholder" });
       placeholder.style.height = `${rowRect.height}px`;
       listEl.insertBefore(placeholder, row);
@@ -267,15 +257,27 @@ export function attachPointerDragSort(
       }
 
       const adj = placeholder ? findAdjacentIds(placeholder, row) : { beforeId: null, afterId: null };
-      if (commit && placeholder && (adj.beforeId || adj.afterId)) {
+      const shouldCommit = commit && Boolean(adj.beforeId || adj.afterId);
+      const rollbackNextSibling = origNextSibling;
+      if (shouldCommit && placeholder) {
         listEl.insertBefore(row, placeholder);
       }
       placeholder?.remove();
       placeholder = null;
+      origNextSibling = null;
       row.removeClass("struct-latex-hidden");
 
-      if (commit && (adj.beforeId || adj.afterId)) {
-        void onReorder(ruleId, adj.beforeId, adj.afterId);
+      if (shouldCommit) {
+        void onReorder(ruleId, adj.beforeId, adj.afterId).catch((err) => {
+          if (row.parentElement === listEl) {
+            const ref =
+              rollbackNextSibling && rollbackNextSibling.parentElement === listEl
+                ? rollbackNextSibling
+                : null;
+            listEl.insertBefore(row, ref);
+          }
+          new Notice(formatErrorMessage(err));
+        });
       }
     };
 

@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { formatTriggerBadge } from "../input/keybindUtils";
 import { evaluateRulePreview } from "../input/ruleEngine";
 import { InputRule, InputRuleHelpers, OutputDialect } from "../input/types";
-import { cloneRule, validateRule } from "../input/validation";
+import { cloneRule, formatErrorMessage, validateRule } from "../input/validation";
 import { LazyMathPreviewManager } from "./mathPreview";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
 import { InlineDraftRowGuard } from "./storeUtils";
@@ -117,7 +117,7 @@ export function renderRuleRow(
 
     const runBlurCommit = () => {
       void commitIfValid().catch((err) => {
-        const msg = err instanceof Error ? err.message || String(err) : String(err);
+        const msg = formatErrorMessage(err);
         row.addClass("struct-latex-rule-invalid");
         row.setAttr("title", msg);
         new Notice(msg);
@@ -168,12 +168,26 @@ export function renderRuleRow(
   const toggle = new ToggleComponent(actions);
   toggle.setValue(localDraft.enabled);
   toggle.setTooltip(localDraft.enabled ? t("row.enabled") : t("row.disabled"));
+  let revertingToggle = false;
   toggle.onChange(async (val) => {
-    if (rowGuard.isDiscarded) return;
+    if (revertingToggle || rowGuard.isDiscarded) return;
+    const prev = localDraft.enabled;
     localDraft.enabled = val;
     toggle.setTooltip(val ? t("row.enabled") : t("row.disabled"));
     if (rowGuard.canPersistToggle(() => validateRule(localDraft).valid)) {
-      await callbacks.onToggleEnabled(localDraft, val);
+      try {
+        await callbacks.onToggleEnabled(localDraft, val);
+      } catch (err) {
+        localDraft.enabled = prev;
+        revertingToggle = true;
+        try {
+          toggle.setValue(prev);
+        } finally {
+          revertingToggle = false;
+        }
+        toggle.setTooltip(prev ? t("row.enabled") : t("row.disabled"));
+        new Notice(formatErrorMessage(err));
+      }
     }
   });
 
@@ -193,7 +207,9 @@ export function renderRuleRow(
   delBtn.setAttr("title", delLabel);
   delBtn.addEventListener("mousedown", (ev) => rowGuard.preventDeleteBlur(ev));
   delBtn.addEventListener("click", () => {
-    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft));
+    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft)).catch((err) => {
+      new Notice(formatErrorMessage(err));
+    });
   });
 
   return row;

@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { evaluateLintResult } from "./bridge.mjs";
+import { buildObsDebugArgs, evaluateLintResult } from "./bridge.mjs";
 import { parseArgs, STALE_LOCK_MS } from "./call.mjs";
 import { acquireLockFile, releaseLockFile, tryClearStaleLock } from "./lock.mjs";
 import { runTests } from "../../scripts/run-tests.mjs";
@@ -133,4 +133,89 @@ test("parseArgs applies declarative action schemas without blind coercion", () =
 
 test("runTests rejects empty test entries explicitly instead of running argless node --test", async () => {
   await assert.rejects(() => runTests({ entries: [] }), /No test files found/);
+});
+
+test("BUG-68: buildObsDebugArgs enforces realpath confinement on obs_shot, obs_run, and per-subcommand obs_cmd", () => {
+  const root = mkdtempSync(join(tmpdir(), "sl-bridge-confine-"));
+  try {
+    const fakeRepo = join(root, "repo");
+    const fakeObsDir = join(fakeRepo, "tools", "obs-debug");
+    const outsideDir = join(root, "outside");
+    mkdirSync(join(fakeObsDir, "scenarios"), { recursive: true });
+    mkdirSync(join(fakeObsDir, ".tmp"), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const validScenario = join(fakeObsDir, "scenarios", "smoke.json");
+    const validProfile = join(fakeObsDir, "scenarios", "custom-profile.json");
+    const outsideFile = join(outsideDir, "secret.json");
+    writeFileSync(validScenario, "{}", "utf8");
+    writeFileSync(validProfile, '{"base":"official"}', "utf8");
+    writeFileSync(outsideFile, '{"secret":true}', "utf8");
+
+    const dirEscape = join(fakeObsDir, "escape-dir");
+    symlinkSync(outsideDir, dirEscape, process.platform === "win32" ? "junction" : "dir");
+    const opts = { obsDebugDir: fakeObsDir, rootDir: fakeRepo };
+
+    // obs_shot confinement
+    const shotOk = buildObsDebugArgs("obs_shot", { out: "tools/obs-debug/.tmp/ok.png" }, opts);
+    assert.ok(Array.isArray(shotOk.args) && shotOk.args.includes("--out"));
+    assert.ok(buildObsDebugArgs("obs_shot", { out: "README.md" }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_shot", { out: "tools/obs-debug/escape-dir/leak.png" }, opts).error);
+
+    // obs_run confinement
+    const runOk = buildObsDebugArgs("obs_run", { file: "tools/obs-debug/scenarios/smoke.json" }, opts);
+    assert.equal(runOk.args[0], "run");
+    assert.ok(buildObsDebugArgs("obs_run", { file: outsideFile }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_run", { file: "tools/obs-debug/escape-dir/secret.json" }, opts).error);
+
+    // obs_cmd clean: reject --all-tmp, allow bare clean
+    assert.deepEqual(buildObsDebugArgs("obs_cmd", { args: ["clean"] }, opts).args, ["clean"]);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["clean", "--all-tmp"] }, opts).error);
+
+    // obs_cmd shot: confine --out
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["shot", "--out", join(outsideDir, "leak.png")] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["shot", "--out", "tools/obs-debug/escape-dir/leak.png"] }, opts).error);
+    const cmdShotOk = buildObsDebugArgs("obs_cmd", { args: ["shot", "--out", "tools/obs-debug/.tmp/cmd.png", "--full"] }, opts);
+    assert.equal(cmdShotOk.args[0], "shot");
+    assert.ok(cmdShotOk.args.includes("--full"));
+
+    // obs_cmd profile use: allow aliases & confined files, reject outside & symlink escapes
+    assert.deepEqual(
+      buildObsDebugArgs("obs_cmd", { args: ["profile", "use", "official-default"] }, opts).args,
+      ["profile", "use", "official-default"]
+    );
+    const cmdProfOk = buildObsDebugArgs("obs_cmd", { args: ["profile", "use", "scenarios/custom-profile.json"] }, opts);
+    assert.equal(cmdProfOk.args[0], "profile");
+    assert.equal(cmdProfOk.args[1], "use");
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["profile", "use", outsideFile] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["profile", "use", "file:tools/obs-debug/escape-dir/secret.json"] }, opts).error);
+
+    // obs_cmd run: confine single file, validate --all flags
+    assert.deepEqual(
+      buildObsDebugArgs("obs_cmd", { args: ["run", "--all", "--with-local"] }, opts).args,
+      ["run", "--all", "--with-local"]
+    );
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["run", outsideFile] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["run", "--all", "--evil"] }, opts).error);
+
+    // obs_cmd strict flag checks for other subcommands
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["launch", "--evil"] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["stop", "--force"] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["mobile", "invalid"] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["settings", "--set", "a="] }, opts).error);
+    assert.ok(buildObsDebugArgs("obs_cmd", { args: ["act", "click", "--x", "NaN", "--y", "1"] }, opts).error);
+    assert.deepEqual(
+      buildObsDebugArgs("obs_cmd", { args: ["act", "click", "--x", "10", "--y", "20", "--double"] }, opts).args,
+      ["act", "click", "--x", "10", "--y", "20", "--double"]
+    );
+
+    // Verify bridge.mjs passes OBS_DEBUG_CONFINED_DIR for all OBS_DEBUG_CLI spawns
+    const bridgeSrc = readFileSync(new URL("./bridge.mjs", import.meta.url), "utf8");
+    const spawnMatches = bridgeSrc.match(/runProcess\(process\.execPath,\s*\[OBS_DEBUG_CLI/g) || [];
+    const envMatches = bridgeSrc.match(/OBS_DEBUG_CONFINED_DIR:\s*OBS_DEBUG_DIR/g) || [];
+    assert.equal(spawnMatches.length, 2);
+    assert.equal(envMatches.length, spawnMatches.length);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

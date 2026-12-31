@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { cloneTriggerRule, validateTriggerRule } from "../input/triggerEngine";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { RuleType } from "../input/types";
+import { formatErrorMessage } from "../input/validation";
 import { attachPointerDragSort, ReorderCallback } from "./ruleDragSort";
 import { FilterState } from "./ruleFilter";
 import { createUniqueDraftId, InlineDraftRowGuard } from "./storeUtils";
@@ -121,7 +122,7 @@ export function renderTriggerRuleRow(
     });
     trigInput.addEventListener("blur", () => {
       void commitIfValid().catch((err) => {
-        const msg = err instanceof Error ? err.message || String(err) : String(err);
+        const msg = formatErrorMessage(err);
         row.addClass("struct-latex-rule-invalid");
         row.setAttr("title", msg);
         new Notice(msg);
@@ -156,12 +157,26 @@ export function renderTriggerRuleRow(
   const toggle = new ToggleComponent(actions);
   toggle.setValue(localDraft.enabled);
   toggle.setTooltip(localDraft.enabled ? t("row.enabled") : t("row.disabled"));
+  let revertingToggle = false;
   toggle.onChange(async (val) => {
-    if (rowGuard.isDiscarded) return;
+    if (revertingToggle || rowGuard.isDiscarded) return;
+    const prev = localDraft.enabled;
     localDraft.enabled = val;
     toggle.setTooltip(val ? t("row.enabled") : t("row.disabled"));
     if (rowGuard.canPersistToggle(() => validateTriggerRule(localDraft).valid)) {
-      await callbacks.onToggleEnabled(localDraft, val);
+      try {
+        await callbacks.onToggleEnabled(localDraft, val);
+      } catch (err) {
+        localDraft.enabled = prev;
+        revertingToggle = true;
+        try {
+          toggle.setValue(prev);
+        } finally {
+          revertingToggle = false;
+        }
+        toggle.setTooltip(prev ? t("row.enabled") : t("row.disabled"));
+        new Notice(formatErrorMessage(err));
+      }
     }
   });
 
@@ -178,7 +193,9 @@ export function renderTriggerRuleRow(
   delBtn.setAttr("title", delLabel);
   delBtn.addEventListener("mousedown", (ev) => rowGuard.preventDeleteBlur(ev));
   delBtn.addEventListener("click", () => {
-    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft));
+    void rowGuard.discardAndDelete(() => callbacks.onDeleteRule(localDraft)).catch((err) => {
+      new Notice(formatErrorMessage(err));
+    });
   });
 
   return row;

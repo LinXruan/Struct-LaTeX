@@ -45,6 +45,7 @@ export class TriggerStore {
     rulesByCategory: Map<TriggerCategory, TriggerRule[]>;
     compiledByCategory: Map<TriggerCategory, CompiledTriggerRule[]>;
   } | null = null;
+  private writeLocked = false;
   private lastPersistedData: TriggerFileData;
   private loadError: string | null = null;
   private saveEpoch = 0;
@@ -72,6 +73,20 @@ export class TriggerStore {
 
   hasEphemeralOverride(): boolean {
     return this.ephemeral !== null;
+  }
+
+  isWriteLocked(): boolean {
+    return this.writeLocked || this.ephemeral !== null;
+  }
+
+  setWriteLocked(locked: boolean): void {
+    this.writeLocked = locked;
+  }
+
+  private assertWritable(action = "persist triggers"): void {
+    if (this.isWriteLocked()) {
+      throw new Error(`Cannot ${action} while an ephemeral profile is active.`);
+    }
   }
 
   getOfficialDefaultData(): TriggerFileData {
@@ -128,7 +143,7 @@ export class TriggerStore {
 
   private toPayload(overrides?: Partial<Record<TriggerCategory, TriggerRule[]>>): TriggerFileData {
     const pick = (cat: TriggerCategory) =>
-      (overrides?.[cat] ?? this.getRules(cat)).map((r) => cloneTriggerRule(r));
+      (overrides?.[cat] ?? this.rulesByCategory.get(cat) ?? []).map((r) => cloneTriggerRule(r));
     return {
       version: 1,
       jumpRules: pick("jump"),
@@ -164,21 +179,22 @@ export class TriggerStore {
   }
 
   private async writeTriggerFile(data: TriggerFileData): Promise<void> {
+    this.assertWritable("persist triggers");
     await ensureStorageDir(this.adapter, this.dirPath);
+    this.assertWritable("persist triggers");
     await this.adapter.write(this.filePath, serializeTriggerFile(data));
   }
 
   private async commitPayload(payload: TriggerFileData): Promise<void> {
-    if (this.ephemeral !== null) {
-      throw new Error("Cannot persist triggers while an ephemeral profile is active.");
-    }
+    this.assertWritable("persist triggers");
+    const diskPayload = this.clonePayload(payload);
     const epoch = ++this.saveEpoch;
-    this.applyData(payload);
+    this.applyData(diskPayload);
     this.loadError = null;
-    const diskPayload = this.toPayload();
 
     await this.enqueue(async () => {
       try {
+        this.assertWritable("persist triggers");
         await this.writeTriggerFile(diskPayload);
         this.lastPersistedData = diskPayload;
       } catch (err) {
@@ -195,7 +211,9 @@ export class TriggerStore {
     return this.enqueue(async () => {
       if (!(await this.adapter.exists(this.filePath))) {
         const defaults = createDefaultTriggerFile();
-        await this.writeTriggerFile(defaults);
+        if (!this.isWriteLocked()) {
+          await this.writeTriggerFile(defaults);
+        }
         this.recordPersisted(defaults, baseSaveEpoch);
         return { loadError: null };
       }
@@ -221,6 +239,7 @@ export class TriggerStore {
   }
 
   async saveCategory(category: TriggerCategory, nextRules: TriggerRule[]): Promise<void> {
+    this.assertWritable("persist triggers");
     const check = validateTriggerRuleList(nextRules);
     if (!check.valid) {
       throw new Error(check.errors[0] ?? t("store.saveRejected"));
@@ -239,7 +258,9 @@ export class TriggerStore {
     category: TriggerCategory,
     updater: (current: readonly TriggerRule[]) => TriggerRule[] | null
   ): Promise<boolean> {
-    const next = updater(this.getRules(category).map((r) => cloneTriggerRule(r)));
+    this.assertWritable("persist triggers");
+    const current = this.rulesByCategory.get(category) ?? [];
+    const next = updater(current.map((r) => cloneTriggerRule(r)));
     if (!next) return false;
     await this.saveCategory(category, next);
     return true;
@@ -250,6 +271,7 @@ export class TriggerStore {
   }
 
   async importJson(raw: string): Promise<void> {
+    this.assertWritable("import triggers");
     const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
     const validation = validateTriggerFile(parsed);
     if (!validation.valid) {
@@ -259,6 +281,7 @@ export class TriggerStore {
   }
 
   async resetCategory(category: TriggerCategory): Promise<void> {
+    this.assertWritable("reset persisted triggers");
     await this.saveCategory(category, []);
   }
 }

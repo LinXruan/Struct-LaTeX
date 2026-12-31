@@ -1,4 +1,5 @@
-import { existsSync, statSync } from "fs";
+import { createHash } from "crypto";
+import { existsSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 import {
   CONFLICT_PLUGIN_IDS,
@@ -54,13 +55,14 @@ const WAIT_PAINT_SNIPPET = `
   });
 `;
 
-function getFileStatSummary(filePath) {
+export function getFileStatSummary(filePath) {
   if (!existsSync(filePath)) return null;
   const st = statSync(filePath);
-  return { size: st.size, mtimeMs: Math.round(st.mtimeMs), mtime: st.mtime.toISOString() };
+  const sha256 = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  return { size: st.size, sha256, mtimeMs: Math.round(st.mtimeMs), mtime: st.mtime.toISOString() };
 }
 
-export async function probeHealth(cdp) {
+export async function probeHealth(cdp, { rootDir = ROOT_DIR } = {}) {
   const info = await cdp.evalJs(`(() => {
     const app = window.app;
     const vaultPath = String(app?.vault?.adapter?.basePath || "");
@@ -94,7 +96,7 @@ export async function probeHealth(cdp) {
     };
   })()`);
 
-  const repoMain = getFileStatSummary(join(ROOT_DIR, "main.js"));
+  const repoMain = getFileStatSummary(join(rootDir, "main.js"));
   const vaultMain = info.vaultPath
     ? getFileStatSummary(join(info.vaultPath, ".obsidian", "plugins", PLUGIN_ID, "main.js"))
     : null;
@@ -105,7 +107,7 @@ export async function probeHealth(cdp) {
     artifact: {
       repoMain,
       vaultMain,
-      inSync: Boolean(repoMain && vaultMain && repoMain.size === vaultMain.size),
+      inSync: Boolean(repoMain && vaultMain && repoMain.sha256 === vaultMain.sha256),
     },
   };
 }
@@ -440,26 +442,29 @@ export async function probeResolveRect(cdp, { selector, index = 0 }) {
   `));
 }
 
-export async function probeSettings(cdp, { patch = null, restoreSnapshot = null } = {}) {
-  const payload = JSON.stringify({ patch, restoreSnapshot });
+export async function probeSettings(cdp, { patch = null } = {}) {
+  const payload = JSON.stringify({ patch });
   return cdp.evalJs(withVaultGuard(`
     const plugin = window.app.plugins.plugins[${JSON.stringify(PLUGIN_ID)}];
     if (!plugin) throw new Error("struct-latex 插件未加载");
     const opts = ${payload};
     const previous = JSON.parse(JSON.stringify(plugin.settings || {}));
-    const target = opts.restoreSnapshot || opts.patch;
-    if (target && typeof target === "object") {
-      if (opts.patch && typeof plugin.patchEphemeralSettings === "function") {
-        plugin.patchEphemeralSettings(opts.patch);
-      } else {
-        Object.assign(plugin.settings, target);
-        plugin.onSpecialSettingsChanged?.();
+    if (opts.patch !== null && opts.patch !== undefined) {
+      if (typeof opts.patch !== "object" || Array.isArray(opts.patch)) {
+        throw new Error("settings patch 必须是普通对象");
       }
+    }
+    const hasPatch = Boolean(opts.patch && Object.keys(opts.patch).length > 0);
+    if (hasPatch) {
+      if (typeof plugin.patchEphemeralSettings !== "function") {
+        throw new Error("当前插件版本不支持 patchEphemeralSettings，请重新构建并部署");
+      }
+      plugin.patchEphemeralSettings(opts.patch);
     }
     return {
       previous,
       current: JSON.parse(JSON.stringify(plugin.settings || {})),
-      applied: Boolean(target),
+      applied: hasPatch,
     };
   `));
 }

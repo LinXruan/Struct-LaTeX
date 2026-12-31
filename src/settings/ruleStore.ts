@@ -27,6 +27,7 @@ export class RuleStore {
   private lastPersistedRules: InputRule[] = [];
   private compiled: CompiledRuleSet;
   private ephemeral: { rules: InputRule[]; compiled: CompiledRuleSet } | null = null;
+  private writeLocked = false;
   private loadError: string | null = null;
   private saveEpoch = 0;
 
@@ -58,6 +59,28 @@ export class RuleStore {
     return this.ephemeral !== null;
   }
 
+  isWriteLocked(): boolean {
+    return this.writeLocked || this.ephemeral !== null;
+  }
+
+  setWriteLocked(locked: boolean): void {
+    this.writeLocked = locked;
+  }
+
+  private assertWritable(action = "persist rules"): void {
+    if (this.isWriteLocked()) {
+      throw new Error(`Cannot ${action} while an ephemeral profile is active.`);
+    }
+  }
+
+  private validateAndCloneRules(nextRules: readonly InputRule[]): InputRule[] {
+    const validation = validateRulesFile({ version: 1, rules: nextRules });
+    if (!validation.valid) {
+      throw new Error(validation.errors[0] ?? t("store.saveRejected"));
+    }
+    return nextRules.map((r) => cloneRule(r));
+  }
+
   getOfficialDefaultRules(locale: Locale = "zh"): InputRule[] {
     return createDefaultRulesFile(locale).rules.map((r) => cloneRule(r));
   }
@@ -70,11 +93,7 @@ export class RuleStore {
       this.ephemeral = null;
       return;
     }
-    const cloned = nextRules.map((r) => cloneRule(r));
-    const validation = validateRulesFile({ version: 1, rules: cloned });
-    if (!validation.valid) {
-      throw new Error(validation.errors[0] ?? t("store.saveRejected"));
-    }
+    const cloned = this.validateAndCloneRules(nextRules);
     this.ephemeral = {
       rules: cloned,
       compiled: compileRules(cloned),
@@ -103,7 +122,9 @@ export class RuleStore {
   }
 
   private async writeRulesFile(data: RulesFileData, targetPath = this.filePath): Promise<void> {
+    this.assertWritable("persist rules");
     await ensureStorageDir(this.adapter, this.dirPath);
+    this.assertWritable("persist rules");
     await this.adapter.write(targetPath, serializeRulesFile(data));
   }
 
@@ -151,7 +172,9 @@ export class RuleStore {
       officialHashes.add(expectedHash);
 
       if (!existing || existing.hash !== expectedHash) {
+        if (this.isWriteLocked()) continue;
         await ensureStorageDir(this.adapter, this.dirPath);
+        if (this.isWriteLocked()) continue;
         await this.adapter.write(tplPath, expectedText);
       }
     }
@@ -168,7 +191,9 @@ export class RuleStore {
       };
     }
     const fallback = createDefaultRulesFile(locale);
-    await this.writeRulesFile(fallback, this.templatePaths[locale]);
+    if (!this.isWriteLocked()) {
+      await this.writeRulesFile(fallback, this.templatePaths[locale]);
+    }
     return fallback;
   }
 
@@ -179,7 +204,9 @@ export class RuleStore {
 
       if (!(await this.adapter.exists(this.filePath))) {
         const initialData = await this.loadRulesFromTemplate(activeLocale);
-        await this.writeRulesFile(initialData);
+        if (!this.isWriteLocked()) {
+          await this.writeRulesFile(initialData);
+        }
         this.recordPersisted(initialData.rules, baseSaveEpoch);
         return { loadError: null };
       }
@@ -197,7 +224,9 @@ export class RuleStore {
         const currentHash = computeRulesHash(raw);
         if (officialHashes.has(currentHash) && currentHash !== latestHashes[activeLocale]) {
           const targetData = await this.loadRulesFromTemplate(activeLocale);
-          await this.writeRulesFile(targetData);
+          if (!this.isWriteLocked()) {
+            await this.writeRulesFile(targetData);
+          }
           this.recordPersisted(targetData.rules, baseSaveEpoch);
           return { loadError: null };
         }
@@ -217,25 +246,29 @@ export class RuleStore {
    * template (`rules_zh.json` or `rules_en.json`), preserving user-edited files.
    */
   async syncRulesForLocale(targetLocale: Locale): Promise<boolean> {
-    if (this.ephemeral !== null) return false;
+    if (this.isWriteLocked()) return false;
     const baseSaveEpoch = this.saveEpoch;
     return this.enqueue(async () => {
+      if (this.isWriteLocked()) return false;
       const { latestHashes, officialHashes } = await this.syncOfficialTemplates();
+      if (this.isWriteLocked()) return false;
 
-      if (!(await this.adapter.exists(this.filePath))) {
-        const targetData = await this.loadRulesFromTemplate(targetLocale);
-        await this.writeRulesFile(targetData);
-        this.recordPersisted(targetData.rules, baseSaveEpoch);
-        return true;
-      }
-
-      const existing = await this.readValidRulesFile(this.filePath);
-      if (!existing) return false;
-      if (!officialHashes.has(existing.hash) || existing.hash === latestHashes[targetLocale]) {
+      if (await this.adapter.exists(this.filePath)) {
+        const existing = await this.readValidRulesFile(this.filePath);
+        if (
+          !existing ||
+          this.isWriteLocked() ||
+          !officialHashes.has(existing.hash) ||
+          existing.hash === latestHashes[targetLocale]
+        ) {
+          return false;
+        }
+      } else if (this.isWriteLocked()) {
         return false;
       }
 
       const targetData = await this.loadRulesFromTemplate(targetLocale);
+      if (this.isWriteLocked()) return false;
       await this.writeRulesFile(targetData);
       this.recordPersisted(targetData.rules, baseSaveEpoch);
       return true;
@@ -243,17 +276,11 @@ export class RuleStore {
   }
 
   async save(nextRules: InputRule[]): Promise<void> {
-    if (this.ephemeral !== null) {
-      throw new Error("Cannot persist rules while an ephemeral profile is active.");
-    }
+    this.assertWritable("persist rules");
     const payload: RulesFileData = {
       version: 1,
-      rules: nextRules.map((r) => cloneRule(r)),
+      rules: this.validateAndCloneRules(nextRules),
     };
-    const validation = validateRulesFile(payload);
-    if (!validation.valid) {
-      throw new Error(validation.errors[0] ?? t("store.saveRejected"));
-    }
 
     const epoch = ++this.saveEpoch;
     this.applyRules(payload.rules);
@@ -261,6 +288,7 @@ export class RuleStore {
 
     await this.enqueue(async () => {
       try {
+        this.assertWritable("persist rules");
         await this.writeRulesFile(payload);
         this.lastPersistedRules = payload.rules.map((r) => cloneRule(r));
       } catch (err) {
@@ -273,6 +301,7 @@ export class RuleStore {
   }
 
   async mutate(updater: (current: readonly InputRule[]) => InputRule[] | null): Promise<boolean> {
+    this.assertWritable("persist rules");
     const next = updater(this.rules.map((r) => cloneRule(r)));
     if (!next) return false;
     await this.save(next);
@@ -284,6 +313,7 @@ export class RuleStore {
   }
 
   async importJson(raw: string): Promise<void> {
+    this.assertWritable("import rules");
     const parsed: unknown = JSON.parse(stripUtf8Bom(raw));
     const validation = validateRulesFile(parsed);
     if (!validation.valid) {
@@ -293,17 +323,18 @@ export class RuleStore {
   }
 
   async resetToDefaults(activeLocale: Locale = "zh"): Promise<void> {
-    if (this.ephemeral !== null) {
-      throw new Error("Cannot reset persisted rules while an ephemeral profile is active.");
-    }
+    this.assertWritable("reset persisted rules");
     const baseSaveEpoch = this.saveEpoch;
     await this.enqueue(async () => {
+      this.assertWritable("reset persisted rules");
       await this.syncOfficialTemplates();
+      this.assertWritable("reset persisted rules");
       const templateData = await this.loadRulesFromTemplate(activeLocale);
       const validation = validateRulesFile(templateData);
       if (!validation.valid) {
         throw new Error(validation.errors[0] ?? t("store.saveRejected"));
       }
+      this.assertWritable("reset persisted rules");
       await this.writeRulesFile(templateData);
       this.recordPersisted(templateData.rules, baseSaveEpoch);
     });

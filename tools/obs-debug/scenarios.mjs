@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { dirname, isAbsolute, resolve } from "path";
 import {
   captureScreenshot,
@@ -11,7 +11,13 @@ import {
   setMobileMode,
 } from "./actions.mjs";
 import { sleep } from "./cdp.mjs";
-import { OBS_DEBUG_DIR, SCENARIOS_DIR, parseContentMarkers } from "./config.mjs";
+import {
+  OBS_DEBUG_DIR,
+  SCENARIOS_DIR,
+  parseContentMarkers,
+  readJsonFile,
+  resolveRealPathInside,
+} from "./config.mjs";
 import {
   probeCleanSandbox,
   probeEval,
@@ -22,18 +28,24 @@ import {
   probeSettings,
 } from "./probes.mjs";
 
+function isPlainObject(val) {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
 /**
  * Resolves a scenario or CLI profile specifier into an `EphemeralProfileRequest`
  * object (or `null` when running unmodified against the vault's persisted config).
  */
 export function resolveProfileSpec(
   spec,
-  { settingsPatch = null, baseDir = SCENARIOS_DIR } = {}
+  { settingsPatch = null, baseDir = SCENARIOS_DIR, allowedRootDir = null, visitedFiles = new Set() } = {}
 ) {
-  const extraPatch =
-    settingsPatch && typeof settingsPatch === "object" && !Array.isArray(settingsPatch)
-      ? settingsPatch
-      : null;
+  if (settingsPatch !== null && settingsPatch !== undefined && !isPlainObject(settingsPatch)) {
+    throw new Error("settingsPatch 必须是普通对象");
+  }
+  const extraPatch = settingsPatch && Object.keys(settingsPatch).length > 0 ? settingsPatch : null;
 
   if (spec === undefined || spec === null || spec === "") {
     return extraPatch ? { base: "current", settingsPatch: { ...extraPatch } } : null;
@@ -60,21 +72,50 @@ export function resolveProfileSpec(
     }
 
     const rawPath = trimmed.startsWith("file:") ? trimmed.slice(5).trim() : trimmed;
+    if (!rawPath) {
+      throw new Error(`未找到 profile 配置文件: "${spec}"`);
+    }
     const candidates = isAbsolute(rawPath)
       ? [rawPath]
       : [resolve(baseDir, rawPath), resolve(OBS_DEBUG_DIR, rawPath)];
     const foundPath = candidates.find((p) => existsSync(p));
     if (!foundPath) {
+      if (allowedRootDir) {
+        resolveRealPathInside(candidates[0], allowedRootDir, { mustExist: false });
+      }
       throw new Error(`未找到 profile 配置文件: "${spec}"`);
     }
-    const loaded = JSON.parse(readFileSync(foundPath, "utf8"));
-    return resolveProfileSpec(loaded, { settingsPatch: extraPatch, baseDir: dirname(foundPath) });
+    const canonicalPath = allowedRootDir
+      ? resolveRealPathInside(foundPath, allowedRootDir, { mustExist: true })
+      : realpathSync(foundPath);
+    const visitKey = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
+    if (visitedFiles.has(visitKey)) {
+      throw new Error(`检测到 profile 文件循环引用: "${canonicalPath}"`);
+    }
+    const nextVisited = new Set(visitedFiles);
+    nextVisited.add(visitKey);
+    const loaded = readJsonFile(canonicalPath);
+    return resolveProfileSpec(loaded, {
+      settingsPatch: extraPatch,
+      baseDir: dirname(canonicalPath),
+      allowedRootDir,
+      visitedFiles: nextVisited,
+    });
   }
 
-  if (typeof spec === "object" && !Array.isArray(spec)) {
+  if (isPlainObject(spec)) {
+    if (spec.settings !== undefined && spec.settings !== null && !isPlainObject(spec.settings)) {
+      throw new Error("profile.settings 必须是普通对象");
+    }
+    if (spec.settingsPatch !== undefined && spec.settingsPatch !== null && !isPlainObject(spec.settingsPatch)) {
+      throw new Error("profile.settingsPatch 必须是普通对象");
+    }
+    if (spec.triggers !== undefined && spec.triggers !== null && !isPlainObject(spec.triggers)) {
+      throw new Error("profile.triggers 必须是普通对象");
+    }
     const mergedPatch = {
-      ...(spec.settings && typeof spec.settings === "object" ? spec.settings : {}),
-      ...(spec.settingsPatch && typeof spec.settingsPatch === "object" ? spec.settingsPatch : {}),
+      ...(spec.settings || {}),
+      ...(spec.settingsPatch || {}),
       ...(extraPatch || {}),
     };
     const out = {
@@ -84,7 +125,7 @@ export function resolveProfileSpec(
     };
     if (Array.isArray(spec.rules)) out.rules = spec.rules;
     else if (spec.rules && Array.isArray(spec.rules.rules)) out.rules = spec.rules.rules;
-    if (spec.triggers && typeof spec.triggers === "object") out.triggers = spec.triggers;
+    if (spec.triggers) out.triggers = spec.triggers;
     return out;
   }
 
@@ -218,9 +259,14 @@ async function executeStep(cdp, step, ctx) {
       await sleep(Number(step.ms) || 100);
       return { waited: Number(step.ms) || 100 };
     case "settings": {
-      const res = await probeSettings(cdp, { patch: step.patch || null });
-      if (!ctx.originalSettings) ctx.originalSettings = res.previous;
-      ctx.settingsTouched = true;
+      if (step.patch !== undefined && step.patch !== null && !isPlainObject(step.patch)) {
+        throw new Error("settings 步骤的 patch 必须是普通对象");
+      }
+      const hasPatch = Boolean(step.patch && Object.keys(step.patch).length > 0);
+      if (hasPatch) {
+        ctx.settingsTouched = true;
+      }
+      const res = await probeSettings(cdp, { patch: hasPatch ? step.patch : null });
       return { applied: res.applied };
     }
     case "profile": {
@@ -232,11 +278,15 @@ async function executeStep(cdp, step, ctx) {
       const resolved = resolveProfileSpec(step.profile ?? step.spec ?? "official-default", {
         settingsPatch: step.settingsPatch || null,
         baseDir: ctx.baseDir,
+        allowedRootDir: ctx.allowedRootDir,
       });
-      if (!resolved) return { active: false };
-      const res = await probeProfile(cdp, { profile: resolved });
+      if (resolved === null) {
+        const res = await probeProfile(cdp, { clear: true });
+        ctx.profileApplied = false;
+        return res;
+      }
       ctx.profileApplied = true;
-      return res;
+      return probeProfile(cdp, { profile: resolved });
     }
     case "mobile": {
       const enabled = Boolean(step.enabled);
@@ -245,13 +295,19 @@ async function executeStep(cdp, step, ctx) {
     }
     case "inspect":
       return probeInspect(cdp, { includeSyntax: step.includeSyntax !== false });
-    case "shot":
+    case "shot": {
+      let outPath = step.out || null;
+      if (outPath && ctx.allowedRootDir) {
+        const candidate = isAbsolute(outPath) ? outPath : resolve(ctx.baseDir, outPath);
+        outPath = resolveRealPathInside(candidate, ctx.allowedRootDir, { mustExist: false });
+      }
       return captureScreenshot(cdp, {
-        outPath: step.out || null,
+        outPath,
         selector: step.selector || null,
         full: Boolean(step.full),
         freezeCaret: Boolean(step.freezeCaret),
       });
+    }
     case "eval": {
       const value = await probeEval(cdp, step.expr || step.code || "");
       if (step.expectEquals !== undefined && JSON.stringify(value) !== JSON.stringify(step.expectEquals)) {
@@ -278,32 +334,46 @@ async function executeStep(cdp, step, ctx) {
 }
 
 export async function runScenarioFile(cdp, filePath, options = {}) {
-  const fullPath = resolve(filePath);
-  const scenario = JSON.parse(readFileSync(fullPath, "utf8"));
+  const allowedRootDir =
+    options.allowedRootDir !== undefined
+      ? options.allowedRootDir
+      : process.env.OBS_DEBUG_CONFINED_DIR || null;
+  const rawPath = resolve(filePath);
+  const fullPath = allowedRootDir
+    ? resolveRealPathInside(rawPath, allowedRootDir, { mustExist: true })
+    : rawPath;
+  const scenario = readJsonFile(fullPath);
   return runScenarioObject(cdp, scenario, {
     baseDir: dirname(fullPath),
     ...options,
+    allowedRootDir,
   });
 }
 
 export async function runScenarioObject(
   cdp,
   scenario,
-  { baseDir = SCENARIOS_DIR, defaultProfile = null } = {}
+  {
+    baseDir = SCENARIOS_DIR,
+    defaultProfile = null,
+    allowedRootDir = process.env.OBS_DEBUG_CONFINED_DIR || null,
+  } = {}
 ) {
   const steps = Array.isArray(scenario?.steps) ? scenario.steps : [];
   const name = scenario?.name || "unnamed-scenario";
   const allowErrors = Boolean(scenario?.allowErrors);
   const startAt = Date.now();
   const ctx = {
-    originalSettings: null,
     settingsTouched: false,
     profileApplied: false,
     mobileTouched: false,
     baseDir,
+    allowedRootDir,
   };
   const results = [];
   let failed = null;
+  let result = null;
+  let restoreError = null;
 
   const shouldEmulateFocus = scenario?.emulateFocus !== false;
   let focusEmulated = false;
@@ -314,10 +384,13 @@ export async function runScenarioObject(
     const resolvedProfile = resolveProfileSpec(profileSpec, {
       settingsPatch: scenario?.settingsPatch || null,
       baseDir,
+      allowedRootDir,
     });
     if (resolvedProfile) {
-      await probeProfile(cdp, { profile: resolvedProfile });
       ctx.profileApplied = true;
+      await probeProfile(cdp, { profile: resolvedProfile });
+    } else if (scenario?.profile !== undefined) {
+      await probeProfile(cdp, { clear: true });
     }
 
     if (shouldEmulateFocus && typeof cdp.setFocusEmulation === "function") {
@@ -327,10 +400,11 @@ export async function runScenarioObject(
 
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
-      const label = step.label || `${step.action || step.type}#${i + 1}`;
+      const stepKind = step.action || step.type;
+      const label = step.label || `${stepKind}#${i + 1}`;
       try {
         const detail = await executeStep(cdp, step, ctx);
-        results.push({ index: i, label, ok: true, ...(step.action === "shot" ? { shot: detail } : {}) });
+        results.push({ index: i, label, ok: true, ...(stepKind === "shot" ? { shot: detail } : {}) });
       } catch (err) {
         let failureShot = null;
         try {
@@ -360,7 +434,7 @@ export async function runScenarioObject(
       };
     }
 
-    return {
+    result = {
       name,
       ok: !failed,
       durationMs: Date.now() - startAt,
@@ -375,14 +449,8 @@ export async function runScenarioObject(
     if (ctx.profileApplied || ctx.settingsTouched) {
       try {
         await probeProfile(cdp, { clear: true });
-      } catch {
-        if (ctx.originalSettings) {
-          try {
-            await probeSettings(cdp, { restoreSnapshot: ctx.originalSettings });
-          } catch {
-            // ignore restore error
-          }
-        }
+      } catch (err) {
+        restoreError = err?.message || String(err);
       }
     }
     if (ctx.mobileTouched) {
@@ -407,4 +475,10 @@ export async function runScenarioObject(
       }
     }
   }
+
+  if (restoreError) {
+    result.restoreError = restoreError;
+    result.ok = false;
+  }
+  return result;
 }

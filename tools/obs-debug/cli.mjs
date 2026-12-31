@@ -1,5 +1,6 @@
+import { copyFileSync, existsSync, mkdirSync } from "fs";
 import { spawnSync } from "child_process";
-import { resolve } from "path";
+import { join, resolve } from "path";
 import { fileURLToPath } from "url";
 import {
   captureScreenshot,
@@ -11,13 +12,20 @@ import {
   runObsidianCommand,
   setMobileMode,
 } from "./actions.mjs";
-import { connectObsidianCdp, launchObsidianDebug, stopObsidianDebug } from "./cdp.mjs";
+import {
+  connectObsidianCdp,
+  launchObsidianDebug,
+  listActiveIsolatedStates,
+  stopObsidianDebug,
+} from "./cdp.mjs";
 import {
   DEFAULT_VAULT_PATH,
-  DEPLOY_PC_BAT,
+  PLUGIN_ID,
+  ROOT_DIR,
   SHOT_DIR,
   cleanTransientArtifacts,
   parseContentMarkers,
+  resolveRealPathInside,
 } from "./config.mjs";
 import {
   assertAllowedVault,
@@ -33,6 +41,9 @@ import {
 } from "./probes.mjs";
 import { resolveProfileSpec, runScenarioFile } from "./scenarios.mjs";
 import { runScenarioSuite } from "./suite.mjs";
+
+const DEPLOY_FILES = ["manifest.json", "main.js", "styles.css"];
+const FORBIDDEN_SETTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function printJson(obj) {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
@@ -73,19 +84,152 @@ export function parseCliArgs(args, { valueFlags = [], boolFlags = [] } = {}) {
   return { flags, positional };
 }
 
+export function parseFiniteNumberArg(raw, label = "数值参数") {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) throw new Error(`${label} 必须是有限数值`);
+    return raw;
+  }
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new Error(`${label} 必须是有限数值 (actual=${JSON.stringify(raw)})`);
+  }
+  const num = Number(raw.trim());
+  if (!Number.isFinite(num)) {
+    throw new Error(`${label} 必须是有限数值 (actual=${JSON.stringify(raw)})`);
+  }
+  return num;
+}
+
+export function parseSettingsArgs(args) {
+  const list = Array.isArray(args) ? args : [];
+  if (list.length === 0 || (list.length === 1 && list[0] === "--get")) {
+    return { patch: null };
+  }
+  const pairs = [];
+  let inSet = false;
+  let countSinceSet = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const tok = list[i];
+    if (tok === "--set") {
+      if (inSet && countSinceSet === 0) {
+        throw new Error("--set 后缺少 key=jsonVal 参数");
+      }
+      inSet = true;
+      countSinceSet = 0;
+      continue;
+    }
+    if (tok === "--get") {
+      throw new Error("settings 不能混用 --get 与其他参数");
+    }
+    if (!inSet || tok.startsWith("-")) {
+      throw new Error(`未知或非法的 settings 参数: "${tok}"`);
+    }
+    pairs.push(tok);
+    countSinceSet += 1;
+  }
+  if (inSet && countSinceSet === 0) {
+    throw new Error("--set 后缺少 key=jsonVal 参数");
+  }
+  if (pairs.length === 0) {
+    throw new Error("settings --set 至少需要一个 key=jsonVal 参数");
+  }
+
+  const patch = {};
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    if (eq === -1) throw new Error(`无效 --set 参数: "${pair}"（格式 key=jsonVal）`);
+    const key = pair.slice(0, eq).trim();
+    if (!key || FORBIDDEN_SETTING_KEYS.has(key)) {
+      throw new Error(`无效 --set 参数键名: "${pair}"`);
+    }
+    const rawVal = pair.slice(eq + 1);
+    if (rawVal.trim() === "") {
+      throw new Error(`无效 --set 参数，值不能为空: "${pair}"`);
+    }
+    try {
+      patch[key] = JSON.parse(rawVal);
+    } catch {
+      patch[key] = rawVal;
+    }
+  }
+  return { patch };
+}
+
+export function resolveShotOutPath(
+  rawOut,
+  { confinedDir = process.env.OBS_DEBUG_CONFINED_DIR || null, cwd = process.cwd() } = {}
+) {
+  if (!rawOut) return null;
+  const candidate = resolve(cwd, rawOut);
+  if (confinedDir) {
+    return resolveRealPathInside(candidate, confinedDir, { mustExist: false });
+  }
+  return candidate;
+}
+
+export function assertCanCleanAllTmp(
+  tmpDir = SHOT_DIR,
+  { listActiveFn = listActiveIsolatedStates } = {}
+) {
+  const active = listActiveFn(tmpDir);
+  if (active.length > 0) {
+    const desc = active.map((a) => `port=${a.state.port} pid=${a.state.pid}`).join(", ");
+    throw new Error(`检测到运行中的隔离调试实例 (${desc})，请先执行 stop 后再运行 clean --all-tmp`);
+  }
+}
+
+/**
+ * Pure-Node build & deploy helper (no `cmd.exe` / batch shell interpolation,
+ * safe for paths containing spaces, `!`, `&`, or Unicode characters).
+ */
+export function deployToVault(
+  vaultPath = DEFAULT_VAULT_PATH,
+  { skipBuild = false, rootDir = ROOT_DIR, spawnFn = spawnSync } = {}
+) {
+  if (!skipBuild) {
+    const tscBin = join(rootDir, "node_modules", "typescript", "bin", "tsc");
+    const esbuildScript = join(rootDir, "esbuild.config.mjs");
+    const steps = [
+      { label: "tsc", args: [tscBin, "--noEmit", "--skipLibCheck"] },
+      { label: "esbuild", args: [esbuildScript, "production"] },
+    ];
+    for (const step of steps) {
+      const res = spawnFn(process.execPath, step.args, {
+        cwd: rootDir,
+        shell: false,
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      if (res.error || res.status !== 0) {
+        const detail = (res.error?.message || res.stderr || res.stdout || "").trim();
+        throw new Error(`构建步骤 ${step.label} 失败 (exit=${res.status}): ${detail}`);
+      }
+    }
+  }
+
+  for (const file of DEPLOY_FILES) {
+    const src = join(rootDir, file);
+    if (!existsSync(src)) {
+      throw new Error(`缺少构建产物: ${src}`);
+    }
+  }
+
+  const resolvedVault = resolve(vaultPath);
+  if (!existsSync(join(resolvedVault, ".obsidian"))) {
+    throw new Error(`目标目录不是有效的 Obsidian 仓库（缺少 .obsidian）: ${resolvedVault}`);
+  }
+
+  const pluginDir = join(resolvedVault, ".obsidian", "plugins", PLUGIN_ID);
+  mkdirSync(pluginDir, { recursive: true });
+  for (const file of DEPLOY_FILES) {
+    copyFileSync(join(rootDir, file), join(pluginDir, file));
+  }
+  return { deployed: true, vaultPath: resolvedVault, pluginDir, files: [...DEPLOY_FILES] };
+}
+
 function decodeTextArg(flags, positionalFallback) {
   const b64 = flags["--b64"];
   if (b64 !== undefined) return Buffer.from(b64, "base64").toString("utf8");
   return positionalFallback ?? "";
-}
-
-function runDeploy(skipBuild) {
-  const batArgs = ["/c", DEPLOY_PC_BAT, "--no-pause", "--vault", DEFAULT_VAULT_PATH];
-  if (skipBuild) batArgs.push("--skip-build");
-  const res = spawnSync("cmd.exe", batArgs, { encoding: "utf8", windowsHide: true });
-  if (res.status !== 0) {
-    throw new Error(`deploy_pc.bat 失败 (exit=${res.status}): ${(res.stderr || res.stdout || "").trim()}`);
-  }
 }
 
 async function withCdp(fn) {
@@ -146,31 +290,33 @@ async function handleAct(args) {
     }
     if (sub === "click") {
       const selector = getFlagValue(rest, "--selector");
-      let x = getFlagValue(rest, "--x");
-      let y = getFlagValue(rest, "--y");
+      let x;
+      let y;
       if (selector) {
-        const rect = await probeResolveRect(cdp, {
-          selector,
-          index: Number(getFlagValue(rest, "--index") || 0),
-        });
+        const indexRaw = getFlagValue(rest, "--index");
+        const index = indexRaw !== undefined ? parseFiniteNumberArg(indexRaw, "--index") : 0;
+        const rect = await probeResolveRect(cdp, { selector, index });
         if (!rect) throw new Error(`未找到匹配选择器元素: ${selector}`);
         x = rect.cx;
         y = rect.cy;
+      } else {
+        const xRaw = getFlagValue(rest, "--x");
+        const yRaw = getFlagValue(rest, "--y");
+        if (xRaw === undefined || yRaw === undefined) {
+          throw new Error("act click 需要 --selector 或同时指定 --x 与 --y");
+        }
+        x = parseFiniteNumberArg(xRaw, "--x");
+        y = parseFiniteNumberArg(yRaw, "--y");
       }
-      if (x === undefined || y === undefined) {
-        throw new Error("act click 需要 --selector 或同时指定 --x 与 --y");
-      }
-      return dispatchClick(cdp, { x: Number(x), y: Number(y), clickCount: hasFlag(rest, "--double") ? 2 : 1 });
+      return dispatchClick(cdp, { x, y, clickCount: hasFlag(rest, "--double") ? 2 : 1 });
     }
     if (sub === "drag") {
-      const fromX = Number(getFlagValue(rest, "--from-x"));
-      const fromY = Number(getFlagValue(rest, "--from-y"));
-      const toX = Number(getFlagValue(rest, "--to-x"));
-      const toY = Number(getFlagValue(rest, "--to-y"));
-      const steps = Number(getFlagValue(rest, "--steps") || 8);
-      if ([fromX, fromY, toX, toY].some((n) => Number.isNaN(n))) {
-        throw new Error("act drag 需要 --from-x --from-y --to-x --to-y 数值参数");
-      }
+      const fromX = parseFiniteNumberArg(getFlagValue(rest, "--from-x"), "--from-x");
+      const fromY = parseFiniteNumberArg(getFlagValue(rest, "--from-y"), "--from-y");
+      const toX = parseFiniteNumberArg(getFlagValue(rest, "--to-x"), "--to-x");
+      const toY = parseFiniteNumberArg(getFlagValue(rest, "--to-y"), "--to-y");
+      const stepsRaw = getFlagValue(rest, "--steps");
+      const steps = stepsRaw !== undefined ? parseFiniteNumberArg(stepsRaw, "--steps") : 8;
       return dispatchDrag(cdp, { fromX, fromY, toX, toY, steps });
     }
     if (sub === "cmd") {
@@ -182,53 +328,30 @@ async function handleAct(args) {
 }
 
 async function handleSettings(args) {
-  return withCdp(async (cdp) => {
-    const pairs = [];
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === "--set" && args[i + 1]) {
-        pairs.push(args[i + 1]);
-        i += 1;
-      }
-    }
-    if (pairs.length === 0) {
-      return probeSettings(cdp);
-    }
-    const patch = {};
-    for (const pair of pairs) {
-      const eq = pair.indexOf("=");
-      if (eq === -1) throw new Error(`无效 --set 参数: "${pair}"（格式 key=jsonVal）`);
-      const k = pair.slice(0, eq).trim();
-      const rawVal = pair.slice(eq + 1);
-      try {
-        patch[k] = JSON.parse(rawVal);
-      } catch {
-        patch[k] = rawVal;
-      }
-    }
-    return probeSettings(cdp, { patch });
-  });
+  const { patch } = parseSettingsArgs(args);
+  return withCdp((cdp) => (patch ? probeSettings(cdp, { patch }) : probeSettings(cdp)));
 }
 
 async function handleProfile(args) {
   const sub = args[0] || "status";
-  return withCdp(async (cdp) => {
-    if (sub === "status") {
-      return probeProfile(cdp);
-    }
-    if (sub === "clear" || sub === "reset") {
-      return probeProfile(cdp, { clear: true });
-    }
-    if (sub === "use") {
-      const spec = args[1];
-      if (!spec) throw new Error("profile use 需要指定配置名或文件路径（如 official-default）");
-      const profile = resolveProfileSpec(spec);
-      if (!profile) {
-        return probeProfile(cdp, { clear: true });
-      }
-      return probeProfile(cdp, { profile });
-    }
-    throw new Error(`未知 profile 子命令: "${sub}"（可用 status | use <spec> | clear）`);
-  });
+  if (sub === "status") {
+    return withCdp((cdp) => probeProfile(cdp));
+  }
+  if (sub === "clear" || sub === "reset") {
+    return withCdp((cdp) => probeProfile(cdp, { clear: true }));
+  }
+  if (sub === "use") {
+    const spec = args[1];
+    if (!spec) throw new Error("profile use 需要指定配置名或文件路径（如 official-default）");
+    const profile = resolveProfileSpec(spec, {
+      baseDir: process.cwd(),
+      allowedRootDir: process.env.OBS_DEBUG_CONFINED_DIR || null,
+    });
+    return withCdp((cdp) =>
+      profile ? probeProfile(cdp, { profile }) : probeProfile(cdp, { clear: true })
+    );
+  }
+  throw new Error(`未知 profile 子命令: "${sub}"（可用 status | use <spec> | clear）`);
 }
 
 async function main() {
@@ -252,7 +375,7 @@ async function main() {
   } else if (cmd === "health" || cmd === "status") {
     result = await withCdp((cdp) => probeHealth(cdp));
   } else if (cmd === "reload") {
-    runDeploy(hasFlag(rest, "--skip-build"));
+    deployToVault(DEFAULT_VAULT_PATH, { skipBuild: hasFlag(rest, "--skip-build") });
     result = await withCdp((cdp) => probeReloadPlugin(cdp));
   } else if (cmd === "profile") {
     result = await handleProfile(rest);
@@ -280,9 +403,10 @@ async function main() {
   } else if (cmd === "act") {
     result = await handleAct(rest);
   } else if (cmd === "shot") {
+    const outPath = resolveShotOutPath(getFlagValue(rest, "--out") || null);
     result = await withCdp((cdp) =>
       captureScreenshot(cdp, {
-        outPath: getFlagValue(rest, "--out") || null,
+        outPath,
         selector: getFlagValue(rest, "--selector") || null,
         full: hasFlag(rest, "--full"),
         freezeCaret: hasFlag(rest, "--freeze-caret"),
@@ -316,8 +440,12 @@ async function main() {
     }
     if (!result.ok) process.exitCode = 1;
   } else if (cmd === "clean") {
+    const includeProfile = hasFlag(rest, "--all-tmp");
+    if (includeProfile) {
+      assertCanCleanAllTmp(SHOT_DIR);
+    }
     const sandbox = await withCdp((cdp) => probeCleanSandbox(cdp));
-    const cleaned = cleanTransientArtifacts(SHOT_DIR, { includeProfile: hasFlag(rest, "--all-tmp") });
+    const cleaned = cleanTransientArtifacts(SHOT_DIR, { includeProfile });
     result = { ok: true, sandbox, ...cleaned };
   } else {
     throw new Error(`未知命令: "${cmd}"（运行 help 查看可用命令）`);

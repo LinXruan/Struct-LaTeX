@@ -38,6 +38,8 @@ export interface EphemeralProfileStatus {
 export interface RuleStoreOverlayLike {
   getRules(): InputRule[];
   hasEphemeralOverride(): boolean;
+  isWriteLocked(): boolean;
+  setWriteLocked(locked: boolean): void;
   getOfficialDefaultRules(locale?: Locale): InputRule[];
   setEphemeralRules(nextRules: readonly InputRule[] | null): void;
 }
@@ -45,6 +47,8 @@ export interface RuleStoreOverlayLike {
 export interface TriggerStoreOverlayLike {
   getRules(category: TriggerCategory): TriggerRule[];
   hasEphemeralOverride(): boolean;
+  isWriteLocked(): boolean;
+  setWriteLocked(locked: boolean): void;
   getOfficialDefaultData(): TriggerFileData;
   setEphemeralData(data: TriggerFileData | null): void;
 }
@@ -80,8 +84,8 @@ export class EphemeralProfileController {
   isActive(): boolean {
     return (
       this.persistedSettingsBackup !== null ||
-      this.host.ruleStore.hasEphemeralOverride() ||
-      this.host.triggerStore.hasEphemeralOverride()
+      this.host.ruleStore.isWriteLocked() ||
+      this.host.triggerStore.isWriteLocked()
     );
   }
 
@@ -106,11 +110,20 @@ export class EphemeralProfileController {
 
   apply(request: EphemeralProfileRequest = {}): EphemeralProfileStatus {
     const base = resolveBase(request.base);
+    const explicitLocale: Locale | null =
+      request.locale === "en" || request.locale === "zh" ? request.locale : null;
     const locale = resolveLocale(request.locale);
     const originalSettings = this.persistedSettingsBackup ?? { ...this.host.settings };
     const baseSettings = base === "official" ? DEFAULT_PLUGIN_SETTINGS : originalSettings;
+    const localePatch: Partial<PluginSettings> =
+      base === "official" &&
+      explicitLocale !== null &&
+      request.settingsPatch?.language === undefined
+        ? { language: explicitLocale }
+        : {};
     const nextSettings = normalizePluginSettings({
       ...baseSettings,
+      ...localePatch,
       ...(request.settingsPatch ?? {}),
     });
 
@@ -128,16 +141,20 @@ export class EphemeralProfileController {
           ? this.host.triggerStore.getOfficialDefaultData()
           : null;
 
-    const hadRuleOverride = this.host.ruleStore.hasEphemeralOverride();
-    const prevRules = hadRuleOverride ? this.host.ruleStore.getRules() : null;
+    const prevRuleOverlay = this.host.ruleStore.hasEphemeralOverride()
+      ? this.host.ruleStore.getRules()
+      : null;
 
     this.host.ruleStore.setEphemeralRules(nextRules);
     try {
       this.host.triggerStore.setEphemeralData(nextTriggers);
     } catch (err) {
-      this.host.ruleStore.setEphemeralRules(prevRules);
+      this.host.ruleStore.setEphemeralRules(prevRuleOverlay);
       throw err;
     }
+
+    this.host.ruleStore.setWriteLocked(true);
+    this.host.triggerStore.setWriteLocked(true);
 
     if (this.persistedSettingsBackup === null) {
       this.persistedSettingsBackup = originalSettings;
@@ -152,8 +169,13 @@ export class EphemeralProfileController {
   }
 
   patchSettings(patch: Partial<PluginSettings>): EphemeralProfileStatus {
-    if (!this.isActive()) {
-      return this.apply({ base: "current", settingsPatch: patch });
+    if (this.persistedSettingsBackup === null) {
+      this.persistedSettingsBackup = { ...this.host.settings };
+    }
+    this.host.ruleStore.setWriteLocked(true);
+    this.host.triggerStore.setWriteLocked(true);
+    if (this.activeMeta === null) {
+      this.activeMeta = { base: "current", locale: null };
     }
     const nextSettings = normalizePluginSettings({
       ...this.host.settings,
@@ -164,7 +186,7 @@ export class EphemeralProfileController {
     return this.getStatus();
   }
 
-  clear(): EphemeralProfileStatus {
+  clear(options?: { silent?: boolean }): EphemeralProfileStatus {
     const wasActive = this.isActive();
     if (this.persistedSettingsBackup !== null) {
       Object.assign(this.host.settings, this.persistedSettingsBackup);
@@ -173,7 +195,9 @@ export class EphemeralProfileController {
     this.activeMeta = null;
     this.host.ruleStore.setEphemeralRules(null);
     this.host.triggerStore.setEphemeralData(null);
-    if (wasActive) {
+    this.host.ruleStore.setWriteLocked(false);
+    this.host.triggerStore.setWriteLocked(false);
+    if (wasActive && !options?.silent) {
       this.host.onProfileChanged();
     }
     return this.getStatus();
