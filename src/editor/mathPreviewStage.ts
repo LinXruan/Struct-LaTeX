@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { MathTree } from "../parser/types";
 import { CaretStop } from "../visual/caretModel";
 import {
@@ -12,6 +13,7 @@ import {
   isMathJaxLoaded,
   renderTexToElement,
 } from "./mathJaxCache";
+import { MathPreviewPointerController } from "./mathPreviewPointer";
 import { computeCaretRect } from "./visual/caretGeometry";
 import { computeSelectionOverlay } from "./visual/selectionGeometry";
 import { VisualRenderController } from "./visual/visualRenderController";
@@ -28,12 +30,21 @@ export interface MathPreviewStagePayload {
   readonly selAnchor: number;
   readonly selHead: number;
   readonly tokenCaretMode: SourcePreviewTokenCaretMode;
+  readonly contentFrom?: number;
+  readonly contentTo?: number;
+}
+
+export interface MathPreviewInteractiveOptions {
+  readonly view: EditorView;
+  readonly hitRootEl?: HTMLElement;
+  readonly allowScrollbarBypass: boolean;
 }
 
 export interface MathPreviewStageOptions {
   readonly display: boolean;
   readonly observeTargets?: readonly (Element | null | undefined)[];
   readonly onLayoutChanged?: () => void;
+  readonly interactive?: MathPreviewInteractiveOptions;
 }
 
 /**
@@ -51,6 +62,7 @@ export class MathPreviewStage {
   readonly caretEl: HTMLElement;
 
   private readonly renderer: VisualRenderController;
+  private readonly pointer: MathPreviewPointerController | null;
   private selRectEls: HTMLElement[] = [];
   private payload: MathPreviewStagePayload | null = null;
   private lastRenderKey: string | null = null;
@@ -94,6 +106,7 @@ export class MathPreviewStage {
         if (this.destroyed || !this.expectingAnnotated) return;
         this.annotatedActive = true;
         this.rendered = true;
+        this.syncInteractiveState();
         this.syncOverlay();
         this.options.onLayoutChanged?.();
       },
@@ -102,6 +115,40 @@ export class MathPreviewStage {
         this.renderFallback(this.payload.fallbackTex, this.payload.display);
       },
     });
+
+    this.pointer = options.interactive
+      ? new MathPreviewPointerController({
+          hitRootEl: options.interactive.hitRootEl ?? this.stageEl,
+          viewportEl: this.viewportEl,
+          canvasEl: this.canvasEl,
+          allowScrollbarBypass: options.interactive.allowScrollbarBypass,
+          getOriginRect: () => this.selectionLayerEl.getBoundingClientRect(),
+          getContext: () => {
+            const p = this.payload;
+            if (
+              this.destroyed ||
+              !this.annotatedActive ||
+              !p ||
+              !p.showOverlay ||
+              !p.tree ||
+              p.contentFrom === undefined ||
+              p.contentTo === undefined
+            ) {
+              return null;
+            }
+            const geom = this.renderer.ensureGeometry();
+            if (!geom) return null;
+            return {
+              view: options.interactive!.view,
+              tree: p.tree,
+              stops: p.stops,
+              geom,
+              contentFrom: p.contentFrom,
+              contentTo: p.contentTo,
+            };
+          },
+        })
+      : null;
   }
 
   hasRenderedContent(): boolean {
@@ -117,6 +164,10 @@ export class MathPreviewStage {
 
   sync(next: MathPreviewStagePayload): void {
     if (this.destroyed) return;
+    const prev = this.payload;
+    const regionMoved =
+      prev !== null &&
+      (prev.contentFrom !== next.contentFrom || prev.contentTo !== next.contentTo);
     this.payload = next;
 
     const useAnnotated = next.showOverlay && next.annotatedTex !== null;
@@ -125,6 +176,7 @@ export class MathPreviewStage {
       : `f:${next.display ? 1 : 0}:${next.fallbackTex}`;
 
     if (renderKey !== this.lastRenderKey) {
+      this.pointer?.stopDrag();
       this.lastRenderKey = renderKey;
       this.lastCaretKey = null;
       if (useAnnotated && next.annotatedTex !== null) {
@@ -139,8 +191,14 @@ export class MathPreviewStage {
         this.renderer.cancelPendingRender();
         this.renderFallback(next.fallbackTex, next.display);
       }
+      this.syncInteractiveState();
       return;
     }
+
+    if (regionMoved) {
+      this.pointer?.stopDrag();
+    }
+    this.syncInteractiveState();
 
     if (this.annotatedActive) {
       this.syncOverlay();
@@ -182,15 +240,42 @@ export class MathPreviewStage {
     if (this.destroyed) return;
     this.destroyed = true;
     this.fallbackSeq++;
+    this.pointer?.destroy();
+    this.stageEl.classList.remove("is-interactive");
+    const hitRoot = this.options.interactive?.hitRootEl;
+    if (hitRoot && hitRoot !== this.stageEl) {
+      hitRoot.classList.remove("is-interactive");
+    }
     this.renderer.destroy();
     this.clearOverlay();
     this.payload = null;
+  }
+
+  private syncInteractiveState(): void {
+    const p = this.payload;
+    const active = Boolean(
+      this.pointer &&
+        this.annotatedActive &&
+        p?.showOverlay &&
+        p.tree &&
+        p.contentFrom !== undefined &&
+        p.contentTo !== undefined
+    );
+    this.stageEl.classList.toggle("is-interactive", active);
+    const hitRoot = this.options.interactive?.hitRootEl;
+    if (hitRoot && hitRoot !== this.stageEl) {
+      hitRoot.classList.toggle("is-interactive", active);
+    }
+    if (!active) {
+      this.pointer?.stopDrag();
+    }
   }
 
   private renderFallback(tex: string, display: boolean): void {
     const seq = ++this.fallbackSeq;
     this.expectingAnnotated = false;
     this.annotatedActive = false;
+    this.syncInteractiveState();
     this.renderer.cancelPendingRender();
     this.clearOverlay();
 

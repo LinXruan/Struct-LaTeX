@@ -131,6 +131,11 @@ export class InlinePreviewTooltipController implements TooltipView {
       display: false,
       observeTargets: [this.dom],
       onLayoutChanged: () => this.scheduleReposition(),
+      interactive: {
+        view,
+        hitRootEl: this.dom,
+        allowScrollbarBypass: false,
+      },
     });
     syncTooltipFontSize(view, this.dom);
     const initial = this.getTarget(view.state);
@@ -402,6 +407,8 @@ export class InlinePreviewTooltipController implements TooltipView {
       selAnchor,
       selHead,
       tokenCaretMode: target.tokenCaretMode,
+      contentFrom: target.contentFrom,
+      contentTo: target.contentTo,
     });
 
     if (spanOrAlignChanged) {

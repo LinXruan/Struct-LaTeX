@@ -30,6 +30,13 @@
   opacity: 0;
 }
 
+.cm-tooltip.struct-latex-inline-preview-tooltip.is-interactive:not(.is-measuring) {
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: text;
+}
+
 .cm-tooltip.struct-latex-inline-preview-tooltip .MathJax.MathJax {
   display: inline-flex;
   align-items: center;
@@ -48,6 +55,10 @@
 .sl-preview-stage {
   position: relative;
   min-width: 0;
+}
+
+.sl-preview-stage.is-interactive .sl-preview-canvas {
+  cursor: text;
 }
 
 .sl-preview-stage.sl-preview-inline {

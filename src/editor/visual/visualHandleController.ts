@@ -1,8 +1,8 @@
 import { ActiveDragSession, bindHandlePointerStart, startDragSession } from "./dragSession";
 import { CaretRect, Scale2D } from "./geometryMap";
+import { MathMouseController } from "./mathMouseController";
 import { isPointInSelectionOverlay, SelectionOverlayGeometry } from "./selectionGeometry";
 
-const MOUSE_DRAG_THRESHOLD_PX = 4;
 const CARET_HANDLE_DRAG_PX = 5;
 const TOUCH_CONTEXTMENU_GUARD_MS = 900;
 
@@ -42,45 +42,41 @@ export interface HandleControllerHost {
  * mouse sweep selection, single-caret handle drag/tap, and start/end handle drags.
  */
 export class VisualHandleController {
-  private activeDrag: ActiveDragSession | null = null;
+  private readonly mouseController: MathMouseController;
+  private activeHandleDrag: ActiveDragSession | null = null;
 
-  constructor(private readonly host: HandleControllerHost) {}
-
-  bindRootMouseEvents(root: HTMLElement): void {
-    root.addEventListener("mousedown", (event) => {
-      if (this.host.isHandleNode(event.target as Node | null) || event.button !== 0) return;
-      if (Date.now() - this.host.getLastTouchAt() < this.host.syntheticMouseGuardMs) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      this.host.onMousePointerDown();
-
-      if (event.shiftKey) {
+  constructor(private readonly host: HandleControllerHost) {
+    this.mouseController = new MathMouseController({
+      getWindow: () => this.host.getWindow(),
+      shouldIgnoreMouseDown: (ev) => this.host.isHandleNode(ev.target as Node | null),
+      shouldSwallowSyntheticMouse: () =>
+        Date.now() - this.host.getLastTouchAt() < this.host.syntheticMouseGuardMs,
+      onMouseDownAccepted: () => {
+        this.stopHandleDrag();
+        this.host.onMousePointerDown();
+      },
+      onShiftClick: (x, y) => {
         const curSel = this.host.getSelectionRange();
         const anchorRel = curSel ? curSel.anchor : this.host.getHeadRelPos();
-        this.host.selectToPoint(anchorRel, event.clientX, event.clientY);
-        return;
-      }
-      if (event.detail >= 3) {
+        this.host.selectToPoint(anchorRel, x, y);
+      },
+      onDoubleClick: (x, y) => this.host.selectObjectAtPoint(x, y),
+      onTripleClick: (x, y) => {
         if (!this.host.isEmptyRegion()) {
-          this.host.selectAllAtPoint(event.clientX, event.clientY);
+          this.host.selectAllAtPoint(x, y);
         }
-        return;
-      }
-      if (event.detail === 2) {
-        this.host.selectObjectAtPoint(event.clientX, event.clientY);
-        return;
-      }
-      const hit = this.host.hitStopOffset(event.clientX, event.clientY);
-      if (hit !== null) {
-        this.host.dispatchCollapsed(hit);
-        this.startMouseDrag(hit, event.clientX, event.clientY);
-      }
+      },
+      hitStopOffset: (x, y) => this.host.hitStopOffset(x, y),
+      dispatchCollapsed: (offset) => this.host.dispatchCollapsed(offset),
+      selectToPoint: (anchorRel, x, y) => this.host.selectToPoint(anchorRel, x, y),
+      onDragEnd: (_didMove, cancelled) => {
+        if (!cancelled) this.host.onFocusProxy();
+      },
     });
+  }
+
+  bindRootMouseEvents(root: HTMLElement): void {
+    this.mouseController.bind(root);
 
     root.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -133,27 +129,18 @@ export class VisualHandleController {
   ): void {
     this.stop();
     this.host.onMousePointerDown();
-
-    this.activeDrag = startDragSession({
-      win: this.host.getWindow(),
-      mode: "mouse",
-      startX,
-      startY,
-      thresholdPx: MOUSE_DRAG_THRESHOLD_PX,
-      initialX: currentX,
-      initialY: currentY,
-      onMove: (x, y) => this.host.selectToPoint(anchorRel, x, y),
-      onEnd: (_didMove, cancelled) => {
-        this.activeDrag = null;
-        if (!cancelled) this.host.onFocusProxy();
-      },
-    });
+    this.mouseController.startMouseDrag(anchorRel, startX, startY, currentX, currentY);
   }
 
   stop(): void {
-    this.activeDrag?.stop();
-    this.activeDrag = null;
+    this.mouseController.stopDrag();
+    this.stopHandleDrag();
     this.host.onDragStateChanged(false);
+  }
+
+  private stopHandleDrag(): void {
+    this.activeHandleDrag?.stop();
+    this.activeHandleDrag = null;
   }
 
   private bindCaretHandle(handleEl: HTMLElement): void {
@@ -175,7 +162,7 @@ export class VisualHandleController {
         const dx = c ? startX - (rr.left + c.left * scale.scaleX) : 0;
         const dy = c ? startY - (rr.top + (c.top + c.height / 2) * scale.scaleY) : 0;
 
-        this.activeDrag = startDragSession({
+        this.activeHandleDrag = startDragSession({
           win: this.host.getWindow(),
           mode,
           startX,
@@ -188,7 +175,7 @@ export class VisualHandleController {
             if (hit !== null) this.host.dispatchCollapsed(hit);
           },
           onEnd: (didMove, cancelled) => {
-            this.activeDrag = null;
+            this.activeHandleDrag = null;
             this.host.onDragStateChanged(false);
             if (cancelled) return;
             if (!didMove) this.host.onToggleCaretPill();
@@ -224,7 +211,7 @@ export class VisualHandleController {
         const dx = pt ? startX - (rr.left + pt.x * scale.scaleX) : 0;
         const dy = row ? startY - (rr.top + (row.top + row.height / 2) * scale.scaleY) : 0;
 
-        this.activeDrag = startDragSession({
+        this.activeHandleDrag = startDragSession({
           win: this.host.getWindow(),
           mode,
           startX,
@@ -233,7 +220,7 @@ export class VisualHandleController {
           touchId,
           onMove: (x, y) => this.host.selectToPoint(fixedAnchor, x - dx, y - dy),
           onEnd: (_didMove, cancelled) => {
-            this.activeDrag = null;
+            this.activeHandleDrag = null;
             this.host.onDragStateChanged(false);
             if (cancelled) return;
             this.host.onShowSelectionPillIfSelected();

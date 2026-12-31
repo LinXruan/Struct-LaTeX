@@ -7,6 +7,12 @@ import {
   resolveSourcePreviewCaret,
 } from "../../src/visual/sourcePreviewModel";
 import {
+  resolveSourcePreviewObjectSelection,
+  resolveSourcePreviewSelectAll,
+  resolveSourcePreviewSelection,
+  resolveSourcePreviewShiftSelection,
+} from "../../src/visual/sourcePreviewSelection";
+import {
   delimCloseMarker,
   delimOpenMarker,
   objectMarker,
@@ -315,5 +321,134 @@ describe("Source Preview Model — Strict Complete-Object Selection", () => {
     const clampedAll = collectStrictSourceSelectionRuns(rawTree, -5, rawSrc.length + 10);
     assert.equal(clampedAll.length, 1);
     assert.ok(clampedAll[0].markers.includes(objectMarker(rawTree.roots[0].id)));
+  });
+});
+
+describe("Source Preview Selection — Interactive Click/Drag/Shift/Double/Triple Mapping", () => {
+  it("trims trailing math whitespace and newlines while preserving text-slot spaces", () => {
+    const inlineSrc = "a + b";
+    const inlineTree = buildMathTree(inlineSrc);
+    const forwardA = resolveSourcePreviewSelection(inlineTree, 0, 2);
+    assert.deepEqual(forwardA, { anchor: 0, head: 1, from: 0, to: 1 });
+    assert.equal(inlineSrc.slice(forwardA.from, forwardA.to), "a");
+
+    const backwardA = resolveSourcePreviewSelection(inlineTree, 2, 0);
+    assert.deepEqual(backwardA, { anchor: 1, head: 0, from: 0, to: 1 });
+    assert.equal(collectStrictSourceSelectionRuns(inlineTree, backwardA.from, backwardA.to).length, 1);
+
+    // Multiline block formula: selecting `b` before `\n+ c` must not consume the newline
+    const blockSrc = "\na + b\n+ c\n";
+    const blockTree = buildMathTree(blockSrc);
+    const bStart = blockSrc.indexOf("b");
+    const cPlusStart = blockSrc.indexOf("+ c");
+    const selB = resolveSourcePreviewSelection(blockTree, bStart, cPlusStart);
+    assert.ok(selB);
+    assert.equal(blockSrc.slice(selB.from, selB.to), "b");
+
+    // Blockquote-masked continuation line: selecting `b` never eats `\n  `
+    const quotedSrc = "\n  a + b\n  + c\n  ";
+    const quotedTree = buildMathTree(quotedSrc);
+    const qbStart = quotedSrc.indexOf("b");
+    const qcStart = quotedSrc.indexOf("+ c");
+    const selQuotedB = resolveSourcePreviewSelection(quotedTree, qbStart, qcStart);
+    assert.ok(selQuotedB);
+    assert.equal(quotedSrc.slice(selQuotedB.from, selQuotedB.to), "b");
+
+    // `\text{hi ok}` keeps intentional trailing space inside text mode
+    const textSrc = "\\text{hi ok}";
+    const textTree = buildMathTree(textSrc);
+    const hiStart = textSrc.indexOf("hi");
+    const okStart = textSrc.indexOf("ok");
+    const selHiSpace = resolveSourcePreviewSelection(textTree, hiStart, okStart);
+    assert.ok(selHiSpace);
+    assert.equal(textSrc.slice(selHiSpace.from, selHiSpace.to), "hi ");
+  });
+
+  it("lifts cross-slot drags via LCA and expands dependent scripts to host", () => {
+    const src = "a + \\frac{x + y}{z} + b";
+    const tree = buildMathTree(src);
+    const xPos = src.indexOf("x");
+    const endPos = src.length;
+    const lifted = resolveSourcePreviewSelection(tree, xPos, endPos);
+    assert.ok(lifted);
+    assert.equal(src.slice(lifted.from, lifted.to), "\\frac{x + y}{z} + b");
+    const runs = collectStrictSourceSelectionRuns(tree, lifted.from, lifted.to);
+    assert.equal(runs.length, 1);
+    assert.ok(runs[0].markers.includes(objectMarker(tree.roots[2].id)));
+
+    const scriptSrc = "x_{i}^{2} + y";
+    const scriptTree = buildMathTree(scriptSrc);
+    const subStart = scriptSrc.indexOf("_");
+    const afterSup = scriptSrc.indexOf(" +");
+    const expanded = resolveSourcePreviewSelection(scriptTree, subStart, afterSup);
+    assert.ok(expanded);
+    assert.equal(scriptSrc.slice(expanded.from, expanded.to), "x_{i}^{2}");
+  });
+
+  it("aligns Shift+Click source anchors inside trailing whitespace or tokens", () => {
+    const src = "a + b";
+    const tree = buildMathTree(src);
+    const stops = collectCaretStops(tree);
+
+    // Cursor at `a| + b` (offset 1, inside stop 1's [1, 2] interval):
+    // - Shift+Click same stop (offset 2) collapses (returns null)
+    assert.equal(resolveSourcePreviewShiftSelection(tree, stops, 1, 2), null);
+    // - Shift+Click after `+` (offset 4) selects ONLY `+` (not `a +`)
+    const plusSel = resolveSourcePreviewShiftSelection(tree, stops, 1, 4);
+    assert.ok(plusSel);
+    assert.equal(src.slice(plusSel.from, plusSel.to), "+");
+    // - Shift+Click before `a` (offset 0) selects `a` backwards
+    const backA = resolveSourcePreviewShiftSelection(tree, stops, 1, 0);
+    assert.deepEqual(backA, { anchor: 1, head: 0, from: 0, to: 1 });
+
+    // Cursor inside `\al|pha + b` aligns to before `\alpha` and extends through `+`
+    const wordSrc = "\\alpha + b";
+    const wordTree = buildMathTree(wordSrc);
+    const wordStops = collectCaretStops(wordTree);
+    const midAlpha = 3;
+    const afterPlus = wordSrc.indexOf("b");
+    const wordSel = resolveSourcePreviewShiftSelection(wordTree, wordStops, midAlpha, afterPlus);
+    assert.ok(wordSel);
+    assert.equal(wordSrc.slice(wordSel.from, wordSel.to), "\\alpha +");
+  });
+
+  it("supports double-click object selection and progressive triple-click selection without escaping formula", () => {
+    const numSrc = "123 + \\alpha";
+    const numTree = buildMathTree(numSrc);
+    const dblNum = resolveSourcePreviewObjectSelection(numTree, 1);
+    assert.ok(dblNum);
+    assert.equal(numSrc.slice(dblNum.from, dblNum.to), "123");
+
+    // Trailing space inside numerator must not trap progressive triple-click selection
+    const fracSrc = "\\frac{a + b }{c}";
+    const fracTree = buildMathTree(fracSrc);
+    const aPos = fracSrc.indexOf("{a") + 1;
+    const dblA = resolveSourcePreviewObjectSelection(fracTree, aPos);
+    assert.ok(dblA);
+    assert.equal(fracSrc.slice(dblA.from, dblA.to), "a");
+
+    const triNum = resolveSourcePreviewSelectAll(fracTree, dblA.from, dblA.to);
+    assert.ok(triNum);
+    assert.equal(fracSrc.slice(triNum.from, triNum.to), "a + b");
+
+    const quadFull = resolveSourcePreviewSelectAll(fracTree, triNum.from, triNum.to);
+    assert.ok(quadFull);
+    assert.equal(fracSrc.slice(quadFull.from, quadFull.to), fracSrc);
+
+    // Further clicks stay clamped at the full formula
+    const fifthFull = resolveSourcePreviewSelectAll(fracTree, quadFull.from, quadFull.to);
+    assert.deepEqual(fifthFull, quadFull);
+
+    // Matrix progressive selection: cell -> full matrix slot -> full matrix
+    const matSrc = "\\begin{pmatrix} a + b & c \\\\ d & e \\end{pmatrix}";
+    const matTree = buildMathTree(matSrc);
+    const mAPos = matSrc.indexOf("a + b");
+    const mCell = resolveSourcePreviewSelectAll(matTree, mAPos, mAPos + 1);
+    assert.ok(mCell);
+    assert.equal(matSrc.slice(mCell.from, mCell.to), "a + b");
+
+    const mSlot = resolveSourcePreviewSelectAll(matTree, mCell.from, mCell.to);
+    assert.ok(mSlot);
+    assert.equal(matSrc.slice(mSlot.from, mSlot.to), "a + b & c \\\\ d & e");
   });
 });

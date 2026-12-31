@@ -76,6 +76,10 @@ class BlockPreviewSession {
     this.stage = new MathPreviewStage(this.root, {
       display: true,
       observeTargets: [this.root, view.contentDOM],
+      interactive: {
+        view,
+        allowScrollbarBypass: true,
+      },
     });
     this.update(data);
   }
@@ -100,6 +104,8 @@ class BlockPreviewSession {
       selAnchor: data.selAnchor,
       selHead: data.selHead,
       tokenCaretMode: data.target.tokenCaretMode,
+      contentFrom: data.target.contentFrom,
+      contentTo: data.target.contentTo,
     });
   }
 
