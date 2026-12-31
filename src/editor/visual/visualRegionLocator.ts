@@ -3,6 +3,10 @@ import { ChangeDesc, EditorSelection, EditorState, Facet, Text } from "@codemirr
 import { EditorView } from "@codemirror/view";
 import { isPosInBlockquote } from "../blockquoteContext";
 import {
+  isNodeInNestedEditor,
+  isTargetInChildTableWidget,
+} from "../editorHostContext";
+import {
   findEmptyInlinePairRegion,
   findMathRegion,
   getActiveEmptyInlinePairPos,
@@ -143,6 +147,9 @@ export function resolveRegionFromClickedMathEl(
   isEligible: VisualRegionEligibilityPredicate = isVisualEligibleRegion
 ): MathRegion | null {
   if (typeof mathEl.closest === "function" && mathEl.closest(".cm-callout")) {
+    return null;
+  }
+  if (isTargetInChildTableWidget(mathEl, view.dom) || isNodeInNestedEditor(mathEl, view.dom)) {
     return null;
   }
 

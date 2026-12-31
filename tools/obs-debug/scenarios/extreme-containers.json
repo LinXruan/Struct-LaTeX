@@ -172,6 +172,147 @@
       }
     },
     {
+      "label": "table-live-issue7-setup",
+      "action": "sandbox",
+      "content": "<|>| 方法 | 操作 | 块公式格 |\n| --- | --- | --- |\n| 图像移动 | $a+x$ 文本 | $$y^2$$ |\n| 代数平均 | $\\frac{(a+x)+(b-x)}{2} = \\frac{a+b}{2}$ | 普通格 |",
+      "mode": "live",
+      "settleMs": 480
+    },
+    {
+      "label": "table-live-click-formula-cell",
+      "action": "click",
+      "selector": ".cm-table-widget tbody tr:nth-child(2) td:nth-child(2)"
+    },
+    {
+      "label": "table-live-wait-cell-open",
+      "action": "wait",
+      "ms": 200
+    },
+    {
+      "label": "table-live-place-cursor-at-formula-right-edge",
+      "action": "eval",
+      "code": "(() => { const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; if (!cv) return false; cv.focus(); cv.dispatch({ selection: { anchor: cv.state.doc.length } }); return cv.state.doc.toString() === '$\\\\frac{(a+x)+(b-x)}{2} = \\\\frac{a+b}{2}$'; })()",
+      "expectEquals": true
+    },
+    {
+      "label": "table-live-arrow-left-enter-visual",
+      "action": "keys",
+      "keys": ["ArrowLeft"]
+    },
+    {
+      "label": "table-live-wait-after-arrow-entry",
+      "action": "wait",
+      "ms": 220
+    },
+    {
+      "label": "assert-table-live-stays-in-cell-not-first-cell",
+      "action": "eval",
+      "code": "(() => { const view = app.workspace.activeLeaf?.view; const outer = view?.editor?.cm; const cv = view?.editMode?.tableCell?.cm; const active = document.activeElement; return { isProxy: Boolean(active?.classList?.contains('sl-visual-proxy')), outerHasFocus: Boolean(outer?.hasFocus), cellHasFocus: Boolean(cv?.hasFocus), inExpectedCell: cv?.state.doc.toString() === '$\\\\frac{(a+x)+(b-x)}{2} = \\\\frac{a+b}{2}$', visualCount: document.querySelectorAll('.sl-visual-math').length }; })()",
+      "expectEquals": {
+        "isProxy": true,
+        "outerHasFocus": false,
+        "cellHasFocus": true,
+        "inExpectedCell": true,
+        "visualCount": 1
+      }
+    },
+    {
+      "label": "table-live-type-and-undo-inside-visual",
+      "action": "type",
+      "text": "+1",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-table-live-typed-synced",
+      "action": "eval",
+      "code": "(() => { const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; return Boolean(cv?.state.doc.toString().includes('+1')); })()",
+      "expectEquals": true
+    },
+    {
+      "label": "table-live-undo-inside-visual",
+      "action": "keys",
+      "keys": ["Ctrl+Z"]
+    },
+    {
+      "label": "assert-table-live-undo-stays-in-cell",
+      "action": "eval",
+      "code": "(() => { const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; return { isProxy: Boolean(document.activeElement?.classList?.contains('sl-visual-proxy')), reverted: cv?.state.doc.toString() === '$\\\\frac{(a+x)+(b-x)}{2} = \\\\frac{a+b}{2}$' }; })()",
+      "expectEquals": {
+        "isProxy": true,
+        "reverted": true
+      }
+    },
+    {
+      "label": "table-live-click-block-math-cell",
+      "action": "click",
+      "selector": ".cm-table-widget tbody tr:nth-child(1) td:nth-child(3)"
+    },
+    {
+      "label": "table-live-wait-block-math-cell",
+      "action": "wait",
+      "ms": 200
+    },
+    {
+      "label": "table-live-block-math-cell-cursor",
+      "action": "eval",
+      "code": "(() => { const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; if (!cv) return false; cv.focus(); cv.dispatch({ selection: { anchor: cv.state.doc.length } }); return cv.state.doc.toString() === '$$y^2$$'; })()",
+      "expectEquals": true
+    },
+    {
+      "label": "table-live-block-math-arrow-left",
+      "action": "keys",
+      "keys": ["ArrowLeft"]
+    },
+    {
+      "label": "table-live-block-math-wait",
+      "action": "wait",
+      "ms": 220
+    },
+    {
+      "label": "assert-table-live-block-math-visual-no-br",
+      "action": "eval",
+      "code": "(() => { const view = app.workspace.activeLeaf?.view; const outer = view?.editor?.cm; const cv = view?.editMode?.tableCell?.cm; const outerDoc = outer?.state.doc.toString() || ''; return { isProxy: Boolean(document.activeElement?.classList?.contains('sl-visual-proxy')), cellDoc: cv?.state.doc.toString() || '', hasBr: outerDoc.includes('<br>'), lineCount: outerDoc.split('\\n').length }; })()",
+      "expectEquals": {
+        "isProxy": true,
+        "cellDoc": "$$y^{2}$$",
+        "hasBr": false,
+        "lineCount": 4
+      }
+    },
+    {
+      "label": "table-live-click-multiline-input-cell",
+      "action": "click",
+      "selector": ".cm-table-widget tbody tr:nth-child(2) td:nth-child(3)"
+    },
+    {
+      "label": "table-live-wait-multiline-cell",
+      "action": "wait",
+      "ms": 200
+    },
+    {
+      "label": "table-live-clear-multiline-cell",
+      "action": "eval",
+      "code": "(() => { const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; if (!cv) return false; cv.focus(); cv.dispatch({ changes: { from: 0, to: cv.state.doc.length, insert: '' }, selection: { anchor: 0 } }); return true; })()",
+      "expectEquals": true
+    },
+    {
+      "label": "table-live-type-double-dollar-and-mb22",
+      "action": "type",
+      "text": "$$mb22",
+      "keyByKey": true
+    },
+    {
+      "label": "assert-table-live-flattened-no-br",
+      "action": "eval",
+      "code": "(() => { const outer = app.workspace.activeLeaf?.view?.editor?.cm; const cv = app.workspace.activeLeaf?.view?.editMode?.tableCell?.cm; const outerDoc = outer?.state.doc.toString() || ''; const cellDoc = cv?.state.doc.toString() || ''; return { hasMatrix: cellDoc.includes('\\\\begin{bmatrix}'), cellHasNewline: cellDoc.includes('\\n'), outerHasBr: outerDoc.includes('<br>'), lineCount: outerDoc.split('\\n').length }; })()",
+      "expectEquals": {
+        "hasMatrix": true,
+        "cellHasNewline": false,
+        "outerHasBr": false,
+        "lineCount": 4
+      }
+    },
+    {
       "label": "frontmatter-inline-empty-guard-setup",
       "action": "sandbox",
       "content": "---\nprice: $<|>$\ntitle: test\n---\nbody",

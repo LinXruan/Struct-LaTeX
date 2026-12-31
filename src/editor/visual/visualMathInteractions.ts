@@ -1,6 +1,10 @@
 import { Extension, StateField } from "@codemirror/state";
 import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
+import {
+  isNodeInNestedEditor,
+  isTargetInChildTableWidget,
+} from "../editorHostContext";
 import { ensureMathJax } from "../mathJaxCache";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import { isVimCommandModeView } from "../vimMode";
@@ -138,6 +142,13 @@ export class VisualMathInteractionPlugin {
 
   private interceptMathPointer(event: MouseEvent, isClick: boolean): void {
     const target = event.target as Element | null;
+    if (target && isNodeInNestedEditor(target, this.view.dom)) {
+      if (!isClick && event.button === 0) {
+        this.resetPointerIntent();
+      }
+      return;
+    }
+
     const isOutsideVisual =
       !target ||
       (!target.closest(".sl-visual-math") && !target.closest(".sl-visual-handle-layer"));
@@ -154,6 +165,7 @@ export class VisualMathInteractionPlugin {
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
     if (this.view.state.readOnly || !this.view.state.field(editorLivePreviewField, false)) return;
     if (!target) return;
+    if (isTargetInChildTableWidget(target, this.view.dom)) return;
 
     const editRegion = resolveMathBlockFromEditButton(
       this.view,

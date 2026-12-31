@@ -20,6 +20,7 @@ import {
   resolveSelectionDeleteSpan,
   resolveSelectionReplaceSpan,
 } from "../../visual/selectionOps";
+import { isPosInMarkdownTable } from "../blockquoteContext";
 import {
   analyzeMathRegion,
   findEmptyMathBlockDeleteSpan,
@@ -237,7 +238,9 @@ export class VisualEditSession {
     existingTree?: MathTree
   ): string {
     const region = this.active.region;
-    const sanitized = sanitizeVisualInsertText(text, region.isBlock);
+    const allowNewlines =
+      region.isBlock && !isPosInMarkdownTable(this.view.state, region.blockFrom);
+    const sanitized = sanitizeVisualInsertText(text, allowNewlines);
     if (!sanitized || !normalizeScripts) return sanitized;
     const parseBars = this.parseBars();
     const inTextOrRaw =
@@ -398,17 +401,18 @@ export class VisualEditSession {
     if (state.readOnly || state.selection.ranges.length > 1) return;
     const sel = state.selection.main;
     const { region } = this.active;
+    const allowNewlines = region.isBlock && !isPosInMarkdownTable(state, region.blockFrom);
     if (!region.isBlock) {
       // Obsidian treats `\\$` as an escaped closing delimiter and forbids trailing spaces before `$`.
       if (state.doc.sliceString(sel.to, region.contentTo).trim().length === 0) return;
     }
     let blockIndent = "";
-    if (region.isBlock) {
+    if (allowNewlines) {
       const startLine = state.doc.lineAt(region.blockFrom);
       const beforeBlock = state.doc.sliceString(startLine.from, region.blockFrom);
       if (/^[ \t]*$/.test(beforeBlock)) blockIndent = beforeBlock;
     }
-    const insert = region.isBlock ? `\\\\\n${blockIndent}` : "\\\\";
+    const insert = allowNewlines ? `\\\\\n${blockIndent}` : "\\\\";
     if (!sel.empty) {
       this.replaceSelection(insert, false);
       return;

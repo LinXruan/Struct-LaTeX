@@ -1,4 +1,5 @@
 import type { Transaction } from "@codemirror/state";
+import { EditorDomContainerLike, isNodeOwnedByEditorDom } from "../editorHostContext";
 
 export const VISUAL_PROXY_CLASS = "sl-visual-proxy";
 
@@ -9,14 +10,12 @@ interface TimerHostLike {
   clearTimeout(id: unknown): void;
 }
 
-export interface FocusContainerLike {
+export interface FocusContainerLike extends EditorDomContainerLike {
   ownerDocument?: {
     hasFocus?: () => boolean;
     activeElement?: unknown;
     defaultView?: Partial<TimerHostLike> | null;
   } | null;
-  contains(node: unknown): boolean;
-  readonly isConnected?: boolean;
 }
 
 export interface VisualViewFocusTarget {
@@ -53,7 +52,7 @@ export function isVisualProxyFocusedInEditor(
     | null
     | undefined;
   if (!active || typeof active.classList?.contains !== "function") return false;
-  return active.classList.contains(VISUAL_PROXY_CLASS) && containerEl.contains(active);
+  return active.classList.contains(VISUAL_PROXY_CLASS) && isNodeOwnedByEditorDom(active, containerEl);
 }
 
 export interface VisualTeardownFocusView {

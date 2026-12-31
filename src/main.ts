@@ -1,5 +1,4 @@
 import { Extension, StateEffect, StateEffectType } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
 import * as obsidianApi from "obsidian";
 import { Command, Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
@@ -7,6 +6,10 @@ import {
   createBlockMathPreviewExtension,
   refreshBlockMathPreviewEffect,
 } from "./editor/blockMathPreview";
+import {
+  createEditorHostContextExtension,
+  resolveActiveEditorView,
+} from "./editor/editorHostContext";
 import {
   buildScopedRefreshEffects,
   createLiveEditorViewRegistry,
@@ -205,6 +208,7 @@ export default class StructLatexPlugin extends Plugin {
 
     this.editorExtensions.push(
       this.liveViews.extension,
+      createEditorHostContextExtension(),
       createVimModeExtension(),
       emptyInlinePairField,
       createSmartInputKeydownExtension(smartInputProvider),
@@ -266,7 +270,7 @@ export default class StructLatexPlugin extends Plugin {
         icon: cfg.icon,
         editorCallback: (editor) => {
           if (!this.settings[cfg.enabledKey]) return;
-          const cm = (editor as unknown as { cm?: EditorView })?.cm;
+          const cm = resolveActiveEditorView(editor);
           if (cm) {
             executeSmartJump(
               cm,
@@ -286,7 +290,7 @@ export default class StructLatexPlugin extends Plugin {
       icon: "lucide-delete",
       editorCallback: (editor) => {
         if (!this.settings.smartBackspaceEnabled) return;
-        const cm = (editor as unknown as { cm?: EditorView })?.cm;
+        const cm = resolveActiveEditorView(editor);
         if (!cm) return;
         const visualActive = isVisualMathActive(cm.state);
         if (cm.composing || (visualActive && isVisualProxyComposing(cm))) return;

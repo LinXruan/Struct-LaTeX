@@ -1,4 +1,5 @@
 import { EditorState, Text } from "@codemirror/state";
+import { isTableCellEditorState } from "./editorHostContext";
 
 const BLOCKQUOTE_LINE_RE = /^([ \t]*)(?:((?:[-+*]|\d{1,9}[.)])[ \t]+))?((?:[ \t]*>[ \t]?)+)/;
 const LAZY_CONTINUATION_BREAK_RE =
@@ -205,11 +206,13 @@ function getDocTableCache(doc: Text): Map<number, boolean> {
 }
 
 /**
- * Returns true when `pos` lies on a GFM Markdown table row (a line containing `|` whose
- * contiguous blockquote-depth-consistent block has a valid `| --- |` delimiter row at
- * row 2 or above). Cached per immutable CM6 `Text` document for O(1) repeated lookups.
+ * Returns true when `pos` lies inside a Markdown table: either an Obsidian Live Preview
+ * nested table cell editor (`isTableCellEditorState`), or a GFM Markdown table row (a line
+ * containing `|` whose contiguous blockquote-depth-consistent block has a valid `| --- |`
+ * delimiter row at row 2 or above). Cached per immutable CM6 `Text` document for O(1) lookups.
  */
 export function isPosInMarkdownTable(state: EditorState, pos: number): boolean {
+  if (isTableCellEditorState(state)) return true;
   const doc = state.doc;
   const clamped = Math.max(0, Math.min(pos, doc.length));
   const lineNum = doc.lineAt(clamped).number;

@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { resolveVisualHandleScrollContainer } from "../editorHostContext";
 import { isVimCommandModeView } from "../vimMode";
 import { computeCaretRect } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
@@ -35,6 +36,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   private data: VisualMathWidgetData;
   private view: EditorView;
   private framedGeom: MeasuredGeometry | null = null;
+  private tableScrollCleanup: (() => void) | null = null;
   private destroyed = false;
 
   constructor(data: VisualMathWidgetData, view: EditorView) {
@@ -75,7 +77,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       getSelectionRange: () => this.data.selection,
       getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
       isMobile: () => Boolean(bridgeConfig.isMobile),
-      getScrollContainer: () => this.view.scrollDOM ?? null,
+      getScrollContainer: () => resolveVisualHandleScrollContainer(this.view),
       ensureGeometry: () => this.renderer.ensureGeometry(),
       focusProxy: () => this.focusProxy(),
       markWantsFocus: () => this.data.runtime.setWantsFocus(this.view, true),
@@ -173,6 +175,8 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
     runtime.unregisterSession(view, this);
 
     const proxyWasFocused = this.proxy.isActiveElement();
+    this.tableScrollCleanup?.();
+    this.tableScrollCleanup = null;
     this.proxy.destroy();
     this.renderer.destroy();
     this.overlay.destroy();
@@ -292,5 +296,22 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       },
       { capture: true, passive: true }
     );
+
+    // Keep handles aligned when a wide enclosing Live Preview table scrolls horizontally
+    const tableWidgetEl =
+      typeof this.view.dom.closest === "function"
+        ? this.view.dom.closest(".cm-table-widget")
+        : null;
+    if (tableWidgetEl) {
+      const onTableScroll = (): void => {
+        if (!this.root.isConnected) return;
+        this.overlay.hideTransientUi();
+        this.renderer.scheduleRelayout(this.renderer.getGeometry() ? "scroll" : "full");
+      };
+      tableWidgetEl.addEventListener("scroll", onTableScroll, { passive: true });
+      this.tableScrollCleanup = () => {
+        tableWidgetEl.removeEventListener("scroll", onTableScroll);
+      };
+    }
   }
 }
