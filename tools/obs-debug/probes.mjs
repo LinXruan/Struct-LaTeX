@@ -387,6 +387,9 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       selectionRectCount: root.querySelectorAll(".sl-visual-sel-rect").length,
       actionPillVisible: Boolean(document.querySelector(".sl-visual-action-pill.is-visible")),
       inlinePreviewVisible: Boolean(document.querySelector(".struct-latex-inline-preview-tooltip")),
+      blockPreviewVisible: Boolean(root.querySelector(".sl-block-preview")),
+      previewCaretCount: document.querySelectorAll(".sl-preview-caret.is-positioned").length,
+      previewSelRectCount: document.querySelectorAll(".sl-preview-sel-rect").length,
       rainbowCount: root.querySelectorAll(".struct-latex-rb").length,
       oddBarCount: root.querySelectorAll(".struct-latex-odd-bar").length,
     };
@@ -403,6 +406,9 @@ export async function probeInspect(cdp, { includeSyntax = true } = {}) {
       inlineMathPreview: s.inlineMathPreview,
       inlineMathPreviewOccupyLine: s.inlineMathPreviewOccupyLine,
       inlineMathPreviewAlign: s.inlineMathPreviewAlign,
+      inlinePreviewCursorEnabled: s.inlinePreviewCursorEnabled,
+      blockPreviewCursorEnabled: s.blockPreviewCursorEnabled,
+      sourcePreviewTokenCaretMode: s.sourcePreviewTokenCaretMode,
       outputDialect: s.outputDialect,
     } : null;
 
@@ -491,7 +497,8 @@ export async function probeFreezeCaret(cdp, enable) {
       if (!existing) {
         const st = document.createElement("style");
         st.id = id;
-        st.textContent = ".sl-visual-math.is-focused .sl-visual-caret.sl-caret-blink { animation: none !important; opacity: 1 !important; }";
+        st.textContent =
+          ".sl-visual-math.is-focused .sl-visual-caret.sl-caret-blink, .sl-preview-stage.is-focused .sl-preview-caret.sl-caret-blink { animation: none !important; opacity: var(--sl-caret-opacity, 1) !important; }";
         document.head.appendChild(st);
       }
       return { frozen: true };

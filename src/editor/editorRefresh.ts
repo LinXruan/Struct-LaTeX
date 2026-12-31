@@ -6,12 +6,14 @@ export type EditorRefreshScope =
   | "oddBars"
   | "rainbowBrackets"
   | "inlineMathPreview"
+  | "blockMathPreview"
   | "visualMath";
 
 export const ALL_EDITOR_REFRESH_SCOPES: readonly EditorRefreshScope[] = [
   "oddBars",
   "rainbowBrackets",
   "inlineMathPreview",
+  "blockMathPreview",
   "visualMath",
 ];
 

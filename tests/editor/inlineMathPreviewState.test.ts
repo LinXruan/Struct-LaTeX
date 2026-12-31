@@ -141,10 +141,15 @@ describe("Inline Math Preview State Resolver", () => {
     assert.deepEqual(below, {
       blockFrom: 7,
       blockTo: 26,
+      contentFrom: 8,
+      contentTo: 25,
       tex: "x^2 + \\frac{1}{2}",
       position: "below",
       occupyLine: true,
       align: "center",
+      cursorEnabled: true,
+      tokenCaretMode: "dim-boundary",
+      parseAmbiguousBars: true,
     });
 
     const above = resolveInlineMathPreviewTarget(
@@ -164,10 +169,15 @@ describe("Inline Math Preview State Resolver", () => {
     assert.deepEqual(parenTarget, {
       blockFrom: 5,
       blockTo: 14,
+      contentFrom: 7,
+      contentTo: 12,
       tex: "a + b",
       position: "below",
       occupyLine: true,
       align: "center",
+      cursorEnabled: true,
+      tokenCaretMode: "dim-boundary",
+      parseAmbiguousBars: true,
     });
   });
 

@@ -15,7 +15,7 @@
   justify-content: flex-start;
   font-size: var(--font-text-size, 1em);
   line-height: 1;
-  padding: 0.14em 0.45em;
+  padding: 0.14em 0.35em;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-m);
   background-color: var(--background-primary);
@@ -30,14 +30,6 @@
   opacity: 0;
 }
 
-.cm-tooltip.struct-latex-inline-preview-tooltip .struct-latex-inline-preview-content {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  overflow: hidden;
-}
-
 .cm-tooltip.struct-latex-inline-preview-tooltip .MathJax.MathJax {
   display: inline-flex;
   align-items: center;
@@ -45,12 +37,140 @@
   padding: 0;
   line-height: 1;
   font-size: 1em;
-  max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .cm-tooltip.struct-latex-inline-preview-tooltip .MathJax.MathJax > svg {
   display: block;
+}
+
+/* ---------- Source-Mode Live Math Preview Stage (Inline & Display Block) ---------- */
+.sl-preview-stage {
+  position: relative;
+  min-width: 0;
+}
+
+.sl-preview-stage.sl-preview-inline {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.sl-preview-stage.sl-preview-inline > .sl-preview-viewport {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.sl-preview-stage.sl-preview-inline .sl-preview-canvas {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 3px;
+}
+
+.sl-block-preview {
+  display: block;
+  position: relative;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sl-block-preview.is-in-quote {
+  padding-inline-start: calc(var(--sl-quote-depth, 1) * 1.1em);
+  border-inline-start: 2px solid var(--blockquote-border-color, var(--interactive-accent));
+}
+
+.sl-preview-stage.sl-preview-block,
+.sl-preview-stage.sl-preview-block > .sl-preview-viewport {
+  display: block;
+  width: 100%;
+}
+
+.sl-preview-stage.sl-preview-block > .sl-preview-viewport {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.sl-preview-stage.sl-preview-block .sl-preview-canvas {
+  position: relative;
+  display: inline-block;
+  min-width: 100%;
+  padding: 0 4px;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.sl-preview-stage.sl-preview-block .sl-preview-content .MathJax.MathJax,
+.sl-preview-stage.sl-preview-block .sl-preview-content .MathJax.MathJax[display] {
+  margin: 0;
+  padding: 1em 0;
+  overflow: visible;
+}
+
+.sl-preview-content {
+  position: relative;
+  z-index: 1;
+}
+
+.sl-preview-selection-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sl-preview-sel-rect {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 2px;
+  background: var(--text-selection, color-mix(in srgb, var(--interactive-accent) 26%, transparent));
+  pointer-events: none;
+}
+
+.sl-preview-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--sl-caret-w, 1.5px);
+  height: var(--sl-caret-h, 16px);
+  transform: translate3d(var(--sl-caret-x, 0px), var(--sl-caret-y, 0px), 0);
+  background-color: var(--caret-color, var(--interactive-accent));
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  border-radius: 1px;
+  --sl-caret-opacity: 1;
+}
+
+.sl-preview-caret.is-approx {
+  --sl-caret-opacity: 0.42;
+}
+
+.sl-preview-stage.is-focused:not(.has-selection) .sl-preview-caret.is-positioned {
+  opacity: var(--sl-caret-opacity, 1);
+}
+
+.sl-preview-stage.is-focused:not(.has-selection) .sl-preview-caret.is-positioned.sl-caret-blink {
+  animation: sl-visual-caret-blink 1.05s steps(1, end) infinite;
+}
+
+.markdown-source-view.mod-cm6 .cm-editor .sl-native-block-preview-hidden.sl-native-block-preview-hidden {
+  display: none;
 }
 
 .struct-latex-inline-preview-error {
@@ -1479,7 +1599,8 @@ body.struct-latex-is-dragging * {
   overflow-x: auto;
 }
 
-.sl-visual-math .mjx-sl-ph {
+.sl-visual-math .mjx-sl-ph,
+.sl-preview-stage .mjx-sl-ph {
   display: inline-block;
   border: 1px dashed color-mix(in srgb, var(--interactive-accent) 65%, var(--text-muted));
   border-radius: 2px;
@@ -1487,7 +1608,8 @@ body.struct-latex-is-dragging * {
   background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
 }
 
-.sl-visual-math .mjx-sl-raw {
+.sl-visual-math .mjx-sl-raw,
+.sl-preview-stage .mjx-sl-raw {
   color: var(--text-error);
   background: color-mix(in srgb, var(--text-error) 10%, transparent);
   border-radius: 2px;
@@ -1518,7 +1640,7 @@ body.struct-latex-is-dragging * {
 
 @keyframes sl-visual-caret-blink {
   0%, 54% {
-    opacity: 1;
+    opacity: var(--sl-caret-opacity, 1);
   }
   55%, 100% {
     opacity: 0;

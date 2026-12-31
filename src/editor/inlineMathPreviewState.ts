@@ -1,16 +1,31 @@
 import { EditorState, Text } from "@codemirror/state";
 import { convertSourceForMathJaxRender } from "../input/dialectConverter";
-import { InlineMathPreviewAlign, InlineMathPreviewConfig } from "../input/types";
+import {
+  InlineMathPreviewAlign,
+  InlineMathPreviewConfig,
+  SourcePreviewTokenCaretMode,
+} from "../input/types";
 import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
 import { findMathRegion, isExcludedMarkdownRegion, MathRegion } from "./mathRegion";
+
+export interface InlineMathPreviewResolveConfig extends InlineMathPreviewConfig {
+  inlinePreviewCursorEnabled?: boolean;
+  sourcePreviewTokenCaretMode?: SourcePreviewTokenCaretMode;
+  parseAmbiguousBars?: boolean;
+}
 
 export interface InlineMathPreviewTarget {
   blockFrom: number;
   blockTo: number;
+  contentFrom: number;
+  contentTo: number;
   tex: string;
   position: "above" | "below";
   occupyLine: boolean;
   align: InlineMathPreviewAlign;
+  cursorEnabled: boolean;
+  tokenCaretMode: SourcePreviewTokenCaretMode;
+  parseAmbiguousBars: boolean;
 }
 
 export interface PreviewAnchorRect {
@@ -314,7 +329,7 @@ function resolveInlineRegionForSelection(state: EditorState): MathRegion | null 
  */
 export function resolveInlineMathPreviewTarget(
   state: EditorState,
-  config: InlineMathPreviewConfig
+  config: InlineMathPreviewResolveConfig
 ): InlineMathPreviewTarget | null {
   if (config.inlineMathPreview === "off" || state.readOnly) return null;
 
@@ -332,9 +347,14 @@ export function resolveInlineMathPreviewTarget(
   return {
     blockFrom: region.blockFrom,
     blockTo: region.blockTo,
+    contentFrom: region.contentFrom,
+    contentTo: region.contentTo,
     tex,
     position: config.inlineMathPreview,
     occupyLine: config.inlineMathPreviewOccupyLine,
     align: config.inlineMathPreviewAlign,
+    cursorEnabled: config.inlinePreviewCursorEnabled ?? true,
+    tokenCaretMode: config.sourcePreviewTokenCaretMode ?? "dim-boundary",
+    parseAmbiguousBars: config.parseAmbiguousBars ?? true,
   };
 }

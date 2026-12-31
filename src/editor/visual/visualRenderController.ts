@@ -176,6 +176,20 @@ export class VisualRenderController {
     });
   }
 
+  invalidateGeometry(): void {
+    this.geom = null;
+    this.scheduleRelayout("full");
+  }
+
+  cancelPendingRender(): void {
+    this.renderSeq++;
+    this.renderedTex = null;
+    this.renderedDisplay = null;
+    this.geom = null;
+    this.hasSettledOnce = false;
+    this.cancelScheduledRelayout();
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;

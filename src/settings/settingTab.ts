@@ -5,6 +5,7 @@ import { InputRule, PluginSettings } from "../input/types";
 import { DesktopSettingsNavigator } from "./desktopSettingsNavigator";
 import { renderInlineMathPreviewPage } from "./inlineMathPreviewSection";
 import { renderMathNormalizationPage } from "./mathNormalizationSection";
+import { renderSourcePreviewCursorPage } from "./sourcePreviewCursorSection";
 import { cancelActiveDragSort } from "./ruleDragSort";
 import { renderRuleEditorView } from "./ruleEditorView";
 import { cancelActiveKeyRecorder } from "./ruleInlinePanels";
@@ -50,13 +51,17 @@ function formatRuleEditorTitle(type: "text" | "regex" | "js", isNew: boolean, is
 }
 
 function isSpecialSubPage(detail: JumpSubPage | SpecialSubPage | null): detail is SpecialSubPage {
-  return detail === "inlineMathPreview" || detail === "normalization";
+  return (
+    detail === "inlineMathPreview" ||
+    detail === "sourcePreviewCursor" ||
+    detail === "normalization"
+  );
 }
 
 function getSpecialSubPageTitle(detail: SpecialSubPage): string {
-  return detail === "inlineMathPreview"
-    ? t("settings.special.inlineMathPreview.name")
-    : t("settings.special.normalization.section");
+  if (detail === "inlineMathPreview") return t("settings.special.inlineMathPreview.name");
+  if (detail === "sourcePreviewCursor") return t("settings.special.previewCursor.section");
+  return t("settings.special.normalization.section");
 }
 
 export class StructLatexSettingTab extends PluginSettingTab {
@@ -268,6 +273,8 @@ export class StructLatexSettingTab extends PluginSettingTab {
   private renderSpecialDetailBody(container: HTMLElement, detail: SpecialSubPage): void {
     if (detail === "inlineMathPreview") {
       renderInlineMathPreviewPage(container, this.host);
+    } else if (detail === "sourcePreviewCursor") {
+      renderSourcePreviewCursorPage(container, this.host);
     } else {
       renderMathNormalizationPage(container, this.host);
     }

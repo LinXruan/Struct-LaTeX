@@ -264,21 +264,34 @@ export function collectCaretStops(tree: MathTree): CaretStop[] {
   return new CaretStopCollector(tree).collect();
 }
 
-export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
-  if (stops.length === 0) return -1;
+/**
+ * Returns the index of the caret stop exactly matching `relPos` (or whose visual
+ * whitespace/modifier equivalence interval `[rangeFrom, rangeTo]` contains `relPos`),
+ * or `-1` when `relPos` lies strictly inside a syntax token, delimiter, or raw slot.
+ */
+export function findExactCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
   let rangeMatch = -1;
-  let bestIdx = 0;
-  let bestDist = Infinity;
   for (let i = 0; i < stops.length; i++) {
     const stop = stops[i];
     if (stop.offset === relPos) return i;
     const lo = stop.rangeFrom ?? stop.offset;
     const hi = stop.rangeTo ?? stop.offset;
     if (relPos >= lo && relPos <= hi) rangeMatch = i;
-    const dist = Math.abs(stop.offset - relPos);
+  }
+  return rangeMatch;
+}
+
+export function findCaretStopIndex(stops: readonly CaretStop[], relPos: number): number {
+  if (stops.length === 0) return -1;
+  const exact = findExactCaretStopIndex(stops, relPos);
+  if (exact !== -1) return exact;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < stops.length; i++) {
+    const dist = Math.abs(stops[i].offset - relPos);
     if (dist < bestDist) { bestDist = dist; bestIdx = i; }
   }
-  return rangeMatch !== -1 ? rangeMatch : bestIdx;
+  return bestIdx;
 }
 
 export function resolveVisualJumpTarget(

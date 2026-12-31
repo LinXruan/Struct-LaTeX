@@ -1,5 +1,8 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, Rect, repositionTooltips, TooltipView, ViewUpdate } from "@codemirror/view";
+import { MathTree } from "../parser/types";
+import { CaretStop, collectCaretStops } from "../visual/caretModel";
+import { buildAnnotatedRenderTex } from "../visual/renderTexBuilder";
 import {
   computeAboveScrollCompensation,
   computeInlineMathPreviewAnchorRect,
@@ -8,13 +11,8 @@ import {
   InlineMathPreviewTarget,
   isMultiLinePreviewSpan,
 } from "./inlineMathPreviewState";
-import {
-  ensureMathJax,
-  flushFinishRenderMath,
-  getCachedTexDom,
-  isMathJaxLoaded,
-  renderTexToElement,
-} from "./mathJaxCache";
+import { MathPreviewStage } from "./mathPreviewStage";
+import { analyzeMathRegion } from "./mathRegion";
 
 const TOOLTIP_OFFSET_Y = 4;
 const RESERVE_TRAILING_MARGIN = 4;
@@ -44,12 +42,21 @@ interface PendingAboveShiftCheck {
   readonly requiredTopRoomPx: number;
 }
 
-function syncTooltipFontSize(view: EditorView, dom: HTMLElement): void {
+interface CachedInlineAnalysis {
+  readonly key: string;
+  readonly tree: MathTree;
+  readonly stops: readonly CaretStop[];
+  readonly annotatedTex: string | null;
+}
+
+function syncTooltipFontSize(view: EditorView, dom: HTMLElement): boolean {
   const win = view.dom.ownerDocument.defaultView;
   const fontSize = win?.getComputedStyle(view.contentDOM).fontSize;
   if (fontSize && dom.style.fontSize !== fontSize) {
     dom.style.fontSize = fontSize;
+    return true;
   }
+  return false;
 }
 
 function measureVisualLineStart(view: EditorView, pos: number, assoc: 1 | -1): Rect | null {
@@ -91,21 +98,20 @@ function resolveLineHorizontalBounds(
 
 /**
  * Reusable CM6 `TooltipView` controller for inline math live previews.
- * Keeps a stable layered DOM (`tooltip -> content`) across edits and selections,
- * coordinates CSS visual-line space reservation without layout thrashing, and
- * compensates scrollTop from exact measured line shift in `"above"` occupancy mode.
+ * Delegates annotated MathJax rendering, visual caret, and strict complete-object selection
+ * overlays to `MathPreviewStage`, while coordinating visual-line space reservation and
+ * `"above"` scrollTop compensation without layout thrashing.
  */
 export class InlinePreviewTooltipController implements TooltipView {
   readonly dom: HTMLElement;
   readonly offset = { x: 0, y: TOOLTIP_OFFSET_Y };
   readonly resize: boolean;
 
-  private readonly contentEl: HTMLElement;
-  private renderedTex: string | null = null;
+  private readonly stage: MathPreviewStage;
+  private cachedAnalysis: CachedInlineAnalysis | null = null;
   private lastBlockFrom: number | null = null;
   private lastBlockTo: number | null = null;
   private lastAlign: InlineMathPreviewTarget["align"] | null = null;
-  private renderSeq = 0;
   private appliedReservePx = 0;
   private appliedAboveCompensation = 0;
   private lastCompensatedScrollTop: number | null = null;
@@ -121,27 +127,31 @@ export class InlinePreviewTooltipController implements TooltipView {
   ) {
     this.resize = !occupyLine;
     this.dom = createDiv({ cls: "struct-latex-inline-preview-tooltip is-measuring" });
-    this.contentEl = this.dom.createDiv({ cls: "struct-latex-inline-preview-content" });
+    this.stage = new MathPreviewStage(this.dom, {
+      display: false,
+      observeTargets: [this.dom],
+      onLayoutChanged: () => this.scheduleReposition(),
+    });
     syncTooltipFontSize(view, this.dom);
     const initial = this.getTarget(view.state);
     if (initial) {
-      this.syncTarget(initial);
+      this.syncTarget(view.state, initial);
     }
   }
 
   update(update: ViewUpdate): void {
-    if (update.geometryChanged) {
-      syncTooltipFontSize(update.view, this.dom);
+    if (update.geometryChanged && syncTooltipFontSize(update.view, this.dom)) {
+      this.stage.invalidateGeometry();
     }
     const target = this.getTarget(update.state);
     if (target) {
-      this.syncTarget(target);
+      this.syncTarget(update.state, target);
     }
   }
 
   getCoords(): Rect {
     const target = this.getTarget(this.view.state);
-    if (!target || this.renderedTex === null) {
+    if (!target || !this.stage.hasRenderedContent()) {
       this.pendingMeasure = null;
       return OFFSCREEN_RECT;
     }
@@ -210,7 +220,7 @@ export class InlinePreviewTooltipController implements TooltipView {
   positioned(): void {
     const measured = this.pendingMeasure;
     this.pendingMeasure = null;
-    if (this.destroyed || this.renderedTex === null || !measured) return;
+    if (this.destroyed || !this.stage.hasRenderedContent() || !measured) return;
 
     if (!measured.occupyLine) {
       this.clearReserveVars(false);
@@ -218,7 +228,6 @@ export class InlinePreviewTooltipController implements TooltipView {
       return;
     }
 
-    // Step 2 of `"above"` compensation: measure exact line shift after strut applied and pin it.
     if (this.pendingAboveShift && measured.position === "above") {
       const check = this.pendingAboveShift;
       this.pendingAboveShift = null;
@@ -273,7 +282,8 @@ export class InlinePreviewTooltipController implements TooltipView {
 
   destroy(): void {
     this.destroyed = true;
-    this.renderSeq += 1;
+    this.stage.destroy();
+    this.cachedAnalysis = null;
     this.pendingMeasure = null;
     this.pendingAboveShift = null;
     this.clearReserveVars(true);
@@ -312,7 +322,45 @@ export class InlinePreviewTooltipController implements TooltipView {
     });
   }
 
-  private syncTarget(target: InlineMathPreviewTarget): void {
+  private resolveInlineAnalysis(
+    state: EditorState,
+    target: InlineMathPreviewTarget
+  ): CachedInlineAnalysis | null {
+    if (!target.cursorEnabled) {
+      this.cachedAnalysis = null;
+      return null;
+    }
+
+    const docSlice = state.doc.sliceString(target.contentFrom, target.contentTo);
+    const key = `${target.contentFrom}:${target.contentTo}:${target.parseAmbiguousBars ? 1 : 0}:${docSlice}`;
+    if (this.cachedAnalysis?.key === key) {
+      return this.cachedAnalysis;
+    }
+
+    const tree = analyzeMathRegion(
+      state,
+      {
+        blockFrom: target.blockFrom,
+        blockTo: target.blockTo,
+        contentFrom: target.contentFrom,
+        contentTo: target.contentTo,
+        isBlock: false,
+        isClosed: true,
+      },
+      { parseAmbiguousBars: target.parseAmbiguousBars }
+    ).tree;
+    const stops = collectCaretStops(tree);
+    const built = buildAnnotatedRenderTex(tree);
+    this.cachedAnalysis = {
+      key,
+      tree,
+      stops,
+      annotatedTex: built.ok ? built.tex : null,
+    };
+    return this.cachedAnalysis;
+  }
+
+  private syncTarget(state: EditorState, target: InlineMathPreviewTarget): void {
     const switchedFormula = this.lastBlockFrom !== null && this.lastBlockFrom !== target.blockFrom;
     const spanOrAlignChanged =
       switchedFormula ||
@@ -329,55 +377,35 @@ export class InlinePreviewTooltipController implements TooltipView {
     this.lastBlockTo = target.blockTo;
     this.lastAlign = target.align;
 
-    if (this.renderedTex !== target.tex) {
-      this.renderTex(target.tex);
-    } else if (spanOrAlignChanged) {
-      this.scheduleReposition();
-    }
-  }
+    const main = state.selection.main;
+    const selAnchor = main.anchor - target.contentFrom;
+    const selHead = main.head - target.contentFrom;
+    const hasFocus = this.view.hasFocus;
 
-  private renderTex(tex: string): void {
-    const seq = ++this.renderSeq;
-    const apply = (): void => {
-      if (this.destroyed || seq !== this.renderSeq || !this.dom.isConnected) return;
-      this.contentEl.replaceChildren();
-      const res = renderTexToElement(this.contentEl, tex, false);
-      this.renderedTex = tex;
-      if (!res.ok) {
-        this.contentEl.createSpan({
-          cls: "struct-latex-inline-preview-error",
-          text: res.error ?? "",
-        });
-        this.scheduleReposition();
-        return;
-      }
-      if (!res.cached) {
-        void flushFinishRenderMath()
-          .then(() => {
-            if (!this.destroyed && seq === this.renderSeq && this.dom.isConnected) {
-              this.scheduleReposition();
-            }
-          })
-          .catch(() => {});
-      }
-      this.scheduleReposition();
-    };
+    const prevKey = this.cachedAnalysis?.key ?? null;
+    const analysis = this.resolveInlineAnalysis(state, target);
+    const sameAnalysis = analysis !== null && analysis.key === prevKey;
 
-    if (isMathJaxLoaded()) {
-      const cachedNode = getCachedTexDom(tex, false);
-      if (cachedNode) {
-        this.contentEl.replaceChildren(cachedNode);
-        this.renderedTex = tex;
-        this.scheduleReposition();
-        return;
-      }
-      const win = this.view.dom.ownerDocument.defaultView ?? window;
-      win.requestAnimationFrame(apply);
+    if (sameAnalysis && !spanOrAlignChanged) {
+      this.stage.syncSelectionOnly(selAnchor, selHead, hasFocus, target.tokenCaretMode);
       return;
     }
 
-    void ensureMathJax()
-      .then(apply)
-      .catch(() => {});
+    this.stage.sync({
+      tree: analysis?.tree ?? null,
+      stops: analysis?.stops ?? [],
+      annotatedTex: analysis?.annotatedTex ?? null,
+      fallbackTex: target.tex,
+      display: false,
+      showOverlay: target.cursorEnabled,
+      hasFocus,
+      selAnchor,
+      selHead,
+      tokenCaretMode: target.tokenCaretMode,
+    });
+
+    if (spanOrAlignChanged) {
+      this.scheduleReposition();
+    }
   }
 }

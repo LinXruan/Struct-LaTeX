@@ -9,6 +9,7 @@ import {
   MathNormalizationScope,
   OutputDialect,
   PluginSettings,
+  SourcePreviewTokenCaretMode,
 } from "../input/types";
 import { normalizeRainbowColors } from "../parser/rainbowResolver";
 import { StructuralJumpMode } from "../parser/types";
@@ -83,6 +84,7 @@ const LANGUAGE_VALUES: readonly LanguageSetting[] = ["auto", "zh", "en"];
 const DIALECT_VALUES: readonly OutputDialect[] = ["latex", "unicode", "raw"];
 const INLINE_PREVIEW_VALUES: readonly InlineMathPreviewPosition[] = ["above", "below", "off"];
 const INLINE_PREVIEW_ALIGN_VALUES: readonly InlineMathPreviewAlign[] = ["center", "left"];
+const TOKEN_CARET_MODE_VALUES: readonly SourcePreviewTokenCaretMode[] = ["dim-boundary", "hide"];
 const NORMALIZATION_SCOPE_VALUES: readonly MathNormalizationScope[] = ["off", "visual", "all"];
 
 function boolOrDefault(val: unknown, fallback: boolean): boolean {
@@ -160,6 +162,19 @@ export function normalizePluginSettings(loaded: unknown): PluginSettings {
       src.inlineMathPreviewAlign,
       INLINE_PREVIEW_ALIGN_VALUES,
       d.inlineMathPreviewAlign
+    ),
+    inlinePreviewCursorEnabled: boolOrDefault(
+      src.inlinePreviewCursorEnabled,
+      d.inlinePreviewCursorEnabled
+    ),
+    blockPreviewCursorEnabled: boolOrDefault(
+      src.blockPreviewCursorEnabled,
+      d.blockPreviewCursorEnabled
+    ),
+    sourcePreviewTokenCaretMode: enumOrDefault(
+      src.sourcePreviewTokenCaretMode,
+      TOKEN_CARET_MODE_VALUES,
+      d.sourcePreviewTokenCaretMode
     ),
     visualMathEnabled: boolOrDefault(src.visualMathEnabled, d.visualMathEnabled),
     visualMathArrowEntry: boolOrDefault(src.visualMathArrowEntry, d.visualMathArrowEntry),

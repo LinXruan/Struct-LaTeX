@@ -14,6 +14,7 @@ import { validateTriggerRule } from "../../src/input/triggerEngine";
 import { formatMathNormalizationSummary } from "../../src/settings/mathNormalizationSection";
 import { RuleStore } from "../../src/settings/ruleStore";
 import { normalizePluginSettings } from "../../src/settings/settingsNormalizer";
+import { formatSourcePreviewCursorSummary } from "../../src/settings/sourcePreviewCursorSection";
 import {
   InlineDraftRowGuard,
   ListDraftCoordinator,
@@ -508,6 +509,67 @@ describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
         normalizeBracelessScripts: false,
       }),
       "所有模式 · 1/3"
+    );
+  });
+});
+
+describe("Settings Normalizer — Source Preview Cursor & Selection Fields", () => {
+  it("defaults, validates, and formats summaries for inline/block preview cursor settings", () => {
+    const defaults = normalizePluginSettings({});
+    assert.equal(defaults.inlinePreviewCursorEnabled, true);
+    assert.equal(defaults.blockPreviewCursorEnabled, true);
+    assert.equal(defaults.sourcePreviewTokenCaretMode, "dim-boundary");
+
+    const custom = normalizePluginSettings({
+      inlinePreviewCursorEnabled: false,
+      blockPreviewCursorEnabled: true,
+      sourcePreviewTokenCaretMode: "hide",
+    });
+    assert.equal(custom.inlinePreviewCursorEnabled, false);
+    assert.equal(custom.blockPreviewCursorEnabled, true);
+    assert.equal(custom.sourcePreviewTokenCaretMode, "hide");
+
+    const malformed = normalizePluginSettings({
+      inlinePreviewCursorEnabled: "yes",
+      blockPreviewCursorEnabled: 0,
+      sourcePreviewTokenCaretMode: "invalid-mode",
+    });
+    assert.equal(malformed.inlinePreviewCursorEnabled, true);
+    assert.equal(malformed.blockPreviewCursorEnabled, true);
+    assert.equal(malformed.sourcePreviewTokenCaretMode, "dim-boundary");
+
+    setLocale("zh");
+    assert.equal(
+      formatSourcePreviewCursorSummary({
+        inlinePreviewCursorEnabled: true,
+        blockPreviewCursorEnabled: true,
+        sourcePreviewTokenCaretMode: "dim-boundary",
+      }),
+      "行内 + 外显"
+    );
+    assert.equal(
+      formatSourcePreviewCursorSummary({
+        inlinePreviewCursorEnabled: true,
+        blockPreviewCursorEnabled: false,
+        sourcePreviewTokenCaretMode: "dim-boundary",
+      }),
+      "仅行内弹窗"
+    );
+    assert.equal(
+      formatSourcePreviewCursorSummary({
+        inlinePreviewCursorEnabled: false,
+        blockPreviewCursorEnabled: true,
+        sourcePreviewTokenCaretMode: "hide",
+      }),
+      "仅外显公式"
+    );
+    assert.equal(
+      formatSourcePreviewCursorSummary({
+        inlinePreviewCursorEnabled: false,
+        blockPreviewCursorEnabled: false,
+        sourcePreviewTokenCaretMode: "hide",
+      }),
+      "已关闭"
     );
   });
 });

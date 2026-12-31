@@ -6,7 +6,7 @@ import {
   SelectionVisualRect,
 } from "./selectionGeometry";
 
-function syncRectPool(
+export function syncRectPool(
   layer: HTMLElement,
   pool: HTMLElement[],
   className: string,

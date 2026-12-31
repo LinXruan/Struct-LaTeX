@@ -1,6 +1,9 @@
 import { LanguageSetting } from "../i18n/types";
 import { DEFAULT_RAINBOW_BRACKET_COLORS } from "../parser/rainbowResolver";
 import { LatexObject, MathTree, Slot } from "../parser/types";
+import { SourcePreviewTokenCaretMode } from "../visual/sourcePreviewModel";
+
+export type { SourcePreviewTokenCaretMode };
 
 export type RuleType = "text" | "regex" | "js";
 export type RuleScope = "math" | "text" | "any";
@@ -15,6 +18,12 @@ export interface InlineMathPreviewConfig {
   inlineMathPreview: InlineMathPreviewPosition;
   inlineMathPreviewOccupyLine: boolean;
   inlineMathPreviewAlign: InlineMathPreviewAlign;
+}
+
+export interface SourcePreviewCursorConfig {
+  inlinePreviewCursorEnabled: boolean;
+  blockPreviewCursorEnabled: boolean;
+  sourcePreviewTokenCaretMode: SourcePreviewTokenCaretMode;
 }
 
 export interface MathNormalizationConfig {
@@ -95,6 +104,9 @@ export interface PluginSettings {
   inlineMathPreview: InlineMathPreviewPosition;
   inlineMathPreviewOccupyLine: boolean;
   inlineMathPreviewAlign: InlineMathPreviewAlign;
+  inlinePreviewCursorEnabled: boolean;
+  blockPreviewCursorEnabled: boolean;
+  sourcePreviewTokenCaretMode: SourcePreviewTokenCaretMode;
   visualMathEnabled: boolean;
   visualMathArrowEntry: boolean;
   visualMathDisableSmartJumpTriggers: boolean;
@@ -125,6 +137,9 @@ export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = {
   inlineMathPreview: "below",
   inlineMathPreviewOccupyLine: true,
   inlineMathPreviewAlign: "center",
+  inlinePreviewCursorEnabled: true,
+  blockPreviewCursorEnabled: true,
+  sourcePreviewTokenCaretMode: "dim-boundary",
   visualMathEnabled: true,
   visualMathArrowEntry: true,
   visualMathDisableSmartJumpTriggers: false,

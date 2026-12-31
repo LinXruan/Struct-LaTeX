@@ -9,10 +9,10 @@ import {
   ViewUpdate,
 } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
-import { InlineMathPreviewConfig } from "../input/types";
 import { didSyntaxTreeChange } from "./editorRefresh";
 import {
   classifyInlinePreviewTransition,
+  InlineMathPreviewResolveConfig,
   InlineMathPreviewTarget,
   resolveInlineMathPreviewTarget,
   resolveInlinePreviewStrutRange,
@@ -28,7 +28,7 @@ const STRUT_BELOW_MARK = Decoration.mark({ class: "struct-latex-inline-preview-s
 const STRUT_ABOVE_MARK = Decoration.mark({ class: "struct-latex-inline-preview-strut-above" });
 
 export interface InlineMathPreviewOptions {
-  getConfig: () => InlineMathPreviewConfig;
+  getConfig: () => InlineMathPreviewResolveConfig;
 }
 
 interface PreviewTooltip extends Tooltip {
@@ -49,10 +49,15 @@ function targetsEqual(a: InlineMathPreviewTarget, b: InlineMathPreviewTarget): b
   return (
     a.blockFrom === b.blockFrom &&
     a.blockTo === b.blockTo &&
+    a.contentFrom === b.contentFrom &&
+    a.contentTo === b.contentTo &&
     a.tex === b.tex &&
     a.position === b.position &&
     a.occupyLine === b.occupyLine &&
-    a.align === b.align
+    a.align === b.align &&
+    a.cursorEnabled === b.cursorEnabled &&
+    a.tokenCaretMode === b.tokenCaretMode &&
+    a.parseAmbiguousBars === b.parseAmbiguousBars
   );
 }
 

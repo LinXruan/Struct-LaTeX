@@ -135,7 +135,7 @@ function collectSlotTreeMarkers(
   }
 }
 
-function collectUnitMarkerGroups(
+export function collectUnitMarkerGroups(
   objects: readonly LatexObject[],
   ctx: VisualSlotContext,
   inTextMode: boolean,

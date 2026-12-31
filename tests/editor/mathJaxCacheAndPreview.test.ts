@@ -494,19 +494,21 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
 });
 
 describe("Scoped refresh effects & serialized save queue [4.11]", () => {
-  it("dispatches only requested refresh scopes and defaults to all four when omitted", () => {
+  it("dispatches only requested refresh scopes and defaults to all scopes when omitted", () => {
     const oddBars = StateEffect.define<null>();
     const rainbowBrackets = StateEffect.define<null>();
     const inlineMathPreview = StateEffect.define<null>();
+    const blockMathPreview = StateEffect.define<null>();
     const visualMath = StateEffect.define<null>();
 
-    const map = { oddBars, rainbowBrackets, inlineMathPreview, visualMath };
+    const map = { oddBars, rainbowBrackets, inlineMathPreview, blockMathPreview, visualMath };
 
     const all = buildScopedRefreshEffects(map);
     assert.equal(all.length, ALL_EDITOR_REFRESH_SCOPES.length);
     assert.ok(all.some((e) => e.is(oddBars)));
     assert.ok(all.some((e) => e.is(rainbowBrackets)));
     assert.ok(all.some((e) => e.is(inlineMathPreview)));
+    assert.ok(all.some((e) => e.is(blockMathPreview)));
     assert.ok(all.some((e) => e.is(visualMath)));
 
     const rainbowOnly = buildScopedRefreshEffects(map, ["rainbowBrackets"]);

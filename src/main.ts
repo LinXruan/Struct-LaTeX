@@ -4,6 +4,10 @@ import * as obsidianApi from "obsidian";
 import { Command, Notice, Platform, Plugin, Scope, moment } from "obsidian";
 import { createAutoParenSizeExtension } from "./editor/autoDelim";
 import {
+  createBlockMathPreviewExtension,
+  refreshBlockMathPreviewEffect,
+} from "./editor/blockMathPreview";
+import {
   buildScopedRefreshEffects,
   createLiveEditorViewRegistry,
   createSerialAsyncQueue,
@@ -67,6 +71,7 @@ const REFRESH_EFFECT_BY_SCOPE: Readonly<Record<EditorRefreshScope, StateEffectTy
   oddBars: refreshOddBarsEffect,
   rainbowBrackets: refreshRainbowBracketsEffect,
   inlineMathPreview: refreshInlineMathPreviewEffect,
+  blockMathPreview: refreshBlockMathPreviewEffect,
   visualMath: refreshVisualMathEffect,
 };
 
@@ -242,6 +247,9 @@ export default class StructLatexPlugin extends Plugin {
         getParseAmbiguousBars: () => this.settings.parseAmbiguousBars,
       }),
       createInlineMathPreviewExtension({
+        getConfig: () => this.settings,
+      }),
+      createBlockMathPreviewExtension({
         getConfig: () => this.settings,
       })
     );

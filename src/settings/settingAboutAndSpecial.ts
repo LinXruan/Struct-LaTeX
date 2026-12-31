@@ -6,11 +6,12 @@ import { renderMathNormalizationNavRow } from "./mathNormalizationSection";
 import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
+import { renderSourcePreviewCursorNavRow } from "./sourcePreviewCursorSection";
 
-export type SpecialSubPage = "inlineMathPreview" | "normalization";
+export type SpecialSubPage = "inlineMathPreview" | "sourcePreviewCursor" | "normalization";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "195";
+export const BUILD_TAG = "196";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
@@ -77,7 +78,13 @@ export function renderSpecialSettingsPage(
       toggle.setValue(host.settings.parseAmbiguousBars).onChange(async (v) => {
         host.settings.parseAmbiguousBars = v;
         await host.saveSettings();
-        host.onSpecialSettingsChanged?.(["oddBars", "rainbowBrackets", "visualMath"]);
+        host.onSpecialSettingsChanged?.([
+          "oddBars",
+          "rainbowBrackets",
+          "visualMath",
+          "inlineMathPreview",
+          "blockMathPreview",
+        ]);
       })
     );
 
@@ -100,6 +107,7 @@ export function renderSpecialSettingsPage(
   if (onOpenDetail) {
     const navCard = createSettingCard(parent);
     renderInlineMathPreviewNavRow(navCard, host, () => onOpenDetail("inlineMathPreview"));
+    renderSourcePreviewCursorNavRow(navCard, host, () => onOpenDetail("sourcePreviewCursor"));
     renderMathNormalizationNavRow(navCard, host, () => onOpenDetail("normalization"));
   }
   renderRainbowBracketsSection(parent, host);

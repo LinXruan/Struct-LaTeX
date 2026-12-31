@@ -219,6 +219,9 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreview, "below");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewOccupyLine, true);
     assert.equal(DEFAULT_PLUGIN_SETTINGS.inlineMathPreviewAlign, "center");
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.inlinePreviewCursorEnabled, true);
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.blockPreviewCursorEnabled, true);
+    assert.equal(DEFAULT_PLUGIN_SETTINGS.sourcePreviewTokenCaretMode, "dim-boundary");
     assert.equal(DEFAULT_PLUGIN_SETTINGS.rainbowBracketsEnabled, true);
     assert.equal(
       DEFAULT_PLUGIN_SETTINGS.rainbowBracketColors,
