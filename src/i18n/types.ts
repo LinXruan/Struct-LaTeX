@@ -114,9 +114,12 @@ export interface I18nMessages {
   "settings.special.previewCursor.tokenCaret.hide": string;
   "settings.special.normalization.section": string;
   "settings.special.normalization.navDesc": string;
+  "settings.special.normalization.autoSection": string;
   "settings.special.normalization.rulesSection": string;
+  "settings.special.normalization.parsingSection": string;
   "settings.special.normalization.summaryVisual": string;
   "settings.special.normalization.summaryAll": string;
+  "settings.special.normalization.summaryBarsOnly": string;
   "settings.special.normalization.scope.name": string;
   "settings.special.normalization.scope.desc": string;
   "settings.special.normalization.scope.visual": string;
@@ -128,6 +131,13 @@ export interface I18nMessages {
   "settings.special.normalization.inlineOuterSpaces.desc": string;
   "settings.special.normalization.bracelessScripts.name": string;
   "settings.special.normalization.bracelessScripts.desc": string;
+  "settings.special.brackets.section": string;
+  "settings.special.brackets.navDesc": string;
+  "settings.special.brackets.behaviorSection": string;
+  "settings.special.brackets.summaryBothRainbow": string;
+  "settings.special.brackets.summaryShrinkRainbow": string;
+  "settings.special.brackets.summaryExpandRainbow": string;
+  "settings.special.brackets.summaryRainbowOnly": string;
   "settings.special.rainbow.section": string;
   "settings.special.rainbow.enable.name": string;
   "settings.special.rainbow.enable.desc": string;

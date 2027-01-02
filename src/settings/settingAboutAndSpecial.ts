@@ -1,17 +1,20 @@
 import { Notice, PluginManifest, Setting } from "obsidian";
 import { t } from "../i18n";
-import { AutoSizeParensMode } from "../input/types";
+import { renderBracketSettingsNavRow } from "./bracketSettingsSection";
 import { renderInlineMathPreviewNavRow } from "./inlineMathPreviewSection";
 import { renderMathNormalizationNavRow } from "./mathNormalizationSection";
-import { renderRainbowBracketsSection } from "./rainbowColorSection";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard } from "./settingNavComponents";
 import { renderSourcePreviewCursorNavRow } from "./sourcePreviewCursorSection";
 
-export type SpecialSubPage = "inlineMathPreview" | "sourcePreviewCursor" | "normalization";
+export type SpecialSubPage =
+  | "inlineMathPreview"
+  | "sourcePreviewCursor"
+  | "normalization"
+  | "brackets";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "204";
+export const BUILD_TAG = "205";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 
@@ -62,55 +65,18 @@ const LOGO_PATHS: readonly LogoPathDef[] = [
 ];
 
 /**
- * Renders special global parser/editor toggles inside grouped cards.
+ * Renders the Special Settings navigation hub card linking to dedicated sub-pages.
  */
 export function renderSpecialSettingsPage(
   parent: HTMLElement,
   host: GeneralSettingsHost,
-  onOpenDetail?: (detail: SpecialSubPage) => void
+  onOpenDetail: (detail: SpecialSubPage) => void
 ): void {
-  const card = createSettingCard(parent);
-
-  new Setting(card)
-    .setName(t("settings.special.parseAmbiguousBars.name"))
-    .setDesc(t("settings.special.parseAmbiguousBars.desc"))
-    .addToggle((toggle) =>
-      toggle.setValue(host.settings.parseAmbiguousBars).onChange(async (v) => {
-        host.settings.parseAmbiguousBars = v;
-        await host.saveSettings();
-        host.onSpecialSettingsChanged?.([
-          "oddBars",
-          "rainbowBrackets",
-          "visualMath",
-          "inlineMathPreview",
-          "blockMathPreview",
-        ]);
-      })
-    );
-
-  new Setting(card)
-    .setName(t("settings.special.autoSizeParens.name"))
-    .setDesc(t("settings.special.autoSizeParens.desc"))
-    .addDropdown((dd) =>
-      dd
-        .addOption("both", t("settings.special.autoSizeParens.both"))
-        .addOption("shrink", t("settings.special.autoSizeParens.shrink"))
-        .addOption("expand", t("settings.special.autoSizeParens.expand"))
-        .addOption("off", t("settings.special.autoSizeParens.off"))
-        .setValue(host.settings.autoSizeParens)
-        .onChange(async (v) => {
-          host.settings.autoSizeParens = v as AutoSizeParensMode;
-          await host.saveSettings();
-        })
-    );
-
-  if (onOpenDetail) {
-    const navCard = createSettingCard(parent);
-    renderInlineMathPreviewNavRow(navCard, host, () => onOpenDetail("inlineMathPreview"));
-    renderSourcePreviewCursorNavRow(navCard, host, () => onOpenDetail("sourcePreviewCursor"));
-    renderMathNormalizationNavRow(navCard, host, () => onOpenDetail("normalization"));
-  }
-  renderRainbowBracketsSection(parent, host);
+  const navCard = createSettingCard(parent);
+  renderInlineMathPreviewNavRow(navCard, host, () => onOpenDetail("inlineMathPreview"));
+  renderSourcePreviewCursorNavRow(navCard, host, () => onOpenDetail("sourcePreviewCursor"));
+  renderMathNormalizationNavRow(navCard, host, () => onOpenDetail("normalization"));
+  renderBracketSettingsNavRow(navCard, host, () => onOpenDetail("brackets"));
 }
 
 /**

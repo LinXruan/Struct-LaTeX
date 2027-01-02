@@ -33,6 +33,15 @@ export interface MathNormalizationConfig {
   normalizeBracelessScripts: boolean;
 }
 
+export interface MathNormalizationPageSummaryConfig extends MathNormalizationConfig {
+  parseAmbiguousBars: boolean;
+}
+
+export interface BracketSettingsConfig {
+  autoSizeParens: AutoSizeParensMode;
+  rainbowBracketsEnabled: boolean;
+}
+
 export interface RuleGuardOptions {
   /** Disallow triggering when immediately preceded by an ASCII letter `[a-zA-Z]` */
   wordBoundary?: boolean;

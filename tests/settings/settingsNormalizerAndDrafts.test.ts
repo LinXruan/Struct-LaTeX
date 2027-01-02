@@ -11,6 +11,7 @@ import { TriggerRule } from "../../src/input/triggerTypes";
 import { DEFAULT_PLUGIN_SETTINGS, InputRule, RulesFileData } from "../../src/input/types";
 import { validateRule } from "../../src/input/validation";
 import { validateTriggerRule } from "../../src/input/triggerEngine";
+import { formatBracketSettingsSummary } from "../../src/settings/bracketSettingsSection";
 import { formatMathNormalizationSummary } from "../../src/settings/mathNormalizationSection";
 import { RuleStore } from "../../src/settings/ruleStore";
 import { normalizePluginSettings } from "../../src/settings/settingsNormalizer";
@@ -481,7 +482,7 @@ describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
     assert.equal(malformed.normalizeBracelessScripts, true);
   });
 
-  it("formats concise normalization summaries across off / visual / all scopes", () => {
+  it("formats concise normalization & canonical parsing summaries across off / visual / all scopes and bar parsing", () => {
     setLocale("zh");
     assert.equal(
       formatMathNormalizationSummary({
@@ -489,8 +490,19 @@ describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
         normalizeBlockMathNewlines: true,
         normalizeInlineMathOuterSpaces: true,
         normalizeBracelessScripts: true,
+        parseAmbiguousBars: false,
       }),
       "已关闭"
+    );
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "off",
+        normalizeBlockMathNewlines: true,
+        normalizeInlineMathOuterSpaces: true,
+        normalizeBracelessScripts: true,
+        parseAmbiguousBars: true,
+      }),
+      "仅双竖线解析"
     );
     assert.equal(
       formatMathNormalizationSummary({
@@ -498,6 +510,7 @@ describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
         normalizeBlockMathNewlines: true,
         normalizeInlineMathOuterSpaces: false,
         normalizeBracelessScripts: false,
+        parseAmbiguousBars: true,
       }),
       "仅所见即所得 · 2/3"
     );
@@ -507,9 +520,98 @@ describe("Settings Normalizer — Math Auto-Normalization Fields", () => {
         normalizeBlockMathNewlines: true,
         normalizeInlineMathOuterSpaces: false,
         normalizeBracelessScripts: false,
+        parseAmbiguousBars: false,
       }),
       "所有模式 · 1/3"
     );
+
+    setLocale("en");
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "off",
+        normalizeBlockMathNewlines: false,
+        normalizeInlineMathOuterSpaces: false,
+        normalizeBracelessScripts: false,
+        parseAmbiguousBars: true,
+      }),
+      "Bars only"
+    );
+    assert.equal(
+      formatMathNormalizationSummary({
+        mathNormalizationScope: "off",
+        normalizeBlockMathNewlines: false,
+        normalizeInlineMathOuterSpaces: false,
+        normalizeBracelessScripts: false,
+        parseAmbiguousBars: false,
+      }),
+      "Off"
+    );
+    setLocale("zh");
+  });
+});
+
+describe("Settings Normalizer — Bracket Behavior & Appearance Summary", () => {
+  it("formats concise summaries across all auto-size and rainbow combinations in zh and en", () => {
+    setLocale("zh");
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "both", rainbowBracketsEnabled: true }),
+      "自动伸缩 · 彩虹"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "shrink", rainbowBracketsEnabled: true }),
+      "仅缩小 · 彩虹"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "expand", rainbowBracketsEnabled: true }),
+      "仅放大 · 彩虹"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "both", rainbowBracketsEnabled: false }),
+      "自动伸缩"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "shrink", rainbowBracketsEnabled: false }),
+      "仅自动缩小"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "expand", rainbowBracketsEnabled: false }),
+      "仅自动放大"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "off", rainbowBracketsEnabled: true }),
+      "仅彩虹括号"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "off", rainbowBracketsEnabled: false }),
+      "已关闭"
+    );
+
+    setLocale("en");
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "both", rainbowBracketsEnabled: true }),
+      "Scale · Rainbow"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "shrink", rainbowBracketsEnabled: true }),
+      "Shrink · Rainbow"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "expand", rainbowBracketsEnabled: true }),
+      "Expand · Rainbow"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "both", rainbowBracketsEnabled: false }),
+      "Auto-scale"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "off", rainbowBracketsEnabled: true }),
+      "Rainbow only"
+    );
+    assert.equal(
+      formatBracketSettingsSummary({ autoSizeParens: "off", rainbowBracketsEnabled: false }),
+      "Off"
+    );
+    setLocale("zh");
   });
 });
 

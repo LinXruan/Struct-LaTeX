@@ -3,6 +3,7 @@ import { Locale, t } from "../i18n";
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { InputRule, PluginSettings } from "../input/types";
 import { DesktopSettingsNavigator } from "./desktopSettingsNavigator";
+import { renderBracketSettingsPage } from "./bracketSettingsSection";
 import { renderInlineMathPreviewPage } from "./inlineMathPreviewSection";
 import { renderMathNormalizationPage } from "./mathNormalizationSection";
 import { renderSourcePreviewCursorPage } from "./sourcePreviewCursorSection";
@@ -54,14 +55,16 @@ function isSpecialSubPage(detail: JumpSubPage | SpecialSubPage | null): detail i
   return (
     detail === "inlineMathPreview" ||
     detail === "sourcePreviewCursor" ||
-    detail === "normalization"
+    detail === "normalization" ||
+    detail === "brackets"
   );
 }
 
 function getSpecialSubPageTitle(detail: SpecialSubPage): string {
   if (detail === "inlineMathPreview") return t("settings.special.inlineMathPreview.name");
   if (detail === "sourcePreviewCursor") return t("settings.special.previewCursor.section");
-  return t("settings.special.normalization.section");
+  if (detail === "normalization") return t("settings.special.normalization.section");
+  return t("settings.special.brackets.section");
 }
 
 export class StructLatexSettingTab extends PluginSettingTab {
@@ -275,8 +278,10 @@ export class StructLatexSettingTab extends PluginSettingTab {
       renderInlineMathPreviewPage(container, this.host);
     } else if (detail === "sourcePreviewCursor") {
       renderSourcePreviewCursorPage(container, this.host);
-    } else {
+    } else if (detail === "normalization") {
       renderMathNormalizationPage(container, this.host);
+    } else {
+      renderBracketSettingsPage(container, this.host);
     }
   }
 

@@ -1,15 +1,24 @@
 import { Setting, ToggleComponent } from "obsidian";
 import { t } from "../i18n";
-import { MathNormalizationConfig, MathNormalizationScope } from "../input/types";
+import {
+  MathNormalizationPageSummaryConfig,
+  MathNormalizationScope,
+} from "../input/types";
 import { GeneralSettingsHost } from "./settingGeneralSection";
 import { createSettingCard, renderNavRow } from "./settingNavComponents";
 
 /**
- * Formats a concise status summary for the Math Auto-Normalization navigation row.
+ * Formats a concise status summary for the Normalization & Canonical Parsing navigation row.
  */
-export function formatMathNormalizationSummary(config: MathNormalizationConfig): string {
+export function formatMathNormalizationSummary(
+  config: MathNormalizationPageSummaryConfig
+): string {
   const scope = config.mathNormalizationScope;
-  if (scope === "off") return t("settings.nav.summaryOff");
+  if (scope === "off") {
+    return config.parseAmbiguousBars
+      ? t("settings.special.normalization.summaryBarsOnly")
+      : t("settings.nav.summaryOff");
+  }
 
   const bracelessActive = scope === "visual" ? true : config.normalizeBracelessScripts;
   const count =
@@ -23,33 +32,38 @@ export function formatMathNormalizationSummary(config: MathNormalizationConfig):
 }
 
 /**
- * Renders the clickable entry row inside a Special Settings navigation card that navigates
- * into the dedicated Math Auto-Normalization sub-page.
+ * Renders the clickable entry row inside the Special Settings navigation card that navigates
+ * into the dedicated Normalization & Canonical Parsing sub-page.
  */
 export function renderMathNormalizationNavRow(
   card: HTMLElement,
   host: GeneralSettingsHost,
   onOpen: () => void
 ): void {
+  const anyEnabled =
+    host.settings.mathNormalizationScope !== "off" || host.settings.parseAmbiguousBars;
   renderNavRow(card, {
     icon: "wand-2",
     title: t("settings.special.normalization.section"),
     desc: t("settings.special.normalization.navDesc"),
     summary: formatMathNormalizationSummary(host.settings),
-    statusDot: host.settings.mathNormalizationScope === "off" ? "off" : "on",
+    statusDot: anyEnabled ? "on" : "off",
     onClick: onOpen,
   });
 }
 
 /**
- * Renders the dedicated Math Auto-Normalization sub-page with a scope card and a
- * collapsible per-rule card matching the Visual Math sub-page layout.
+ * Renders the dedicated Normalization & Canonical Parsing sub-page with an auto-normalization
+ * scope card, a collapsible per-rule card, and a persistent canonical parsing card.
  */
 export function renderMathNormalizationPage(
   parent: HTMLElement,
   host: GeneralSettingsHost
 ): void {
-  const scopeCard = createSettingCard(parent);
+  const scopeCard = createSettingCard(
+    parent,
+    t("settings.special.normalization.autoSection")
+  );
   const rulesWrap = parent.createDiv({
     cls: host.settings.mathNormalizationScope === "off" ? "struct-latex-hidden" : "",
   });
@@ -118,4 +132,26 @@ export function renderMathNormalizationPage(
     });
 
   syncScopeUi(host.settings.mathNormalizationScope);
+
+  const parsingCard = createSettingCard(
+    parent,
+    t("settings.special.normalization.parsingSection")
+  );
+
+  new Setting(parsingCard)
+    .setName(t("settings.special.parseAmbiguousBars.name"))
+    .setDesc(t("settings.special.parseAmbiguousBars.desc"))
+    .addToggle((toggle) =>
+      toggle.setValue(host.settings.parseAmbiguousBars).onChange(async (v) => {
+        host.settings.parseAmbiguousBars = v;
+        await host.saveSettings();
+        host.onSpecialSettingsChanged?.([
+          "oddBars",
+          "rainbowBrackets",
+          "visualMath",
+          "inlineMathPreview",
+          "blockMathPreview",
+        ]);
+      })
+    );
 }

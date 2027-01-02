@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import type { App } from "obsidian";
-import { JsInputRule, RulePreviewResult, TextInputRule } from "../../src/input/types";
+import { setLocale } from "../../src/i18n";
+import {
+  DEFAULT_PLUGIN_SETTINGS,
+  JsInputRule,
+  PluginSettings,
+  RulePreviewResult,
+  TextInputRule,
+} from "../../src/input/types";
+import { renderBracketSettingsPage } from "../../src/settings/bracketSettingsSection";
+import { renderMathNormalizationPage } from "../../src/settings/mathNormalizationSection";
 import { LazyMathPreviewManager } from "../../src/settings/mathPreview";
 import {
   createAsyncActionRunner,
@@ -11,6 +20,12 @@ import {
 } from "../../src/settings/ruleActionModals";
 import { renderRuleEditorView } from "../../src/settings/ruleEditorView";
 import {
+  renderSpecialSettingsPage,
+  SpecialSubPage,
+} from "../../src/settings/settingAboutAndSpecial";
+import {
+  EditorRefreshScope,
+  GeneralSettingsHost,
   renderKeybindFeaturePage,
   resolveKeybindCommit,
   validateKeybindDraft,
@@ -34,6 +49,7 @@ interface FakeDomElement {
   tag: string;
   classes: Set<string>;
   attrs: Map<string, string>;
+  style: { props: Map<string, string>; setProperty: (name: string, val: string) => void };
   children: FakeDomElement[];
   listeners: Map<string, Listener[]>;
   textContent: string;
@@ -54,8 +70,10 @@ interface FakeDomElement {
   empty: () => void;
   addClass: (cls: string) => void;
   removeClass: (cls: string) => void;
+  toggleClass: (cls: string, force: boolean) => void;
   hasClass: (cls: string) => boolean;
   setText: (text: string) => void;
+  appendText: (text: string) => void;
   setAttr: (name: string, val: string) => void;
   addEventListener: (type: string, fn: Listener) => void;
   removeEventListener: (type: string, fn: Listener) => void;
@@ -127,6 +145,7 @@ function createFakeEl(tag: string, win: FakeWindow, spec?: FakeElSpec): FakeDomE
       .filter(Boolean)
   );
   const attrs = new Map<string, string>();
+  const styleProps = new Map<string, string>();
   const children: FakeDomElement[] = [];
   const listeners = new Map<string, Listener[]>();
 
@@ -134,6 +153,12 @@ function createFakeEl(tag: string, win: FakeWindow, spec?: FakeElSpec): FakeDomE
     tag,
     classes,
     attrs,
+    style: {
+      props: styleProps,
+      setProperty(name: string, val: string) {
+        styleProps.set(name, val);
+      },
+    },
     children,
     listeners,
     textContent: spec?.text ?? "",
@@ -178,11 +203,18 @@ function createFakeEl(tag: string, win: FakeWindow, spec?: FakeElSpec): FakeDomE
     removeClass(cls: string) {
       for (const token of cls.split(/\s+/).filter(Boolean)) classes.delete(token);
     },
+    toggleClass(cls: string, force: boolean) {
+      if (force) el.addClass(cls);
+      else el.removeClass(cls);
+    },
     hasClass(cls: string) {
       return classes.has(cls);
     },
     setText(text: string) {
       el.textContent = text;
+    },
+    appendText(text: string) {
+      el.textContent += text;
     },
     setAttr(name: string, val: string) {
       attrs.set(name, val);
@@ -231,6 +263,7 @@ interface StubGlobals {
   window?: unknown;
   IntersectionObserver?: unknown;
   __STRUCT_LATEX_ON_NOTICE__?: (msg: string) => void;
+  __STRUCT_LATEX_CREATE_SETTING__?: (containerEl: FakeDomElement) => unknown;
   __STRUCT_LATEX_CREATE_MODAL_ELS__?: () => {
     modalEl: FakeDomElement;
     titleEl: FakeDomElement;
@@ -792,5 +825,264 @@ describe("[6.12] scripts/run-tests.mjs — relative bundle paths & isolated run 
       encoding: "utf8",
     });
     assert.equal(res.status, 0, res.stderr || res.stdout);
+  });
+});
+
+describe("[PLAN 120] Special Settings Hub — Normalization & Canonical Parsing + Bracket Behavior & Appearance", () => {
+  interface CapturedSetting {
+    name: string;
+    disabled: boolean;
+    settingEl: FakeDomElement;
+    dropdown?: {
+      value: string;
+      options: string[];
+      onChange?: (val: string) => Promise<void> | void;
+    };
+    toggle?: {
+      value: boolean;
+      disabled: boolean;
+      onChange?: (val: boolean) => Promise<void> | void;
+    };
+  }
+
+  function createSettingRecorder() {
+    const records: CapturedSetting[] = [];
+    const factory = (containerEl: FakeDomElement) => {
+      const settingEl = containerEl.createDiv({ cls: "setting-item" });
+      const controlEl = settingEl.createDiv({ cls: "setting-item-control" });
+      const rec: CapturedSetting = { name: "", disabled: false, settingEl };
+      records.push(rec);
+      const stub = {
+        settingEl,
+        controlEl,
+        setName(name: string) {
+          rec.name = name;
+          return stub;
+        },
+        setDesc() {
+          return stub;
+        },
+        setClass() {
+          return stub;
+        },
+        setDisabled(d: boolean) {
+          rec.disabled = d;
+          return stub;
+        },
+        addDropdown(cb: (dd: unknown) => void) {
+          const ddState: NonNullable<CapturedSetting["dropdown"]> = {
+            value: "",
+            options: [],
+            onChange: undefined,
+          };
+          rec.dropdown = ddState;
+          const dd = {
+            addOption(key: string) {
+              ddState.options.push(key);
+              return dd;
+            },
+            setValue(v: string) {
+              ddState.value = v;
+              return dd;
+            },
+            onChange(fn: (v: string) => Promise<void> | void) {
+              ddState.onChange = fn;
+              return dd;
+            },
+          };
+          cb(dd);
+          return stub;
+        },
+        addToggle(cb: (tg: unknown) => void) {
+          const tgState: NonNullable<CapturedSetting["toggle"]> = {
+            value: false,
+            disabled: false,
+            onChange: undefined,
+          };
+          rec.toggle = tgState;
+          const tg = {
+            setValue(v: boolean) {
+              tgState.value = v;
+              return tg;
+            },
+            setDisabled(d: boolean) {
+              tgState.disabled = d;
+              return tg;
+            },
+            onChange(fn: (v: boolean) => Promise<void> | void) {
+              tgState.onChange = fn;
+              return tg;
+            },
+          };
+          cb(tg);
+          return stub;
+        },
+      };
+      return stub;
+    };
+    return { records, factory };
+  }
+
+  function createSettingsHost(overrides: Partial<PluginSettings> = {}) {
+    let saves = 0;
+    const refreshCalls: Array<readonly EditorRefreshScope[] | undefined> = [];
+    const settings: PluginSettings = { ...DEFAULT_PLUGIN_SETTINGS, ...overrides };
+    const host: GeneralSettingsHost = {
+      app: {} as App,
+      settings,
+      async saveSettings() {
+        saves++;
+      },
+      syncLocale() {},
+      onSpecialSettingsChanged(scopes) {
+        refreshCalls.push(scopes);
+      },
+    };
+    return {
+      host,
+      getSaves: () => saves,
+      refreshCalls,
+    };
+  }
+
+  it("renders Special Settings as a pure 4-row navigation hub routing to all 4 sub-pages", () => {
+    setLocale("zh");
+    const fakeWin = createFakeWindow();
+    const root = createFakeEl("div", fakeWin);
+    const { host } = createSettingsHost({
+      mathNormalizationScope: "off",
+      parseAmbiguousBars: true,
+      autoSizeParens: "both",
+      rainbowBracketsEnabled: true,
+    });
+    const opened: SpecialSubPage[] = [];
+
+    renderSpecialSettingsPage(root as unknown as HTMLElement, host, (detail) => opened.push(detail));
+
+    const cards = root.findAll((el) => el.hasClass("struct-latex-card"));
+    const rows = root.findAll((el) => el.hasClass("struct-latex-nav-row"));
+    const directSettings = root.findAll((el) => el.hasClass("setting-item"));
+    const rainbowConfig = root.findAll((el) => el.hasClass("struct-latex-rainbow-config"));
+
+    assert.equal(cards.length, 1);
+    assert.equal(rows.length, 4);
+    assert.equal(directSettings.length, 0);
+    assert.equal(rainbowConfig.length, 0);
+
+    const titles = rows.map(
+      (r) => r.findAll((el) => el.hasClass("struct-latex-nav-title"))[0]?.textContent
+    );
+    assert.deepEqual(titles, [
+      "行内公式实时渲染弹窗",
+      "源码预览光标与选区",
+      "规范化与规范解析",
+      "括号行为与外观",
+    ]);
+
+    const normSummary = rows[2].findAll((el) => el.hasClass("struct-latex-nav-summary"))[0];
+    const normDot = rows[2].findAll((el) => el.hasClass("struct-latex-status-dot"))[0];
+    assert.equal(normSummary.textContent, "仅双竖线解析");
+    assert.equal(normDot.hasClass("is-on"), true);
+
+    const bracketSummary = rows[3].findAll((el) => el.hasClass("struct-latex-nav-summary"))[0];
+    const bracketDot = rows[3].findAll((el) => el.hasClass("struct-latex-status-dot"))[0];
+    assert.equal(bracketSummary.textContent, "自动伸缩 · 彩虹");
+    assert.equal(bracketDot.hasClass("is-on"), true);
+
+    for (const row of rows) row.dispatch("click");
+    assert.deepEqual(opened, [
+      "inlineMathPreview",
+      "sourcePreviewCursor",
+      "normalization",
+      "brackets",
+    ]);
+  });
+
+  it("keeps Ambiguous Bar Pairing visible and active in Normalization & Canonical Parsing even when auto-normalization is off", async () => {
+    setLocale("zh");
+    const fakeWin = createFakeWindow();
+    const root = createFakeEl("div", fakeWin);
+    const { host, getSaves, refreshCalls } = createSettingsHost({
+      mathNormalizationScope: "visual",
+      parseAmbiguousBars: true,
+    });
+    const { records, factory } = createSettingRecorder();
+
+    await withFakeGlobals(
+      { window: fakeWin, __STRUCT_LATEX_CREATE_SETTING__: factory },
+      async () => {
+        renderMathNormalizationPage(root as unknown as HTMLElement, host);
+
+        const labels = root
+          .findAll((el) => el.hasClass("struct-latex-section-label"))
+          .map((el) => el.textContent);
+        assert.deepEqual(labels, ["自动规范化", "规范化条目", "规范解析"]);
+
+        const scopeRec = records.find((r) => r.name === "进入公式时自动规范化");
+        const barsRec = records.find((r) => r.name === "双竖线括号解析");
+        assert.ok(scopeRec?.dropdown && barsRec?.toggle);
+        assert.equal(barsRec.toggle.value, true);
+
+        // Turning auto-normalization off hides the 3 normalization rules but keeps canonical parsing visible
+        await scopeRec.dropdown.onChange?.("off");
+        assert.equal(host.settings.mathNormalizationScope, "off");
+
+        const rulesCardWrap = root.children.find(
+          (el) => el.tag === "div" && !el.hasClass("struct-latex-card") && !el.hasClass("struct-latex-section-label")
+        );
+        assert.ok(rulesCardWrap);
+        assert.equal(rulesCardWrap.hasClass("struct-latex-hidden"), true);
+        assert.equal(barsRec.settingEl.parentElement?.hasClass("struct-latex-hidden"), false);
+
+        // Toggling parseAmbiguousBars persists and dispatches all 5 refresh scopes
+        await barsRec.toggle.onChange?.(false);
+        assert.equal(host.settings.parseAmbiguousBars, false);
+        assert.equal(getSaves(), 2);
+        assert.deepEqual(refreshCalls, [
+          ["oddBars", "rainbowBrackets", "visualMath", "inlineMathPreview", "blockMathPreview"],
+        ]);
+      }
+    );
+  });
+
+  it("renders Bracket Behavior & Appearance with auto-size dropdown and rainbow brackets section", async () => {
+    setLocale("zh");
+    const fakeWin = createFakeWindow();
+    const root = createFakeEl("div", fakeWin);
+    const { host, getSaves, refreshCalls } = createSettingsHost({
+      autoSizeParens: "both",
+      rainbowBracketsEnabled: true,
+    });
+    const { records, factory } = createSettingRecorder();
+
+    await withFakeGlobals(
+      { window: fakeWin, __STRUCT_LATEX_CREATE_SETTING__: factory },
+      async () => {
+        renderBracketSettingsPage(root as unknown as HTMLElement, host);
+
+        const labels = root
+          .findAll((el) => el.hasClass("struct-latex-section-label"))
+          .map((el) => el.textContent);
+        assert.deepEqual(labels, ["括号行为", "彩虹括号"]);
+
+        const autoSizeRec = records.find((r) => r.name === "括号自动伸缩");
+        const rainbowRec = records.find((r) => r.name === "启用彩虹括号");
+        assert.ok(autoSizeRec?.dropdown && rainbowRec?.toggle);
+        assert.deepEqual(autoSizeRec.dropdown.options, ["both", "shrink", "expand", "off"]);
+
+        const configWrap = root.findAll((el) => el.hasClass("struct-latex-rainbow-config"))[0];
+        assert.ok(configWrap);
+        assert.equal(configWrap.hasClass("struct-latex-hidden"), false);
+
+        await autoSizeRec.dropdown.onChange?.("shrink");
+        assert.equal(host.settings.autoSizeParens, "shrink");
+
+        await rainbowRec.toggle.onChange?.(false);
+        assert.equal(host.settings.rainbowBracketsEnabled, false);
+        assert.equal(configWrap.hasClass("struct-latex-hidden"), true);
+        assert.equal(getSaves(), 2);
+        assert.deepEqual(refreshCalls, [["rainbowBrackets"]]);
+      }
+    );
   });
 });

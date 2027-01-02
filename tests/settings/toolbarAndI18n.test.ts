@@ -248,6 +248,16 @@ describe("Feature Keybind Matching & Plugin Settings Defaults", () => {
     assert.ok(t("settings.special.inlineMathPreview.align.center", undefined, "en").includes("Centered"));
     assert.ok(t("settings.special.rainbow.enable.name", undefined, "zh").includes("彩虹括号"));
     assert.ok(t("settings.special.rainbow.enable.name", undefined, "en").toLowerCase().includes("rainbow"));
+    assert.equal(t("settings.special.normalization.section", undefined, "zh"), "规范化与规范解析");
+    assert.equal(
+      t("settings.special.normalization.section", undefined, "en"),
+      "Normalization & canonical parsing"
+    );
+    assert.equal(t("settings.special.brackets.section", undefined, "zh"), "括号行为与外观");
+    assert.equal(
+      t("settings.special.brackets.section", undefined, "en"),
+      "Bracket behavior & appearance"
+    );
 
     assert.equal(resolveFeatureKeybind("alt+d", "Backspace"), "Alt+D");
     assert.equal(resolveFeatureKeybind("shift+tab", "Tab"), "Shift+Tab");

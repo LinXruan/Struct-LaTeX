@@ -90,10 +90,7 @@ export function renderRainbowBracketsSection(
   host: GeneralSettingsHost
 ): void {
   const card = createSettingCard(parent, t("settings.special.rainbow.section"));
-
-  const configWrap = createDiv({
-    cls: `struct-latex-rainbow-config${host.settings.rainbowBracketsEnabled ? "" : " struct-latex-hidden"}`,
-  });
+  let configWrap: HTMLElement | null = null;
 
   new Setting(card)
     .setName(t("settings.special.rainbow.enable.name"))
@@ -101,13 +98,15 @@ export function renderRainbowBracketsSection(
     .addToggle((toggle) =>
       toggle.setValue(host.settings.rainbowBracketsEnabled).onChange(async (v) => {
         host.settings.rainbowBracketsEnabled = v;
-        configWrap.toggleClass("struct-latex-hidden", !v);
+        configWrap?.toggleClass("struct-latex-hidden", !v);
         await host.saveSettings();
         host.onSpecialSettingsChanged?.(["rainbowBrackets"]);
       })
     );
 
-  card.appendChild(configWrap);
+  configWrap = card.createDiv({
+    cls: `struct-latex-rainbow-config${host.settings.rainbowBracketsEnabled ? "" : " struct-latex-hidden"}`,
+  });
 
   const headerRow = configWrap.createDiv({ cls: "struct-latex-rainbow-header" });
   const headerInfo = headerRow.createDiv({ cls: "struct-latex-rainbow-header-info" });
