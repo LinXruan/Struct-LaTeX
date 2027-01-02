@@ -14,6 +14,7 @@ import { resolveStructuralDelete } from "../../src/parser/deleteResolver";
 import { collectRainbowBracketSpans } from "../../src/parser/rainbowResolver";
 import {
   endsWithControlWord,
+  hasRenderableMathContent,
   tokenizeMath,
   wouldMergeControlWord,
 } from "../../src/parser/tokenizer";
@@ -512,5 +513,46 @@ describe("PLAN 107 — Control-Word Lexical Boundary Predicates", () => {
     assert.equal(wouldMergeControlWord("a+\\\\sum", "x"), false);
     assert.equal(wouldMergeControlWord("a+∑", "x"), false);
     assert.equal(wouldMergeControlWord("a+\\sum ", "x"), false);
+  });
+});
+
+describe("PLAN 115 — \\tag/\\tag* Signatures (BUG-79) & Renderable Content Detection (BUG-57)", () => {
+  it("[BUG-79] parses \\tag{...} and \\tag*{...} as single raw-slot command brackets", () => {
+    const tagSig = COMMAND_SIGNATURES.get("\\tag");
+    assert.ok(tagSig);
+    assert.equal(tagSig.allowStar, true);
+    assert.equal(tagSig.mandatory, 1);
+    assert.equal(tagSig.params[0].mode, "raw");
+
+    for (const [src, expectedName] of [
+      ["x = 1 \\tag{1}", "\\tag"],
+      ["x = 1 \\tag*{*}", "\\tag*"],
+      ["\\tag{100% | a}", "\\tag"],
+      ["\\tag*{100% | a}", "\\tag*"],
+    ] as const) {
+      const tree = buildMathTree(src);
+      assert.deepEqual(tree.oddBarSpans, [], `Unexpected oddBarSpans for ${src}`);
+      const tagNode = tree.roots[tree.roots.length - 1];
+      assert.equal(tagNode.kind, "bracket");
+      if (tagNode.kind === "bracket") {
+        assert.equal(tagNode.subtype, "cmd");
+        assert.equal(tagNode.name, expectedName);
+        assert.equal(tagNode.slots.length, 1);
+        assert.equal(tagNode.slots[0].mode, "raw");
+      }
+      assert.deepEqual(deleteAtCaret(`${src}▮`), {
+        result: `${src.slice(0, tagNode.coreFrom).trimEnd()}▮`,
+        intercepted: true,
+      });
+    }
+  });
+
+  it("[BUG-57] hasRenderableMathContent rejects whitespace-only and %-comment-only math while preserving escaped \\% and text %", () => {
+    for (const empty of ["", "   ", "\n\t\r\n", "% note", "  % line 1\n  % line 2  ", "%\n%"]) {
+      assert.equal(hasRenderableMathContent(empty), false, `Expected false for ${JSON.stringify(empty)}`);
+    }
+    for (const renderable of ["x", "  x + 1  ", "\\%", "\\text{100%}", "a % note", "% head\nx", "\\tag{100%}"]) {
+      assert.equal(hasRenderableMathContent(renderable), true, `Expected true for ${JSON.stringify(renderable)}`);
+    }
   });
 });

@@ -5,7 +5,11 @@ import {
   buildAnnotatedRenderTex,
   canRenderVisualTree,
 } from "../../src/visual/renderTexBuilder";
-import { collectTextSlotSegments } from "../../src/visual/visualTreeModel";
+import {
+  collectTextSlotSegments,
+  isInvisibleModifier,
+  isTagCommandBracket,
+} from "../../src/visual/visualTreeModel";
 
 test("renders empty block with root placeholder", () => {
   const res = buildAnnotatedRenderTex(buildMathTree(""));
@@ -403,4 +407,36 @@ test("[BUG 6 / VM-11] sanitizes user \\class{mjx-sl-*} attributes without touchi
   const normal = buildAnnotatedRenderTex(buildMathTree("\\class{mycls}{a}"));
   assert.equal(normal.ok, true);
   assert.ok(normal.tex.includes("\\class{mycls}{"));
+});
+
+test("[PLAN 115 / BUG-79] emits \\tag/\\tag* unwrapped in math mode and degrades \\tag inside \\text{} to literal text", () => {
+  for (const [src, rawTag] of [
+    ["x = 1 \\tag{1}", "\\tag{1} "],
+    ["x = 1 \\tag*{*}", "\\tag*{*} "],
+  ] as const) {
+    const tree = buildMathTree(src);
+    const tagObj = tree.roots[tree.roots.length - 1];
+    assert.equal(isTagCommandBracket(tagObj), true);
+    assert.equal(isInvisibleModifier(tagObj), true);
+
+    const res = buildAnnotatedRenderTex(tree);
+    assert.equal(res.ok, true);
+    assert.equal(res.tex.includes("mjx-sl-raw"), false);
+    assert.equal(/\\class\{[^}]*\}\{\\tag/.test(res.tex), false, `Must not wrap \\tag in \\class: ${res.tex}`);
+    assert.ok(res.tex.includes(rawTag), `Expected unwrapped ${rawTag} in ${res.tex}`);
+  }
+
+  // Incomplete bare `\tag` degrades cleanly to raw literal
+  const bareTag = buildAnnotatedRenderTex(buildMathTree("x \\tag"));
+  assert.equal(bareTag.ok, true);
+  assert.ok(bareTag.tex.includes("mjx-sl-raw"));
+
+  // `\tag` / `\tag*` inside `\text{...}` must NOT emit unwrapped `\tag` inside `\text{}`
+  for (const src of ["\\text{\\tag{1}}", "\\text{\\tag*{*}}"]) {
+    const res = buildAnnotatedRenderTex(buildMathTree(src));
+    assert.equal(res.ok, true);
+    assert.ok(res.tex.includes("\\textbackslash{}tag"), `Expected escaped literal in ${res.tex}`);
+    assert.equal(res.tex.includes("\\tag{"), false, `Must not emit raw \\tag inside \\text{}: ${res.tex}`);
+    assert.equal(res.tex.includes("\\tag*{"), false, `Must not emit raw \\tag* inside \\text{}: ${res.tex}`);
+  }
 });

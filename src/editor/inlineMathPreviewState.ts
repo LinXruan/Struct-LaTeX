@@ -5,6 +5,7 @@ import {
   InlineMathPreviewConfig,
   SourcePreviewTokenCaretMode,
 } from "../input/types";
+import { hasRenderableMathContent } from "../parser/tokenizer";
 import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
 import { findMathRegion, isExcludedMarkdownRegion, MathRegion } from "./mathRegion";
 
@@ -341,7 +342,7 @@ export function resolveInlineMathPreviewTarget(
     state.doc.sliceString(region.contentFrom, region.contentTo),
     quoteDepth
   ).trim();
-  if (rawSource.length === 0) return null;
+  if (!hasRenderableMathContent(rawSource)) return null;
 
   const tex = convertSourceForMathJaxRender(rawSource);
   return {

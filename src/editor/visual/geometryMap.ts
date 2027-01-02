@@ -154,6 +154,26 @@ function readElementFontPx(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackPx;
 }
 
+function readMarkerFontPx(
+  win: Window | null,
+  el: Element,
+  fallbackPx: number,
+  fontCache: Map<Element, number>
+): number {
+  if (!win) return fallbackPx;
+  const inlineStyle = typeof el.getAttribute === "function" ? el.getAttribute("style") : null;
+  let onlySl = el.classList.length > 0;
+  for (let i = 0; onlySl && i < el.classList.length; i++) {
+    if (!el.classList[i].startsWith("mjx-sl-")) onlySl = false;
+  }
+  const target = el.parentElement && !inlineStyle && onlySl ? el.parentElement : el;
+  const cached = fontCache.get(target);
+  if (cached !== undefined) return cached;
+  const px = readElementFontPx(win, target, fallbackPx);
+  fontCache.set(target, px);
+  return px;
+}
+
 const SKIP_INLINE_ATOMIC_TAGS = new Set(["mjx-break", "mjx-assistive-mml", "mjx-help"]);
 
 function isInlineBreakableContainer(el: Element, tag: string): boolean {
@@ -212,11 +232,15 @@ export function measureVisualGeometry(
   }
 
   const nodes = mathHost.querySelectorAll(".mjx-sl-o, .mjx-sl-sc, .mjx-sl-ph");
+  const fontCache = new Map<Element, number>([
+    [widgetRoot, rootFontPx],
+    [mjxEl, baseFontPx],
+  ]);
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
     const domRect = el.getBoundingClientRect();
     if (domRect.width === 0 && domRect.height === 0) continue;
-    const fontPx = readElementFontPx(win, el, baseFontPx);
+    const fontPx = readMarkerFontPx(win, el, baseFontPx, fontCache);
     const rel = toRelativeRect(domRect, origin, fontPx, scale);
     for (let c = 0; c < el.classList.length; c++) {
       const cls = el.classList[c];

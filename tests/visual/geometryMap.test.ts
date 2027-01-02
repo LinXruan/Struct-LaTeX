@@ -719,3 +719,94 @@ test("isPointInSelectionOverlay distinguishes points inside row rects vs outside
   // Outside Line 2 right
   assert.equal(isPointInSelectionOverlay(overlay, origin, 175, 84), false);
 });
+
+test("[PLAN 115 / BUG-80] measureVisualGeometry memoizes parent fontSize across pure mjx-sl-* siblings while respecting style/custom classes", () => {
+  const mkDomRect = (left: number, top: number, width: number, height: number): DOMRect =>
+    ({ left, top, right: left + width, bottom: top + height, width, height }) as DOMRect;
+
+  const styleReads = new Map<unknown, number>();
+  const fontByEl = new Map<unknown, string>();
+
+  const parentRow = { tagName: "MJX-MROW" };
+  const scriptParent = { tagName: "MJX-SCRIPT" };
+  fontByEl.set(parentRow, "16px");
+  fontByEl.set(scriptParent, "11.3px");
+
+  const mkToken = (
+    id: number,
+    parentElement: unknown,
+    classes: string[],
+    styleAttr: string | null = null,
+    ownFont?: string
+  ) => {
+    const el = {
+      tagName: "MJX-MROW",
+      parentElement,
+      classList: classes,
+      getAttribute: (name: string) => (name === "style" ? styleAttr : null),
+      getBoundingClientRect: () => mkDomRect(id * 10, 0, 8, 12),
+    };
+    if (ownFont) fontByEl.set(el, ownFont);
+    return el;
+  };
+
+  // 6 sibling pure `mjx-sl-*` nodes sharing `parentRow`, 3 sharing `scriptParent`,
+  // 1 with inline `style`, and 1 with a non-`mjx-sl-*` class
+  const styledEl = mkToken(10, parentRow, ["mjx-sl-o", "mjx-sl-id-10"], "font-size: 20px", "20px");
+  const customClsEl = mkToken(11, parentRow, ["mjx-sl-o", "mjx-sl-id-11", "mjx-user-big"], null, "24px");
+  const nodes = [
+    mkToken(1, parentRow, ["mjx-sl-o", "mjx-sl-id-1"]),
+    mkToken(2, parentRow, ["mjx-sl-o", "mjx-sl-id-2"]),
+    mkToken(3, parentRow, ["mjx-sl-o", "mjx-sl-id-3"]),
+    mkToken(4, parentRow, ["mjx-sl-o", "mjx-sl-id-4"]),
+    mkToken(5, parentRow, ["mjx-sl-o", "mjx-sl-id-5"]),
+    mkToken(6, parentRow, ["mjx-sl-o", "mjx-sl-id-6"]),
+    mkToken(7, scriptParent, ["mjx-sl-o", "mjx-sl-id-7"]),
+    mkToken(8, scriptParent, ["mjx-sl-o", "mjx-sl-id-8"]),
+    mkToken(9, scriptParent, ["mjx-sl-o", "mjx-sl-id-9"]),
+    styledEl,
+    customClsEl,
+  ];
+
+  const container = {
+    tagName: "MJX-CONTAINER",
+    children: [],
+    classList: [],
+    hasAttribute: () => false,
+    getBoundingClientRect: () => mkDomRect(0, 0, 200, 24),
+  };
+  const win = {
+    getComputedStyle: (el: unknown) => {
+      styleReads.set(el, (styleReads.get(el) ?? 0) + 1);
+      return { fontSize: fontByEl.get(el) ?? "16px", display: "block" };
+    },
+  };
+  const rootEl = {
+    ownerDocument: { defaultView: win },
+    offsetWidth: 200,
+    offsetHeight: 24,
+    getBoundingClientRect: () => mkDomRect(0, 0, 200, 24),
+  } as unknown as HTMLElement;
+  const mathHost = {
+    querySelector: (sel: string) => (sel === "mjx-container" ? container : null),
+    querySelectorAll: () => nodes,
+    getBoundingClientRect: () => mkDomRect(0, 0, 200, 24),
+  } as unknown as HTMLElement;
+
+  const geom = measureVisualGeometry(rootEl, mathHost, rootEl, { includeAtomicBoxes: false });
+  assert.equal(geom.rects.get("mjx-sl-id-1")?.fontPx, 16);
+  assert.equal(geom.rects.get("mjx-sl-id-6")?.fontPx, 16);
+  assert.equal(geom.rects.get("mjx-sl-id-7")?.fontPx, 11.3);
+  assert.equal(geom.rects.get("mjx-sl-id-9")?.fontPx, 11.3);
+  assert.equal(geom.rects.get("mjx-sl-id-10")?.fontPx, 20);
+  assert.equal(geom.rects.get("mjx-sl-id-11")?.fontPx, 24);
+
+  // Each shared parent was computed ONCE; none of the pure `mjx-sl-*` tokens were read individually
+  assert.equal(styleReads.get(parentRow), 1);
+  assert.equal(styleReads.get(scriptParent), 1);
+  assert.equal(styleReads.get(nodes[0]), undefined);
+  assert.equal(styleReads.get(nodes[5]), undefined);
+  assert.equal(styleReads.get(nodes[6]), undefined);
+  assert.equal(styleReads.get(styledEl), 1);
+  assert.equal(styleReads.get(customClsEl), 1);
+});

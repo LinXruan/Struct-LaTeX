@@ -954,3 +954,184 @@ describe("PLAN 105 — caret readiness gate, initial flush settling, and pending
     }
   });
 });
+
+describe("PLAN 115 — VisualRenderController state reset, error-isolated staging & single cached measure (BUG-09, 32, 80)", () => {
+  function makeStagingEnv() {
+    let connected = true;
+    let visible = true;
+    let currentContent: unknown = null;
+    let replaceCalls = 0;
+    let rafCalls = 0;
+    const rafQueue: Array<() => void> = [];
+    const rect = makeFakeDomRect(0, 0, 96, 24);
+    const originRect = makeFakeDomRect(0, 0, 400, 40);
+
+    const win = {
+      requestAnimationFrame: (cb: () => void) => {
+        rafCalls++;
+        rafQueue.push(cb);
+        return rafCalls;
+      },
+      cancelAnimationFrame: () => undefined,
+      getComputedStyle: () => ({ fontSize: "16px", display: "block" }),
+    };
+
+    const mkDomNode = (label: string, merror = false) =>
+      ({
+        label,
+        tagName: "MJX-CONTAINER",
+        children: [],
+        hasAttribute: () => false,
+        querySelector: (sel: string) => (sel === "mjx-merror" && merror ? {} : null),
+        getBoundingClientRect: () => (visible ? rect : makeFakeDomRect(0, 0, 0, 0)),
+        getClientRects: () => (visible ? [rect] : []),
+      }) as unknown as HTMLElement;
+
+    const contentEl = {
+      scrollLeft: 0,
+      scrollTop: 0,
+      replaceChildren: (...nodes: unknown[]) => {
+        replaceCalls++;
+        currentContent = nodes[0] ?? null;
+      },
+      querySelector: (sel: string) => {
+        if (sel === "mjx-container") return currentContent;
+        return null;
+      },
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => (visible ? rect : makeFakeDomRect(0, 0, 0, 0)),
+      getClientRects: () => (visible ? [rect] : []),
+    } as unknown as HTMLElement;
+
+    const root = {
+      get isConnected() {
+        return connected;
+      },
+      ownerDocument: { defaultView: win },
+      offsetWidth: 96,
+      offsetHeight: 24,
+      getBoundingClientRect: () => (visible ? rect : makeFakeDomRect(0, 0, 0, 0)),
+    } as unknown as HTMLElement;
+
+    const updates: boolean[] = [];
+    let failures = 0;
+
+    return {
+      host: {
+        root,
+        contentEl,
+        isBlockWidget: true,
+        getOriginEl: () => ({ getBoundingClientRect: () => originRect }) as unknown as HTMLElement,
+        getObserveTargets: () => [],
+        onGeometryUpdated: (allowConsumeClick: boolean) => updates.push(allowConsumeClick),
+        onRenderFailed: () => {
+          failures++;
+        },
+      },
+      mkDomNode,
+      setConnected: (v: boolean) => {
+        connected = v;
+      },
+      setVisible: (v: boolean) => {
+        visible = v;
+      },
+      getCurrentContent: () => currentContent as { label?: string } | null,
+      getReplaceCalls: () => replaceCalls,
+      getRafCalls: () => rafCalls,
+      flushRaf: () => {
+        for (const fn of rafQueue.splice(0, rafQueue.length)) fn();
+      },
+      updates,
+      getFailures: () => failures,
+    };
+  }
+
+  it("[BUG-09 & BUG-32] never mounts <mjx-merror> into contentEl and resets render state on failure or pending switch", async () => {
+    const env = makeStagingEnv();
+    let loaded = true;
+    let resolveLoad: (() => void) | null = null;
+    const seenSkipOpts: Array<boolean | undefined> = [];
+
+    const ctrl = new VisualRenderController(env.host, {
+      isMathJaxLoaded: () => loaded,
+      ensureMathJax: () =>
+        new Promise<void>((res) => {
+          resolveLoad = res;
+        }),
+      renderTexToElement: (target, tex, _display, opts) => {
+        seenSkipOpts.push(opts?.skipMountOnError);
+        if (tex === "\\errFlag") {
+          return { ok: true, cached: false, hasError: true };
+        }
+        if (tex === "\\errDom") {
+          target.appendChild(env.mkDomNode("errDom", true));
+          return { ok: true, cached: false, hasError: false };
+        }
+        target.appendChild(env.mkDomNode(tex, false));
+        return { ok: true, cached: true, hasError: false };
+      },
+      flushFinishRenderMath: () => Promise.resolve(),
+    });
+
+    // 1. Render valid formula A -> mounts A cleanly and measures synchronously
+    ctrl.render("A", true);
+    assert.equal(env.getCurrentContent()?.label, "A");
+    assert.equal(ctrl.hasSameRender("A", true), true);
+    assert.notEqual(ctrl.getGeometry(), null);
+    assert.equal(env.getReplaceCalls(), 1);
+    assert.deepEqual(seenSkipOpts, [true]);
+
+    // 2. Switch to failing formula (\errFlag) -> contentEl untouched (no red flash), state cleared
+    ctrl.render("\\errFlag", true);
+    assert.equal(env.getCurrentContent()?.label, "A");
+    assert.equal(env.getReplaceCalls(), 1);
+    assert.equal(ctrl.hasSameRender("A", true), false);
+    assert.equal(ctrl.getGeometry(), null);
+    await Promise.resolve();
+    assert.equal(env.getFailures(), 1);
+
+    // 3. Staged node containing <mjx-merror> even when hasError=false is rejected without touching contentEl
+    ctrl.render("\\errDom", true);
+    assert.equal(env.getCurrentContent()?.label, "A");
+    assert.equal(env.getReplaceCalls(), 1);
+    assert.equal(ctrl.getGeometry(), null);
+    await Promise.resolve();
+    assert.equal(env.getFailures(), 2);
+
+    // 4. Switching when MathJax is not yet loaded immediately resets previous render state
+    ctrl.render("B", true);
+    assert.equal(ctrl.hasSameRender("B", true), true);
+    assert.notEqual(ctrl.getGeometry(), null);
+    loaded = false;
+    ctrl.render("C", true);
+    assert.equal(ctrl.hasSameRender("B", true), false);
+    assert.equal(ctrl.getGeometry(), null);
+    assert.ok(resolveLoad);
+    ctrl.destroy();
+  });
+
+  it("[BUG-80] connected cached render measures once synchronously without scheduling a duplicate rAF", () => {
+    const env = makeStagingEnv();
+    const ctrl = new VisualRenderController(env.host, {
+      isMathJaxLoaded: () => true,
+      ensureMathJax: () => Promise.resolve(),
+      renderTexToElement: (target, tex) => {
+        target.appendChild(env.mkDomNode(tex, false));
+        return { ok: true, cached: true, hasError: false };
+      },
+      flushFinishRenderMath: () => Promise.resolve(),
+    });
+
+    ctrl.render("x+1", true);
+    assert.notEqual(ctrl.getGeometry(), null);
+    assert.deepEqual(env.updates, [true]);
+    assert.equal(env.getRafCalls(), 0);
+
+    // Settled flag is already active so subsequent relayouts work immediately
+    ctrl.scheduleRelayout("full");
+    assert.equal(env.getRafCalls(), 1);
+    env.flushRaf();
+    assert.deepEqual(env.updates, [true, true]);
+    ctrl.destroy();
+  });
+});

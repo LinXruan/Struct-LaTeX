@@ -124,6 +124,7 @@ export const COMMAND_SIGNATURES: ReadonlyMap<string, CommandSignature> = new Map
   ["\\label", RAW1],
   ["\\ref", RAW1],
   ["\\eqref", RAW1],
+  ["\\tag", RAW1_STAR],
 
   // Text-mode commands (spaces inside remain ordinary visible text spaces)
   ["\\text", TEXT1],

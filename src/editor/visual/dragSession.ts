@@ -57,7 +57,18 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
     onMove(clientX, clientY, isFirst);
   };
 
-  let detach = (): void => undefined;
+  let detachMode = (): void => undefined;
+  const doc = win.document;
+  const hasDocVisibility =
+    typeof doc?.addEventListener === "function" &&
+    typeof doc?.removeEventListener === "function";
+
+  const detach = (): void => {
+    detachMode();
+    if (hasDocVisibility) {
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
 
   const finish = (cancelled: boolean): void => {
     if (stopped) return;
@@ -65,6 +76,13 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
     detach();
     onEnd(hasDeliveredMove, cancelled);
   };
+
+  const onVisibilityChange = (): void => {
+    if (doc?.visibilityState === "hidden") finish(true);
+  };
+  if (hasDocVisibility) {
+    doc.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   if (mode === "touch") {
     const touchId = opts.touchId;
@@ -93,7 +111,7 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
     win.addEventListener("touchend", onTouchEnd, true);
     win.addEventListener("touchcancel", onTouchCancel, true);
     win.addEventListener("blur", onBlur);
-    detach = () => {
+    detachMode = () => {
       win.removeEventListener("touchmove", onTouchMove, true);
       win.removeEventListener("touchend", onTouchEnd, true);
       win.removeEventListener("touchcancel", onTouchCancel, true);
@@ -107,15 +125,23 @@ export function startDragSession(opts: DragSessionOptions): ActiveDragSession {
       }
       deliverMove(ev.clientX, ev.clientY);
     };
-    const onMouseUp = (): void => finish(false);
+    const onMouseUp = (ev: MouseEvent): void => {
+      if (typeof ev?.button === "number" && ev.button !== 0) return;
+      finish(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev?.key === "Escape") finish(true);
+    };
     const onBlur = (): void => finish(true);
 
     win.addEventListener("mousemove", onMouseMove, true);
     win.addEventListener("mouseup", onMouseUp, true);
+    win.addEventListener("keydown", onKeyDown, true);
     win.addEventListener("blur", onBlur);
-    detach = () => {
+    detachMode = () => {
       win.removeEventListener("mousemove", onMouseMove, true);
       win.removeEventListener("mouseup", onMouseUp, true);
+      win.removeEventListener("keydown", onKeyDown, true);
       win.removeEventListener("blur", onBlur);
     };
   }

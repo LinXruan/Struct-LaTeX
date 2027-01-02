@@ -1,94 +1,37 @@
 import { BracketObject, LatexObject, MathTree, Slot } from "../parser/types";
-import { CaretStop, findExactCaretStopIndex } from "./caretModel";
 import { collectUnitMarkerGroups, VisualSelectionRun } from "./selectionOps";
 import {
   getChildSlotContext,
   planVisualMathList,
   planVisualTextSlot,
   ROOT_SLOT_CONTEXT,
+  VisualMathItem,
   VisualSlotContext,
 } from "./visualProjection";
-import { isAlignBreakWord, isTextModeCompatibleBracket } from "./visualTreeModel";
+import { isAlignBreakWord } from "./visualTreeModel";
 
-export type SourcePreviewTokenCaretMode = "dim-boundary" | "hide";
+export {
+  isPosInsideHiddenSyntax,
+  resolveSourcePreviewCaret,
+} from "./sourcePreviewCaret";
+export type {
+  SourcePreviewCaretResolution,
+  SourcePreviewTokenCaretMode,
+} from "./sourcePreviewCaret";
 
-export interface SourcePreviewCaretResolution {
-  readonly stop: CaretStop;
-  /** True when the source cursor sits inside a token/header/delimiter and snapped to a boundary. */
-  readonly approx: boolean;
-}
-
-function resolveEnclosingBoundaryOffset(
-  objects: readonly LatexObject[],
-  relPos: number,
-  source: string,
-  inTextMode: boolean
-): number | null {
-  for (const obj of objects) {
-    if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
-    if (obj.kind !== "bracket") return obj.coreFrom;
-    if (inTextMode && !isTextModeCompatibleBracket(obj, source)) return obj.coreFrom;
-
-    const slots = obj.slots;
-    for (let s = 0; s < slots.length; s++) {
-      const slot = slots[s];
-      if (slot.mode === "raw") {
-        if (relPos >= slot.openFrom && relPos <= slot.closeTo) return obj.coreFrom;
-        continue;
-      }
-      const slotStart = slot.mode === "math" ? slot.openCoreTo : slot.bodyFrom;
-      if (relPos >= slotStart && relPos <= slot.bodyTo) {
-        const nested = resolveEnclosingBoundaryOffset(
-          slot.children,
-          relPos,
-          source,
-          slot.mode === "text"
-        );
-        return nested ?? obj.coreFrom;
-      }
-      if (s + 1 < slots.length) {
-        const nextSlot = slots[s + 1];
-        const nextStart = nextSlot.mode === "math" ? nextSlot.openCoreTo : nextSlot.bodyFrom;
-        if (relPos > slot.bodyTo && relPos < nextStart) {
-          return slot.bodyTo;
-        }
-      }
+function hasLaterCoveredVisibleItem(
+  items: readonly VisualMathItem[],
+  startIdx: number,
+  lo: number,
+  hi: number
+): boolean {
+  for (let j = startIdx; j < items.length; j++) {
+    const next = items[j];
+    if (next.kind === "visible" && lo <= next.obj.coreFrom && hi >= next.obj.coreTo) {
+      return true;
     }
-
-    const lastSlot = slots[slots.length - 1];
-    if (lastSlot && relPos > lastSlot.bodyTo) return obj.coreTo;
-    return obj.coreFrom;
   }
-  return null;
-}
-
-/**
- * Maps an arbitrary raw source offset `relPos` inside `tree` to a visual `CaretStop`:
- * - Exact stop / whitespace-interval matches return `{ stop, approx: false }`.
- * - Positions strictly inside tokens, command headers, delimiters, or raw slots either
- *   return `null` (`mode === "hide"`) or snap structurally to the enclosing object's outer
- *   boundary / preceding slot end (`mode === "dim-boundary"`, never jumping into child slots).
- */
-export function resolveSourcePreviewCaret(
-  tree: MathTree,
-  stops: readonly CaretStop[],
-  relPos: number,
-  mode: SourcePreviewTokenCaretMode
-): SourcePreviewCaretResolution | null {
-  if (stops.length === 0) return null;
-
-  const clamped = Math.max(0, Math.min(tree.source.length, relPos));
-  const exactIdx = findExactCaretStopIndex(stops, clamped);
-  if (exactIdx !== -1) {
-    return { stop: stops[exactIdx], approx: false };
-  }
-  if (mode === "hide") return null;
-
-  const boundaryOffset = resolveEnclosingBoundaryOffset(tree.roots, clamped, tree.source, false);
-  if (boundaryOffset === null) return null;
-
-  const snappedIdx = findExactCaretStopIndex(stops, boundaryOffset);
-  return snappedIdx !== -1 ? { stop: stops[snappedIdx], approx: true } : null;
+  return false;
 }
 
 function collectStrictBracketSlots(
@@ -225,10 +168,34 @@ function collectStrictMathList(
   };
 
   for (const cell of plan.cells) {
-    for (const item of cell.items) {
-      if (item.kind !== "visible") continue;
-      const obj = item.obj;
+    for (let i = 0; i < cell.items.length; i++) {
+      const item = cell.items[i];
+      if (item.kind === "invisible") continue;
 
+      if (item.kind === "middle") {
+        const obj = item.obj;
+        if (lo <= obj.coreFrom && hi >= obj.coreTo) {
+          const hasVisibleInRun =
+            curStart !== -1 && (curGroups.length > 0 || pendingObjs.length > 0);
+          if (hasVisibleInRun && hasLaterCoveredVisibleItem(cell.items, i + 1, lo, hi)) {
+            flushPending();
+            curEnd = Math.max(curEnd, obj.coreTo);
+          } else {
+            flushRun();
+            runs.push({
+              startOffset: obj.coreFrom,
+              endOffset: obj.coreTo,
+              markers: [],
+              markerGroups: [],
+            });
+          }
+        } else {
+          flushRun();
+        }
+        continue;
+      }
+
+      const obj = item.obj;
       if (obj.coreTo <= lo || obj.coreFrom >= hi) {
         flushRun();
         continue;

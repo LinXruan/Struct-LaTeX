@@ -44,6 +44,8 @@ export interface HandleControllerHost {
 export class VisualHandleController {
   private readonly mouseController: MathMouseController;
   private activeHandleDrag: ActiveDragSession | null = null;
+  private boundContextMenuRoot: HTMLElement | null = null;
+  private boundContextMenu: ((event: MouseEvent) => void) | null = null;
 
   constructor(private readonly host: HandleControllerHost) {
     this.mouseController = new MathMouseController({
@@ -52,13 +54,16 @@ export class VisualHandleController {
       shouldSwallowSyntheticMouse: () =>
         Date.now() - this.host.getLastTouchAt() < this.host.syntheticMouseGuardMs,
       onMouseDownAccepted: () => {
-        this.stopHandleDrag();
+        this.stop();
         this.host.onMousePointerDown();
       },
       onShiftClick: (x, y) => {
         const curSel = this.host.getSelectionRange();
         const anchorRel = curSel ? curSel.anchor : this.host.getHeadRelPos();
+        if (!Number.isFinite(anchorRel)) return null;
+        if (this.host.hitStopOffset(x, y) === null) return null;
         this.host.selectToPoint(anchorRel, x, y);
+        return anchorRel;
       },
       onDoubleClick: (x, y) => this.host.selectObjectAtPoint(x, y),
       onTripleClick: (x, y) => {
@@ -69,6 +74,7 @@ export class VisualHandleController {
       hitStopOffset: (x, y) => this.host.hitStopOffset(x, y),
       dispatchCollapsed: (offset) => this.host.dispatchCollapsed(offset),
       selectToPoint: (anchorRel, x, y) => this.host.selectToPoint(anchorRel, x, y),
+      onDragStateChanged: (dragging) => this.host.onDragStateChanged(dragging),
       onDragEnd: (_didMove, cancelled) => {
         if (!cancelled) this.host.onFocusProxy();
       },
@@ -76,9 +82,14 @@ export class VisualHandleController {
   }
 
   bindRootMouseEvents(root: HTMLElement): void {
+    if (this.boundContextMenuRoot && this.boundContextMenu) {
+      this.boundContextMenuRoot.removeEventListener("contextmenu", this.boundContextMenu);
+      this.boundContextMenuRoot = null;
+      this.boundContextMenu = null;
+    }
     this.mouseController.bind(root);
 
-    root.addEventListener("contextmenu", (event) => {
+    const onContextMenu = (event: MouseEvent): void => {
       event.preventDefault();
       event.stopPropagation();
       if (Date.now() - this.host.getLastTouchAt() < TOUCH_CONTEXTMENU_GUARD_MS) return;
@@ -107,7 +118,11 @@ export class VisualHandleController {
         if (hit !== null) this.host.dispatchCollapsed(hit);
       }
       this.host.onOpenContextMenu(event, keepSelection);
-    });
+    };
+
+    root.addEventListener("contextmenu", onContextMenu);
+    this.boundContextMenuRoot = root;
+    this.boundContextMenu = onContextMenu;
   }
 
   bindHandles(
@@ -136,6 +151,16 @@ export class VisualHandleController {
     this.mouseController.stopDrag();
     this.stopHandleDrag();
     this.host.onDragStateChanged(false);
+  }
+
+  destroy(): void {
+    this.stop();
+    this.mouseController.destroy();
+    if (this.boundContextMenuRoot && this.boundContextMenu) {
+      this.boundContextMenuRoot.removeEventListener("contextmenu", this.boundContextMenu);
+    }
+    this.boundContextMenuRoot = null;
+    this.boundContextMenu = null;
   }
 
   private stopHandleDrag(): void {

@@ -4,6 +4,7 @@ import { buildMathTree } from "../../src/parser/builder";
 import { collectCaretStops, findExactCaretStopIndex } from "../../src/visual/caretModel";
 import {
   collectStrictSourceSelectionRuns,
+  isPosInsideHiddenSyntax,
   resolveSourcePreviewCaret,
 } from "../../src/visual/sourcePreviewModel";
 import {
@@ -450,5 +451,184 @@ describe("Source Preview Selection — Interactive Click/Drag/Shift/Double/Tripl
     const mSlot = resolveSourcePreviewSelectAll(matTree, mCell.from, mCell.to);
     assert.ok(mSlot);
     assert.equal(matSrc.slice(mSlot.from, mSlot.to), "a + b & c \\\\ d & e");
+  });
+});
+
+describe("PLAN 115 — Hidden Syntax, Trailing Table Rules & \\middle| Selection (BUG-33, 34, 59, 77, 79)", () => {
+  it("[BUG-33] treats math % comments, invisible modifiers, \\tag, and empty-cell \\middle as hidden syntax", () => {
+    // Math `%` comments: strictly inside `(commentFrom, commentTo]` is hidden; before `%` and after `\n` are exact
+    const commentSrc = "a % note\n b";
+    const commentTree = buildMathTree(commentSrc);
+    const commentStops = collectCaretStops(commentTree);
+    const pctPos = commentSrc.indexOf("%");
+    const nlPos = commentSrc.indexOf("\n");
+
+    assert.equal(isPosInsideHiddenSyntax(commentTree, pctPos), false);
+    assert.equal(resolveSourcePreviewCaret(commentTree, commentStops, pctPos, "hide")?.approx, false);
+
+    for (const pos of [pctPos + 1, pctPos + 4, nlPos]) {
+      assert.equal(isPosInsideHiddenSyntax(commentTree, pos), true, `expected hidden at ${pos}`);
+      assert.equal(resolveSourcePreviewCaret(commentTree, commentStops, pos, "hide"), null);
+      const dim = resolveSourcePreviewCaret(commentTree, commentStops, pos, "dim-boundary");
+      assert.ok(dim && dim.approx, `expected approx dim caret at ${pos}`);
+    }
+
+    assert.equal(isPosInsideHiddenSyntax(commentTree, nlPos + 1), false);
+    assert.equal(resolveSourcePreviewCaret(commentTree, commentStops, nlPos + 1, "hide")?.approx, false);
+
+    // Comment right after env open header and trailing comment at end of math
+    const envCommentSrc = "\\begin{aligned} % note\n a \\end{aligned}";
+    const envCommentTree = buildMathTree(envCommentSrc);
+    const envCommentStops = collectCaretStops(envCommentTree);
+    const inEnvComment = envCommentSrc.indexOf("note") + 2;
+    assert.equal(isPosInsideHiddenSyntax(envCommentTree, inEnvComment), true);
+    assert.equal(resolveSourcePreviewCaret(envCommentTree, envCommentStops, inEnvComment, "hide"), null);
+    assert.equal(resolveSourcePreviewCaret(envCommentTree, envCommentStops, inEnvComment, "dim-boundary")?.approx, true);
+
+    // Escaped `\%` and `%` inside `\text{...}` are NOT comments
+    const escapedPctTree = buildMathTree("a \\% b");
+    assert.equal(isPosInsideHiddenSyntax(escapedPctTree, 4), false);
+    const textPctSrc = "\\text{100% ok}";
+    const textPctTree = buildMathTree(textPctSrc);
+    assert.equal(isPosInsideHiddenSyntax(textPctTree, textPctSrc.indexOf("%") + 1), false);
+
+    // Invisible modifiers & `\tag`/`\tag*` in math, text, and modifier-only slots
+    const hiddenCases: Array<[string, number]> = [
+      ["\\sum\\limits_{i}^{n}", "\\sum\\lim".length],
+      ["\\color{red} x", "\\color{r".length],
+      ["\\text{a \\color{red} b}", "\\text{a \\color{r".length],
+      ["\\frac{\\color{red}}{b}", "\\frac{\\color{r".length],
+      ["x = 1 \\tag{1}", "x = 1 \\ta".length],
+      ["x = 1 \\tag*{*}", "x = 1 \\tag*{".length],
+    ];
+    for (const [src, pos] of hiddenCases) {
+      const tree = buildMathTree(src);
+      const stops = collectCaretStops(tree);
+      assert.equal(isPosInsideHiddenSyntax(tree, pos), true, `expected hidden in ${src} @ ${pos}`);
+      assert.equal(resolveSourcePreviewCaret(tree, stops, pos, "hide"), null, `expected hide=null in ${src}`);
+      const dim = resolveSourcePreviewCaret(tree, stops, pos, "dim-boundary");
+      assert.ok(dim && dim.approx, `expected approx dim caret in ${src}`);
+    }
+
+    // Visually empty `\left( \middle| \right)`: before/inside `\middle|` is hidden, after `\middle|` is exact
+    const emptyMidSrc = "\\left( \\middle| \\right)";
+    const emptyMidTree = buildMathTree(emptyMidSrc);
+    const emptyMidStops = collectCaretStops(emptyMidTree);
+    const midStart = emptyMidSrc.indexOf("\\middle|");
+    const midEnd = midStart + "\\middle|".length;
+    for (const pos of [emptyMidSrc.indexOf("(") + 1, midStart, midStart + 3]) {
+      assert.equal(isPosInsideHiddenSyntax(emptyMidTree, pos), true, `expected hidden at ${pos}`);
+      assert.equal(resolveSourcePreviewCaret(emptyMidTree, emptyMidStops, pos, "hide"), null);
+      assert.equal(resolveSourcePreviewCaret(emptyMidTree, emptyMidStops, pos, "dim-boundary")?.approx, true);
+    }
+    assert.equal(isPosInsideHiddenSyntax(emptyMidTree, midEnd), false);
+    assert.equal(resolveSourcePreviewCaret(emptyMidTree, emptyMidStops, midEnd + 1, "hide")?.approx, false);
+  });
+
+  it("[BUG-34 & BUG-77] snaps trailing \\hline/\\hdashline and trailing \\middle| gaps cleanly without null or jump-to-0", () => {
+    for (const rule of ["\\hline", "\\hdashline"]) {
+      const envSrc = `\\begin{array}{c} a \\\\ ${rule}   \\end{array}`;
+      const envTree = buildMathTree(envSrc);
+      const envStops = collectCaretStops(envTree);
+      const afterBreak = envSrc.indexOf("\\\\") + 2;
+      const inRule = envSrc.indexOf(rule) + 3;
+      const afterRule = envSrc.indexOf(rule) + rule.length;
+      const trailingSpace = envSrc.indexOf("\\end{array}") - 1;
+      const beforeEnd = envSrc.indexOf("\\end{array}");
+
+      for (const pos of [afterBreak, inRule, afterRule, trailingSpace, beforeEnd]) {
+        assert.equal(resolveSourcePreviewCaret(envTree, envStops, pos, "hide"), null, `${rule}@${pos}`);
+        const dim = resolveSourcePreviewCaret(envTree, envStops, pos, "dim-boundary");
+        assert.ok(dim, `expected non-null dim caret for ${rule}@${pos}`);
+        assert.equal(dim.approx, true);
+        assert.equal(dim.stop.offset, envSrc.length, `${rule}@${pos} must snap to env end, never 0`);
+      }
+
+      // Shift+Click from trailing space after `\hline` to end of env must collapse (not select [0, envSrc.length])
+      assert.equal(
+        resolveSourcePreviewShiftSelection(envTree, envStops, trailingSpace, envSrc.length),
+        null
+      );
+    }
+
+    // Root-level trailing `\hline` snaps to preceding `\\` `coreFrom`
+    const rootRuleSrc = "a \\\\ \\hline  ";
+    const rootRuleTree = buildMathTree(rootRuleSrc);
+    const rootRuleStops = collectCaretStops(rootRuleTree);
+    const rootDim = resolveSourcePreviewCaret(rootRuleTree, rootRuleStops, rootRuleSrc.length - 1, "dim-boundary");
+    assert.ok(rootDim && rootDim.approx);
+    assert.equal(rootDim.stop.offset, rootRuleSrc.indexOf("\\\\"));
+
+    // Trailing `\middle|` gap inside `\left( a \middle| |\right)` snaps to `obj.coreTo` (never `0`)
+    const trailMidSrc = "\\left( a \\middle| \\right)";
+    const trailMidTree = buildMathTree(trailMidSrc);
+    const trailMidStops = collectCaretStops(trailMidTree);
+    const afterMidSpace = trailMidSrc.indexOf("\\right)");
+    assert.equal(resolveSourcePreviewCaret(trailMidTree, trailMidStops, afterMidSpace, "hide"), null);
+    const trailDim = resolveSourcePreviewCaret(trailMidTree, trailMidStops, afterMidSpace, "dim-boundary");
+    assert.ok(trailDim && trailDim.approx);
+    assert.equal(trailDim.stop.offset, trailMidSrc.length);
+
+    // Leading/consecutive `\middle|` inside `\left(...\right)` also resolves cleanly in dim-boundary
+    const leadMidSrc = "\\left( \\middle| b \\right)";
+    const leadMidTree = buildMathTree(leadMidSrc);
+    const leadMidStops = collectCaretStops(leadMidTree);
+    const leadDim = resolveSourcePreviewCaret(
+      leadMidTree,
+      leadMidStops,
+      leadMidSrc.indexOf("middle") + 2,
+      "dim-boundary"
+    );
+    assert.ok(leadDim && leadDim.approx);
+    assert.equal(leadDim.stop.offset, 0);
+  });
+
+  it("[BUG-59] emits marker-less fallback run for isolated/boundary \\middle| selection and merges across covered siblings", () => {
+    const src = "\\left( a \\middle| b \\right)";
+    const tree = buildMathTree(src);
+    const lr = tree.roots[0];
+    assert.equal(lr.kind, "bracket");
+    const [aObj, midObj, bObj] = lr.slots[0].children;
+
+    // Partial `\mid` -> empty
+    assert.deepEqual(
+      collectStrictSourceSelectionRuns(tree, midObj.coreFrom, midObj.coreFrom + 4),
+      []
+    );
+
+    // Exact `\middle|` -> 1 marker-less fallback run
+    const exactMid = collectStrictSourceSelectionRuns(tree, midObj.coreFrom, midObj.coreTo);
+    assert.deepEqual(exactMid, [
+      { startOffset: midObj.coreFrom, endOffset: midObj.coreTo, markers: [], markerGroups: [] },
+    ]);
+
+    // `a \middle| b` -> single unified run with both visible markers
+    const spanning = collectStrictSourceSelectionRuns(tree, aObj.coreFrom, bObj.coreTo);
+    assert.equal(spanning.length, 1);
+    assert.equal(spanning[0].startOffset, aObj.coreFrom);
+    assert.equal(spanning[0].endOffset, bObj.coreTo);
+    assert.deepEqual(spanning[0].markers, [objectMarker(aObj.id), objectMarker(bObj.id)]);
+
+    // `a \middle|` (without `b`) -> 2 runs (`a` + marker-less `\middle|`)
+    const leftEdge = collectStrictSourceSelectionRuns(tree, aObj.coreFrom, midObj.coreTo);
+    assert.equal(leftEdge.length, 2);
+    assert.deepEqual(leftEdge[0].markers, [objectMarker(aObj.id)]);
+    assert.deepEqual(leftEdge[1], {
+      startOffset: midObj.coreFrom,
+      endOffset: midObj.coreTo,
+      markers: [],
+      markerGroups: [],
+    });
+
+    // `\middle| b` (without `a`) -> 2 runs (marker-less `\middle|` + `b`)
+    const rightEdge = collectStrictSourceSelectionRuns(tree, midObj.coreFrom, bObj.coreTo);
+    assert.equal(rightEdge.length, 2);
+    assert.deepEqual(rightEdge[0], {
+      startOffset: midObj.coreFrom,
+      endOffset: midObj.coreTo,
+      markers: [],
+      markerGroups: [],
+    });
+    assert.deepEqual(rightEdge[1].markers, [objectMarker(bObj.id)]);
   });
 });

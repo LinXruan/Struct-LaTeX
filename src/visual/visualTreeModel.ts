@@ -115,8 +115,20 @@ export function isColorSwitchBracket(obj: LatexObject): boolean {
   return obj.kind === "bracket" && obj.subtype === "cmd" && obj.name === "\\color";
 }
 
+export function isTagCommandBracket(obj: LatexObject): boolean {
+  return (
+    obj.kind === "bracket" &&
+    obj.subtype === "cmd" &&
+    (obj.name === "\\tag" || obj.name === "\\tag*")
+  );
+}
+
 export function isInvisibleModifier(obj: LatexObject): boolean {
-  return isColorSwitchBracket(obj) || (obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text));
+  return (
+    isColorSwitchBracket(obj) ||
+    isTagCommandBracket(obj) ||
+    (obj.kind === "word" && INVISIBLE_MODIFIER_COMMANDS.has(obj.text))
+  );
 }
 
 export function isMiddleDelimWord(obj: LatexObject): boolean {

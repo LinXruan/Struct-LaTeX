@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import { extractBlockquotePrefix } from "../../src/editor/blockquoteContext";
 import {
+  BlockMathNativeSuppressor,
+  isCandidatePosForTarget,
+  isNativeLivePreviewCandidate,
+} from "../../src/editor/blockMathNativeSuppressor";
+import {
   BlockMathPreviewConfig,
+  BlockMathPreviewTarget,
   classifyBlockPreviewTransition,
   resolveBlockMathPreviewTarget,
 } from "../../src/editor/blockMathPreviewState";
@@ -278,5 +285,258 @@ describe("Block Math Preview State Resolver", () => {
       classifyBlockPreviewTransition({ ...base, prevReadOnly: true, nextReadOnly: false }),
       "recompute"
     );
+  });
+
+  it("[PLAN 115 / BUG-57] rejects %-comment-only block math while resolving escaped \\% and commented formulas with content", () => {
+    const commentOnly = "$$\n% just a comment\n$$";
+    assert.equal(resolveBlockMathPreviewTarget(makeState(commentOnly, 5), makeConfig()), null);
+
+    const quotedCommentOnly = "> $$\n> % line 1\n> % line 2\n> $$";
+    assert.equal(
+      resolveBlockMathPreviewTarget(makeState(quotedCommentOnly, quotedCommentOnly.indexOf("line 1")), makeConfig()),
+      null
+    );
+
+    const escapedPct = "$$\n\\%\n$$";
+    assert.equal(
+      resolveBlockMathPreviewTarget(makeState(escapedPct, escapedPct.indexOf("\\%")), makeConfig())?.tex,
+      "\\%"
+    );
+
+    const commentWithMath = "$$\n% header\nx + 1\n$$";
+    assert.equal(
+      resolveBlockMathPreviewTarget(makeState(commentWithMath, commentWithMath.indexOf("x + 1")), makeConfig())?.tex,
+      "% header\nx + 1"
+    );
+  });
+});
+
+describe("PLAN 115 — BlockMathNativeSuppressor (BUG-56, BUG-78, BUG-99)", () => {
+  interface FakeEl {
+    classes: Set<string>;
+    classList: {
+      contains: (c: string) => boolean;
+      add: (c: string) => void;
+      remove: (c: string) => void;
+    };
+    isConnected: boolean;
+    nextElementSibling: FakeEl | null;
+    previousElementSibling: FakeEl | null;
+    querySelector: (sel: string) => unknown;
+  }
+
+  function mkFakeEl(
+    classes: string[],
+    opts?: { descendants?: Record<string, boolean>; isConnected?: boolean }
+  ): FakeEl {
+    const set = new Set(classes);
+    const desc = opts?.descendants ?? {};
+    return {
+      classes: set,
+      classList: {
+        contains: (c: string) => set.has(c),
+        add: (c: string) => set.add(c),
+        remove: (c: string) => set.delete(c),
+      },
+      isConnected: opts?.isConnected ?? true,
+      nextElementSibling: null,
+      previousElementSibling: null,
+      querySelector: (sel: string) => {
+        for (const part of sel.split(",").map((s) => s.trim())) {
+          if (desc[part]) return {};
+        }
+        return null;
+      },
+    };
+  }
+
+  it("[BUG-99] strictly accepts native block-math nodes and rejects callouts, tables, and markdown/HTML embeds", () => {
+    assert.equal(isNativeLivePreviewCandidate(null), false);
+    assert.equal(isNativeLivePreviewCandidate(mkFakeEl(["math-block"]) as unknown as Element), true);
+    assert.equal(isNativeLivePreviewCandidate(mkFakeEl(["cm-embed-block", "cm-math"]) as unknown as Element), true);
+    assert.equal(
+      isNativeLivePreviewCandidate(
+        mkFakeEl(["cm-embed-block"], { descendants: { ".math-block": true } }) as unknown as Element
+      ),
+      true
+    );
+    assert.equal(
+      isNativeLivePreviewCandidate(
+        mkFakeEl(["cm-preview-code-block"], { descendants: { ".math-block": true } }) as unknown as Element
+      ),
+      true
+    );
+
+    // Rejected direct classes
+    for (const badCls of [
+      ["sl-block-preview"],
+      ["sl-visual-block"],
+      ["cm-embed-block", "cm-callout"],
+      ["cm-embed-block", "cm-table-widget"],
+      ["cm-embed-block", "markdown-embed"],
+      ["cm-embed-block", "internal-embed"],
+      ["cm-embed-block", "cm-html-embed"],
+      ["cm-embed-block"],
+    ]) {
+      assert.equal(
+        isNativeLivePreviewCandidate(
+          mkFakeEl(badCls, { descendants: { ".math-block": true } }) as unknown as Element
+        ),
+        badCls.length === 1 && badCls[0] === "cm-embed-block" ? true : false,
+        `Unexpected candidate classification for ${badCls.join(".")}`
+      );
+    }
+
+    // Rejected wrapper `.cm-embed-block` / `.cm-preview-code-block` containing nested non-math embeds + `.math-block`
+    for (const nestedBad of [".callout", ".cm-callout", ".cm-table-widget", ".markdown-embed", ".internal-embed"]) {
+      assert.equal(
+        isNativeLivePreviewCandidate(
+          mkFakeEl(["cm-embed-block"], {
+            descendants: { ".math-block": true, [nestedBad]: true },
+          }) as unknown as Element
+        ),
+        false,
+        `Must reject wrapper containing ${nestedBad}`
+      );
+      assert.equal(
+        isNativeLivePreviewCandidate(
+          mkFakeEl(["cm-preview-code-block"], {
+            descendants: { ".math-block": true, [nestedBad]: true },
+          }) as unknown as Element
+        ),
+        false,
+        `Must reject preview code block containing ${nestedBad}`
+      );
+    }
+  });
+
+  it("[BUG-56] distinguishes same-line sibling block math from single-block trailing text", () => {
+    // Two blocks on same line: `$$a$$ $$b$$` -> targeting `$$a$$` must NOT hide `$$b$$` at pos 6 or endLineTo (11)
+    const dualDoc = "$$a$$ $$b$$";
+    const dualState = makeState(dualDoc, 3);
+    const leftTarget = resolveBlockMathPreviewTarget(dualState, makeConfig())!;
+    assert.ok(leftTarget);
+    assert.equal(isCandidatePosForTarget(dualState, -1, leftTarget), false);
+    assert.equal(isCandidatePosForTarget(dualState, 0, leftTarget), true);
+    assert.equal(isCandidatePosForTarget(dualState, 5, leftTarget), true);
+    assert.equal(isCandidatePosForTarget(dualState, 6, leftTarget), false);
+    assert.equal(isCandidatePosForTarget(dualState, dualDoc.length, leftTarget), false);
+
+    // Adjacent `$$a$$$$b$$` with zero space between blocks
+    const adjDoc = "$$a$$$$b$$";
+    const adjState = makeState(adjDoc, 3);
+    const adjTarget = resolveBlockMathPreviewTarget(adjState, makeConfig())!;
+    assert.equal(isCandidatePosForTarget(adjState, adjDoc.length, adjTarget), false);
+
+    // Single block with trailing prose or inline math or inline code `$$` -> endLineTo IS accepted
+    for (const singleDoc of ["foo $$a$$ bar", "$$a$$ $b$", "$$a$$ `$$`"]) {
+      const s = makeState(singleDoc, singleDoc.indexOf("a"));
+      const t = resolveBlockMathPreviewTarget(s, makeConfig())!;
+      assert.ok(t);
+      assert.equal(isCandidatePosForTarget(s, t.blockTo, t), true, singleDoc);
+      assert.equal(isCandidatePosForTarget(s, t.endLineTo, t), true, singleDoc);
+      if (t.endLineTo > t.blockTo + 1) {
+        assert.equal(isCandidatePosForTarget(s, t.blockTo + 1, t), false, singleDoc);
+      }
+    }
+  });
+
+  it("[BUG-78] observes contentDOM only while active and re-suppresses async native .math-block replacements", () => {
+    const doc = "$$\nx^2\n$$";
+    const state = makeState(doc, 4);
+    let target: BlockMathPreviewTarget | null = resolveBlockMathPreviewTarget(state, makeConfig());
+    assert.ok(target);
+
+    const previewEl = mkFakeEl(["sl-block-preview"]);
+    const native1 = mkFakeEl(["cm-embed-block", "cm-math"]);
+    const native2 = mkFakeEl(["cm-embed-block", "cm-math"]);
+    previewEl.nextElementSibling = native1;
+
+    const posMap = new Map<unknown, number>([
+      [native1, target.endLineTo],
+      [native2, target.endLineTo],
+    ]);
+
+    const contentChildren: FakeEl[] = [previewEl, native1];
+    const contentDOM = { children: contentChildren } as unknown as HTMLElement;
+    const editorDom = { contains: () => true } as unknown as HTMLElement;
+
+    let observeCalls = 0;
+    let disconnectCalls = 0;
+    let lastObserverCb: ((records: MutationRecord[]) => void) | null = null;
+    const g = globalThis as unknown as Record<string, unknown>;
+    const prevMO = g.MutationObserver;
+    g.MutationObserver = class FakeMutationObserver {
+      constructor(cb: (records: MutationRecord[]) => void) {
+        lastObserverCb = cb;
+      }
+      observe(_el: unknown, opts: { childList?: boolean; subtree?: boolean }) {
+        assert.equal(opts.childList, true);
+        assert.equal(opts.subtree, undefined);
+        observeCalls++;
+      }
+      disconnect() {
+        disconnectCalls++;
+      }
+    };
+
+    try {
+      const pendingMeasures: Array<{ read: () => unknown; write: (v: unknown) => void }> = [];
+      const flushMeasures = () => {
+        for (const m of pendingMeasures.splice(0, pendingMeasures.length)) {
+          m.write(m.read());
+        }
+      };
+
+      const fakeView = {
+        state,
+        dom: editorDom,
+        contentDOM,
+        posAtDOM: (el: unknown) => posMap.get(el) ?? -1,
+        requestMeasure: (spec: { read: () => unknown; write: (v: unknown) => void }) => {
+          pendingMeasures.push(spec);
+        },
+      } as unknown as EditorView;
+
+      const suppressor = new BlockMathNativeSuppressor(fakeView, () => target);
+      suppressor.sync();
+      assert.equal(observeCalls, 1);
+      assert.equal(disconnectCalls, 0);
+      flushMeasures();
+      assert.equal(native1.classes.has("sl-native-block-preview-hidden"), true);
+
+      // Simulate Obsidian asynchronously detaching native1 and mounting native2 without a CM6 update
+      native1.isConnected = false;
+      previewEl.nextElementSibling = native2;
+      contentChildren.splice(1, 1, native2);
+      lastObserverCb!([
+        {
+          removedNodes: [native1],
+          addedNodes: [native2],
+        } as unknown as MutationRecord,
+      ]);
+      flushMeasures();
+      assert.equal(native1.classes.has("sl-native-block-preview-hidden"), false);
+      assert.equal(native2.classes.has("sl-native-block-preview-hidden"), true);
+
+      // Leaving block math disconnects observer and restores suppressed class
+      target = null;
+      suppressor.sync();
+      assert.equal(disconnectCalls, 1);
+      assert.equal(native2.classes.has("sl-native-block-preview-hidden"), false);
+
+      // Re-entering re-observes; destroy disconnects cleanly
+      target = resolveBlockMathPreviewTarget(state, makeConfig());
+      suppressor.sync();
+      assert.equal(observeCalls, 2);
+      flushMeasures();
+      assert.equal(native2.classes.has("sl-native-block-preview-hidden"), true);
+
+      suppressor.destroy();
+      assert.equal(disconnectCalls, 2);
+      assert.equal(native2.classes.has("sl-native-block-preview-hidden"), false);
+    } finally {
+      g.MutationObserver = prevMO;
+    }
   });
 });

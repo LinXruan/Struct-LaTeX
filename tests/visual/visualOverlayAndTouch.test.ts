@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { findTouchById, startDragSession } from "../../src/editor/visual/dragSession";
+import { computeAxisEdgeDelta, MathMouseController } from "../../src/editor/visual/mathMouseController";
 import { attachTouchGesture } from "../../src/editor/visual/touchGesture";
 import { VisualActionPill } from "../../src/editor/visual/visualActionPill";
+import { VisualHandleController } from "../../src/editor/visual/visualHandleController";
 import { VisualSelectionOverlay } from "../../src/editor/visual/visualSelectionOverlay";
 
 type Listener = (ev: unknown) => void;
@@ -1081,5 +1083,424 @@ describe("VisualSelectionOverlay, TouchGesture & VisualActionPill", () => {
 
       overlay.destroy();
     });
+  });
+
+  it("BUG-83: startDragSession ignores non-primary mouseup, cancels mouse drag on Escape, and cancels mouse/touch on visibilitychange hidden", () => {
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        map,
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    const doc = { ...makeEmitter(), visibilityState: "visible" };
+    const win = { ...makeEmitter(), document: doc };
+
+    // 1. Non-primary mouseup (right/middle button) must NOT finish mouse drag; button 0 does
+    const ends: Array<[boolean, boolean]> = [];
+    startDragSession({
+      win: win as unknown as Window,
+      mode: "mouse",
+      startX: 10,
+      startY: 10,
+      onMove: () => undefined,
+      onEnd: (didMove, cancelled) => ends.push([didMove, cancelled]),
+    });
+    win.emit("mousemove", { clientX: 25, clientY: 10, buttons: 1 });
+    win.emit("mouseup", { button: 2 });
+    win.emit("mouseup", { button: 1 });
+    assert.equal(ends.length, 0);
+    win.emit("mouseup", { button: 0 });
+    assert.deepEqual(ends, [[true, false]]);
+    assert.equal(win.map.get("keydown")?.length ?? 0, 0);
+    assert.equal(doc.map.get("visibilitychange")?.length ?? 0, 0);
+
+    // 2. Pressing Escape during mouse drag cancels with cancelled=true and detaches all listeners
+    ends.length = 0;
+    startDragSession({
+      win: win as unknown as Window,
+      mode: "mouse",
+      startX: 10,
+      startY: 10,
+      onMove: () => undefined,
+      onEnd: (didMove, cancelled) => ends.push([didMove, cancelled]),
+    });
+    win.emit("keydown", { key: "Shift" });
+    assert.equal(ends.length, 0);
+    win.emit("keydown", { key: "Escape" });
+    assert.deepEqual(ends, [[false, true]]);
+    assert.equal(win.map.get("mousemove")?.length ?? 0, 0);
+    assert.equal(win.map.get("keydown")?.length ?? 0, 0);
+    assert.equal(doc.map.get("visibilitychange")?.length ?? 0, 0);
+
+    // 3. visibilitychange to hidden cancels both mouse and touch sessions cleanly
+    for (const mode of ["mouse", "touch"] as const) {
+      ends.length = 0;
+      doc.visibilityState = "visible";
+      startDragSession({
+        win: win as unknown as Window,
+        mode,
+        startX: 10,
+        startY: 10,
+        onMove: () => undefined,
+        onEnd: (didMove, cancelled) => ends.push([didMove, cancelled]),
+      });
+      doc.emit("visibilitychange", {});
+      assert.equal(ends.length, 0);
+      doc.visibilityState = "hidden";
+      doc.emit("visibilitychange", {});
+      assert.deepEqual(ends, [[false, true]]);
+      assert.equal(doc.map.get("visibilitychange")?.length ?? 0, 0);
+    }
+  });
+
+  it("BUG-86: TouchGestureHandle.cancel() aborts pending long-press and active slide without detaching listeners", async () => {
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    const win = {
+      ...makeEmitter(),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    const rootEmitter = makeEmitter();
+    const root = { ...rootEmitter, ownerDocument: { defaultView: win } };
+    const events: string[] = [];
+
+    const gesture = attachTouchGesture({
+      root: root as unknown as HTMLElement,
+      isIgnoredTarget: () => false,
+      onTouchActivity: () => undefined,
+      onTap: (x, y) => events.push(`tap:${x},${y}`),
+      onDoubleTap: () => false,
+      onLongPressStart: (x, y) => {
+        events.push(`lp-start:${x},${y}`);
+        return true;
+      },
+      onLongPressMove: (x, y) => events.push(`lp-move:${x},${y}`),
+      onLongPressEnd: () => events.push("lp-end"),
+      longPressMs: 25,
+    });
+
+    // 1. cancel() during pending phase prevents long-press firing and suppresses tap on release
+    rootEmitter.emit("touchstart", { touches: [{ identifier: 1, clientX: 20, clientY: 20 }], target: root });
+    gesture.cancel();
+    await new Promise((r) => setTimeout(r, 40));
+    rootEmitter.emit("touchend", { touches: [] });
+    assert.deepEqual(events, []);
+
+    // 2. cancel() during active sliding stops drag session without detaching root listeners
+    rootEmitter.emit("touchstart", { touches: [{ identifier: 2, clientX: 30, clientY: 20 }], target: root });
+    await new Promise((r) => setTimeout(r, 40));
+    gesture.cancel();
+    win.emit("touchmove", { touches: [{ identifier: 2, clientX: 60, clientY: 20 }] });
+    rootEmitter.emit("touchend", { touches: [] });
+    assert.deepEqual(events, ["lp-start:30,20"]);
+
+    // 3. Subsequent tap still works because cancel() keeps DOM listeners bound
+    rootEmitter.emit("touchstart", { touches: [{ identifier: 3, clientX: 12, clientY: 14 }], target: root });
+    rootEmitter.emit("touchend", { touches: [] });
+    assert.deepEqual(events, ["lp-start:30,20", "tap:12,14"]);
+
+    gesture.destroy();
+  });
+
+  it("BUG-13, BUG-84, BUG-85: MathMouseController guards re-entrant destroy/stopDrag, coalesces moves via rAF, and supports 2D edge auto-scroll", () => {
+    // 1. Pure computeAxisEdgeDelta checks
+    assert.equal(computeAxisEdgeDelta(50, 0, 100, 20, 200), 0);
+    assert.equal(computeAxisEdgeDelta(5, 0, 100, 0, 200), 0); // already at start
+    assert.ok(computeAxisEdgeDelta(5, 0, 100, 30, 200) < 0); // leading zone scrolls backward
+    assert.equal(computeAxisEdgeDelta(95, 0, 100, 200, 200), 0); // already at end
+    assert.ok(computeAxisEdgeDelta(95, 0, 100, 50, 200) > 0); // trailing zone scrolls forward
+    assert.equal(computeAxisEdgeDelta(95, 0, 100, 0, 1), 0); // non-scrollable
+
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        map,
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let rafId = 1;
+    const win = {
+      ...makeEmitter(),
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        const id = rafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => {
+        rafQueue.delete(id);
+      },
+    };
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(16);
+    };
+
+    // 2. BUG-13: dispatchCollapsed synchronously calling stopDrag() or destroy() must NOT start leaked drag
+    const root1 = makeEmitter();
+    let mode1: "stop" | "destroy" = "stop";
+    const ctrl1 = new MathMouseController({
+      getWindow: () => win as unknown as Window,
+      onShiftClick: () => null,
+      onDoubleClick: () => undefined,
+      onTripleClick: () => undefined,
+      hitStopOffset: () => 2,
+      dispatchCollapsed: () => {
+        if (mode1 === "stop") ctrl1.stopDrag();
+        else ctrl1.destroy();
+      },
+      selectToPoint: () => undefined,
+    });
+    ctrl1.bind(root1 as unknown as HTMLElement);
+    root1.emit("mousedown", {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      detail: 1,
+      shiftKey: false,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.equal(ctrl1.hasActiveSession(), false);
+    assert.equal(win.map.get("mousemove")?.length ?? 0, 0);
+
+    mode1 = "destroy";
+    root1.emit("mousedown", {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      detail: 1,
+      shiftKey: false,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.equal(ctrl1.hasActiveSession(), false);
+    assert.equal(win.map.get("mousemove")?.length ?? 0, 0);
+    // Direct startMouseDrag after destroy is a no-op
+    ctrl1.startMouseDrag(0, 10, 10);
+    assert.equal(ctrl1.hasActiveSession(), false);
+
+    // 3. BUG-85 + BUG-84: leading+trailing rAF move coalescing, mouseup flush, and 2D edge auto-scroll
+    const root2 = makeEmitter();
+    const moves: Array<[number, number, number]> = [];
+    const hVp = {
+      scrollLeft: 20,
+      clientWidth: 100,
+      scrollWidth: 300,
+      getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }),
+    };
+    const vVp = {
+      scrollTop: 30,
+      clientHeight: 100,
+      scrollHeight: 400,
+      getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }),
+    };
+    const ctrl2 = new MathMouseController({
+      getWindow: () => win as unknown as Window,
+      onShiftClick: () => null,
+      onDoubleClick: () => undefined,
+      onTripleClick: () => undefined,
+      hitStopOffset: () => 1,
+      dispatchCollapsed: () => undefined,
+      selectToPoint: (anchor, x, y) => moves.push([anchor, x, y]),
+      getAutoScrollViewport: () => hVp as unknown as HTMLElement,
+      getVerticalAutoScrollViewport: () => vVp as unknown as HTMLElement,
+    });
+    ctrl2.bind(root2 as unknown as HTMLElement);
+    root2.emit("mousedown", {
+      button: 0,
+      clientX: 50,
+      clientY: 50,
+      detail: 1,
+      shiftKey: false,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.equal(ctrl2.hasActiveSession(), true);
+
+    // Leading move delivers immediately; subsequent moves within same frame coalesce
+    win.emit("mousemove", { clientX: 60, clientY: 50, buttons: 1 });
+    win.emit("mousemove", { clientX: 70, clientY: 50, buttons: 1 });
+    win.emit("mousemove", { clientX: 95, clientY: 96, buttons: 1 });
+    assert.deepEqual(moves, [[1, 60, 50]]);
+
+    // Flushing rAF delivers latest coalesced move (95, 96) and arms 2D edge auto-scroll
+    flushRaf();
+    assert.deepEqual(moves, [[1, 60, 50], [1, 95, 96]]);
+    // Next rAF ticks 2D auto-scroll on BOTH X and Y viewports simultaneously
+    const prevX = hVp.scrollLeft;
+    const prevY = vVp.scrollTop;
+    flushRaf();
+    assert.ok(hVp.scrollLeft > prevX);
+    assert.ok(vVp.scrollTop > prevY);
+
+    // Coalesced move right before mouseup is flushed synchronously on mouseup
+    win.emit("mousemove", { clientX: 55, clientY: 55, buttons: 1 });
+    win.emit("mousemove", { clientX: 42, clientY: 48, buttons: 1 });
+    const countBeforeUp = moves.length;
+    win.emit("mouseup", { button: 0 });
+    assert.equal(moves.length, countBeforeUp + 1);
+    assert.deepEqual(moves[moves.length - 1], [1, 42, 48]);
+    assert.equal(ctrl2.hasActiveSession(), false);
+
+    // Cancelled drag (Escape) drops pendingMove instead of flushing
+    moves.length = 0;
+    root2.emit("mousedown", {
+      button: 0,
+      clientX: 50,
+      clientY: 50,
+      detail: 1,
+      shiftKey: false,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    win.emit("mousemove", { clientX: 60, clientY: 50, buttons: 1 });
+    win.emit("mousemove", { clientX: 75, clientY: 50, buttons: 1 });
+    win.emit("keydown", { key: "Escape" });
+    assert.deepEqual(moves, [[1, 60, 50]]);
+    ctrl2.destroy();
+  });
+
+  it("BUG-14 & BUG-101: VisualHandleController forwards onDragStateChanged, resets dragging on clicks, extends Shift+drag, and detaches on destroy", () => {
+    const makeEmitter = () => {
+      const map = new Map<string, Listener[]>();
+      return {
+        map,
+        addEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        },
+        removeEventListener: (type: string, fn: Listener) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit: (type: string, ev: unknown) => {
+          for (const fn of [...(map.get(type) ?? [])]) fn(ev);
+        },
+      };
+    };
+
+    const win = makeEmitter();
+    const root = makeEmitter();
+    const dragStates: boolean[] = [];
+    const selected: Array<[number, number, number]> = [];
+    const controller = new VisualHandleController({
+      getWindow: () => win as unknown as Window,
+      getRootRect: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }) as DOMRect,
+      getLastTouchAt: () => 0,
+      markTouch: () => undefined,
+      syntheticMouseGuardMs: 700,
+      isHandleNode: () => false,
+      getLastCaretRect: () => null,
+      getLastOverlay: () => null,
+      getSelectionRange: () => ({ anchor: 1, head: 2, from: 1, to: 2 }),
+      getHeadRelPos: () => 2,
+      isEmptyRegion: () => false,
+      hitStopOffset: (x) => (x >= 0 ? Math.round(x / 10) : null),
+      dispatchCollapsed: () => undefined,
+      selectToPoint: (anchor, x, y) => selected.push([anchor, x, y]),
+      selectAllAtPoint: () => undefined,
+      selectObjectAtPoint: () => undefined,
+      onDragStateChanged: (d) => dragStates.push(d),
+      onMousePointerDown: () => undefined,
+      onCaretHandleDragStart: () => undefined,
+      onEdgeHandleDragStart: () => undefined,
+      onHideActionPill: () => undefined,
+      onToggleCaretPill: () => undefined,
+      onShowSelectionPillIfSelected: () => undefined,
+      onOpenContextMenu: () => undefined,
+      onFocusProxy: () => undefined,
+    });
+    controller.bindRootMouseEvents(root as unknown as HTMLElement);
+
+    // 1. Plain single click resets dragging to false, drag toggles true -> false on mouseup
+    root.emit("mousedown", {
+      button: 0,
+      clientX: 20,
+      clientY: 10,
+      detail: 1,
+      shiftKey: false,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.equal(dragStates[dragStates.length - 1], false);
+    win.emit("mousemove", { clientX: 40, clientY: 10, buttons: 1 });
+    assert.equal(dragStates[dragStates.length - 1], true);
+    win.emit("mouseup", { button: 0 });
+    assert.equal(dragStates[dragStates.length - 1], false);
+
+    // 2. BUG-101: Shift+mousedown selects to click point and continues dragging from fixed anchor (1)
+    selected.length = 0;
+    root.emit("mousedown", {
+      button: 0,
+      clientX: 30,
+      clientY: 10,
+      detail: 1,
+      shiftKey: true,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+    });
+    assert.deepEqual(selected, [[1, 30, 10]]);
+    win.emit("mousemove", { clientX: 50, clientY: 10, buttons: 1 });
+    assert.deepEqual(selected, [[1, 30, 10], [1, 50, 10]]);
+    win.emit("mouseup", { button: 0 });
+    assert.equal(dragStates[dragStates.length - 1], false);
+
+    // 3. destroy() detaches both mousedown and contextmenu listeners from root
+    controller.destroy();
+    assert.equal(root.map.get("mousedown")?.length ?? 0, 0);
+    assert.equal(root.map.get("contextmenu")?.length ?? 0, 0);
   });
 });

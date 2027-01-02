@@ -591,6 +591,24 @@ test("[BUG 6 / VM-04, VM-05, VM-06, VM-12] eliminates ghost/dangling stops and c
   );
 });
 
+test("[PLAN 115 / BUG-79] \\tag/\\tag* emit no ghost stops in math mode and stay atomic inside \\text{}", () => {
+  for (const src of ["x = 1 \\tag{1}", "x = 1 \\tag*{*}"]) {
+    const stops = assertAllStopMarkersRendered(src);
+    assert.equal(stops[stops.length - 1].offset, src.length);
+    assert.equal(
+      stops.some((s) => s.offset > src.indexOf("\\tag") && s.offset < src.length),
+      false,
+      `Must not emit interior stops inside ${src}`
+    );
+  }
+
+  const textTagStops = assertAllStopMarkersRendered("\\text{\\tag{1}}");
+  assert.deepEqual(
+    textTagStops.map((s) => s.offset),
+    [0, 6, 13, 14]
+  );
+});
+
 test("[PLAN 101] CaretStop equivalence ranges resolve trailing/leading whitespace, invisible modifiers, and comments without left-bias", () => {
   const assertStopMatches = (
     src: string,

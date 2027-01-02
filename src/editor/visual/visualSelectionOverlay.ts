@@ -230,7 +230,7 @@ export class VisualSelectionOverlay {
 
   destroy(): void {
     this.touchGesture.destroy();
-    this.handleController.stop();
+    this.handleController.destroy();
     this.host.hideActionPill();
     this.renderer.destroy();
   }

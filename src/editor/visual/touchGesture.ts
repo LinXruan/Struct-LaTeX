@@ -20,6 +20,7 @@ export interface TouchGestureOptions {
 }
 
 export interface TouchGestureHandle {
+  cancel: () => void;
   destroy: () => void;
 }
 
@@ -217,12 +218,17 @@ export function attachTouchGesture(opts: TouchGestureOptions): TouchGestureHandl
   root.addEventListener("touchend", onTouchEnd, { passive: true });
   root.addEventListener("touchcancel", onTouchCancel, { passive: true });
 
+  const cancel = (): void => {
+    cancelTimer();
+    stopSlide();
+    phase = "idle";
+    primaryTouchId = undefined;
+  };
+
   return {
+    cancel,
     destroy: () => {
-      cancelTimer();
-      stopSlide();
-      phase = "idle";
-      primaryTouchId = undefined;
+      cancel();
       root.removeEventListener("touchstart", onTouchStart);
       root.removeEventListener("touchmove", onTouchMove);
       root.removeEventListener("touchend", onTouchEnd);

@@ -491,6 +491,117 @@ describe("Inline Math Preview — readOnly transitions [4.8]", () => {
     assert.equal(state.readOnly, false);
     assert.equal(state.field(previewField)?.tex, "x^2 + 1");
   });
+
+  it("[PLAN 115 / BUG-57] rejects comment-only inline math while keeping escaped \\% and \\text{100%}", () => {
+    const previewCfg = {
+      inlineMathPreview: "below" as const,
+      inlineMathPreviewOccupyLine: true,
+      inlineMathPreviewAlign: "center" as const,
+    };
+    const resolve = (doc: string, pos: number) =>
+      resolveInlineMathPreviewTarget(
+        EditorState.create({
+          doc,
+          selection: EditorSelection.single(pos),
+          extensions: [language.of(mockMathLanguage)],
+        }),
+        previewCfg
+      );
+
+    assert.equal(resolve("$% note$", 3), null);
+    assert.equal(resolve("$  % c1  $", 4), null);
+    assert.equal(resolve("$\\%$", 2)?.tex, "\\%");
+    assert.equal(resolve("$\\text{100%}$", 5)?.tex, "\\text{100%}");
+  });
+});
+
+describe("PLAN 115 — MathJaxCacheController errorDomCache & skipMountOnError (BUG-32, BUG-80)", () => {
+  it("[BUG-32] skipMountOnError avoids appending <mjx-merror> nodes while preserving normal mounts", () => {
+    const timers = createFakeTimers();
+    const cache = new MathJaxCacheController<FakeNode, number>({
+      loadMathJax: () => Promise.resolve(),
+      renderMath: (tex, display) => createFakeNode(tex, display, tex.includes("\\bad")),
+      finishRenderMath: () => Promise.resolve(),
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+    });
+
+    const el = createFakeContainer();
+    const skipped = cache.renderTexToElement(el, "\\bad", false, { skipMountOnError: true });
+    assert.deepEqual(skipped, { ok: true, cached: false, hasError: true });
+    assert.equal(el.children.length, 0);
+
+    // Without skipMountOnError, fallback render mounts the cached error node
+    const mountedErr = cache.renderTexToElement(el, "\\bad", false);
+    assert.deepEqual(mountedErr, { ok: true, cached: false, hasError: true });
+    assert.equal(el.children.length, 1);
+
+    // Valid TeX still mounts normally even with skipMountOnError: true
+    const okEl = createFakeContainer();
+    const valid = cache.renderTexToElement(okEl, "x+1", false, { skipMountOnError: true });
+    assert.deepEqual(valid, { ok: true, cached: false, hasError: false });
+    assert.equal(okEl.children.length, 1);
+  });
+
+  it("[BUG-80] caches up to 32 error renders with LRU eviction, invisible to getCachedTexDom and isolated from texDomCache", async () => {
+    let renderCalls = 0;
+    const getRenderCalls = (): number => renderCalls;
+    const timers = createFakeTimers();
+    const cache = new MathJaxCacheController<FakeNode, number>(
+      {
+        loadMathJax: () => Promise.resolve(),
+        renderMath: (tex, display) => {
+          renderCalls++;
+          return createFakeNode(tex, display, tex.startsWith("\\err"));
+        },
+        finishRenderMath: () => Promise.resolve(),
+        setTimer: timers.setTimer,
+        clearTimer: timers.clearTimer,
+      },
+      2
+    );
+
+    // Fill valid cache (cap 2) and flush
+    cache.renderTexToElement(createFakeContainer(), "v1", false);
+    cache.renderTexToElement(createFakeContainer(), "v2", false);
+    await cache.flushFinishRenderMath();
+    assert.equal(getRenderCalls(), 2);
+
+    // Repeated failing render reuses errorDomCache without calling renderMath twice
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false, { skipMountOnError: true });
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false, { skipMountOnError: true });
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false);
+    assert.equal(getRenderCalls(), 3);
+    assert.equal(cache.getCachedTexDom("\\err0", false), null);
+
+    // Fill errorDomCache to default cap 32: \err0..\err31
+    for (let i = 1; i < 32; i++) {
+      cache.renderTexToElement(createFakeContainer(), `\\err${i}`, false, { skipMountOnError: true });
+    }
+    assert.equal(getRenderCalls(), 34);
+
+    // Touch \err0 (LRU refresh), then insert \err32 -> evicts \err1 (oldest), keeps \err0
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false, { skipMountOnError: true });
+    assert.equal(getRenderCalls(), 34);
+    cache.renderTexToElement(createFakeContainer(), "\\err32", false, { skipMountOnError: true });
+    assert.equal(getRenderCalls(), 35);
+
+    // \err0 is still cached, \err1 was evicted and must re-render
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false, { skipMountOnError: true });
+    assert.equal(getRenderCalls(), 35);
+    cache.renderTexToElement(createFakeContainer(), "\\err1", false, { skipMountOnError: true });
+    assert.equal(getRenderCalls(), 36);
+
+    // Valid texDomCache slots were NEVER consumed or evicted by the 33 error entries
+    assert.ok(cache.getCachedTexDom("v1", false));
+    assert.ok(cache.getCachedTexDom("v2", false));
+
+    // clear() resets errorDomCache as well
+    cache.clear();
+    const beforeClearRetry = getRenderCalls();
+    cache.renderTexToElement(createFakeContainer(), "\\err0", false, { skipMountOnError: true });
+    assert.equal(getRenderCalls(), beforeClearRetry + 1);
+  });
 });
 
 describe("Scoped refresh effects & serialized save queue [4.11]", () => {

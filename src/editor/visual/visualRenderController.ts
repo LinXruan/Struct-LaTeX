@@ -2,14 +2,26 @@ import {
   ensureMathJax,
   flushFinishRenderMath,
   isMathJaxLoaded,
+  MathJaxContainerLike,
+  RenderTexOptions,
   RenderTexResult,
   renderTexToElement,
 } from "../mathJaxCache";
+import {
+  MeasuredGeometry,
+  measureVisualGeometry,
+  translateMeasuredGeometry,
+} from "./geometryMap";
 
 export interface VisualRenderMathJaxDeps {
   isMathJaxLoaded: () => boolean;
   ensureMathJax: () => Promise<void>;
-  renderTexToElement: (targetEl: HTMLElement, tex: string, display: boolean) => RenderTexResult;
+  renderTexToElement: (
+    targetEl: MathJaxContainerLike<HTMLElement>,
+    tex: string,
+    display: boolean,
+    options?: RenderTexOptions
+  ) => RenderTexResult;
   flushFinishRenderMath: () => Promise<void>;
 }
 
@@ -19,11 +31,6 @@ const DEFAULT_MATHJAX_DEPS: VisualRenderMathJaxDeps = {
   renderTexToElement,
   flushFinishRenderMath,
 };
-import {
-  MeasuredGeometry,
-  measureVisualGeometry,
-  translateMeasuredGeometry,
-} from "./geometryMap";
 
 export interface VisualRenderHost {
   readonly root: HTMLElement;
@@ -42,10 +49,16 @@ function isHiddenZeroLayout(el: Element): boolean {
   return rect.width === 0 && rect.height === 0;
 }
 
+function hasMerror(node: HTMLElement | null): boolean {
+  if (!node) return false;
+  if (node.tagName?.toLowerCase() === "mjx-merror") return true;
+  return (node.querySelector?.("mjx-merror") ?? null) !== null;
+}
+
 /**
  * Owns MathJax rendering, monotonic generation-token (`renderSeq`) cancellation,
- * scroll/resize relayout coalescing, and offscreen zero-rect geometry protection
- * for a single mounted `VisualWidgetSession`.
+ * error-isolated offscreen staging, scroll/resize relayout coalescing, and offscreen
+ * zero-rect geometry protection for a single mounted visual/preview stage.
  */
 export class VisualRenderController {
   private readonly resizeObserver: ResizeObserver | null;
@@ -126,18 +139,29 @@ export class VisualRenderController {
   render(annotatedTex: string, isBlock: boolean): void {
     const seq = ++this.renderSeq;
     const isCurrent = (): boolean => !this.destroyed && seq === this.renderSeq;
+    this.resetRenderState();
 
     const apply = (): void => {
       if (!isCurrent()) return;
-      this.host.contentEl.replaceChildren();
-      const res = this.mathJax.renderTexToElement(this.host.contentEl, annotatedTex, isBlock);
-      if (!res.ok || res.hasError || this.host.contentEl.querySelector("mjx-merror") !== null) {
+      let staged: HTMLElement | null = null;
+      const stagingSink: MathJaxContainerLike<HTMLElement> = {
+        appendChild(node: HTMLElement): HTMLElement {
+          staged = node;
+          return node;
+        },
+      };
+      const res = this.mathJax.renderTexToElement(stagingSink, annotatedTex, isBlock, {
+        skipMountOnError: true,
+      });
+      if (!res.ok || res.hasError || hasMerror(staged)) {
+        this.resetRenderState();
         queueMicrotask(() => {
           if (isCurrent()) this.host.onRenderFailed();
         });
         return;
       }
 
+      this.mountRenderedNode(staged);
       this.renderedTex = annotatedTex;
       this.renderedDisplay = isBlock;
       this.geom = null;
@@ -148,7 +172,6 @@ export class VisualRenderController {
         this.host.onGeometryUpdated(allowConsumeClick);
       };
 
-      if (this.host.root.isConnected) finalizeMeasure(false);
       const scheduleFrame = (): void => {
         if (!isCurrent()) return;
         this.getWindow().requestAnimationFrame(() => {
@@ -157,6 +180,20 @@ export class VisualRenderController {
           finalizeMeasure(true);
         });
       };
+
+      if (res.cached && this.host.root.isConnected) {
+        this.measureGeometryNow();
+        if (this.geom !== null) {
+          this.hasSettledOnce = true;
+          this.host.onGeometryUpdated(true);
+          return;
+        }
+        this.host.onGeometryUpdated(false);
+        scheduleFrame();
+        return;
+      }
+
+      if (this.host.root.isConnected) finalizeMeasure(false);
       if (!res.cached) {
         void this.mathJax
           .flushFinishRenderMath()
@@ -172,7 +209,9 @@ export class VisualRenderController {
       return;
     }
     void this.mathJax.ensureMathJax().then(apply, () => {
-      if (isCurrent()) this.host.onRenderFailed();
+      if (!isCurrent()) return;
+      this.resetRenderState();
+      this.host.onRenderFailed();
     });
   }
 
@@ -183,6 +222,18 @@ export class VisualRenderController {
 
   cancelPendingRender(): void {
     this.renderSeq++;
+    this.resetRenderState();
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.renderSeq++;
+    this.resetRenderState();
+    this.resizeObserver?.disconnect();
+  }
+
+  private resetRenderState(): void {
     this.renderedTex = null;
     this.renderedDisplay = null;
     this.geom = null;
@@ -190,12 +241,22 @@ export class VisualRenderController {
     this.cancelScheduledRelayout();
   }
 
-  destroy(): void {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    this.renderSeq++;
-    this.cancelScheduledRelayout();
-    this.resizeObserver?.disconnect();
+  private mountRenderedNode(staged: HTMLElement | null): void {
+    const contentEl = this.host.contentEl;
+    if (typeof contentEl.replaceChildren === "function") {
+      if (staged) {
+        contentEl.replaceChildren(staged);
+      } else {
+        contentEl.replaceChildren();
+      }
+      return;
+    }
+    while (contentEl.firstChild) {
+      contentEl.removeChild(contentEl.firstChild);
+    }
+    if (staged) {
+      contentEl.appendChild(staged);
+    }
   }
 
   private getWindow(): Window {

@@ -1,7 +1,12 @@
 import { finishRenderMath, loadMathJax, renderMath } from "obsidian";
-import { MathJaxCacheController, RenderTexResult } from "./mathJaxCacheCore";
+import {
+  MathJaxCacheController,
+  MathJaxContainerLike,
+  RenderTexOptions,
+  RenderTexResult,
+} from "./mathJaxCacheCore";
 
-export type { RenderTexResult };
+export type { MathJaxContainerLike, RenderTexOptions, RenderTexResult };
 
 const defaultCache = new MathJaxCacheController<HTMLElement, number>({
   loadMathJax,
@@ -49,9 +54,10 @@ export function canRenderMathJaxTex(tex: string, display = false): boolean {
  * Assumes `ensureMathJax()` has resolved before calling when uncached.
  */
 export function renderTexToElement(
-  targetEl: HTMLElement,
+  targetEl: MathJaxContainerLike<HTMLElement>,
   tex: string,
-  display = false
+  display = false,
+  options?: RenderTexOptions
 ): RenderTexResult {
-  return defaultCache.renderTexToElement(targetEl, tex, display);
+  return defaultCache.renderTexToElement(targetEl, tex, display, options);
 }

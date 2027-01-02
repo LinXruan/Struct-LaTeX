@@ -131,11 +131,16 @@ export class InlinePreviewTooltipController implements TooltipView {
       display: false,
       observeTargets: [this.dom],
       onLayoutChanged: () => this.scheduleReposition(),
-      interactive: {
-        view,
-        hitRootEl: this.dom,
-        allowScrollbarBypass: false,
+      onRenderPending: () => {
+        if (!this.destroyed) this.dom.addClass("is-measuring");
       },
+      interactive: occupyLine
+        ? {
+            view,
+            hitRootEl: this.dom,
+            allowScrollbarBypass: false,
+          }
+        : undefined,
     });
     syncTooltipFontSize(view, this.dom);
     const initial = this.getTarget(view.state);
@@ -403,6 +408,7 @@ export class InlinePreviewTooltipController implements TooltipView {
       fallbackTex: target.tex,
       display: false,
       showOverlay: target.cursorEnabled,
+      allowInteraction: target.occupyLine,
       hasFocus,
       selAnchor,
       selHead,

@@ -34,6 +34,7 @@
   pointer-events: auto;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   cursor: text;
 }
 
@@ -78,6 +79,7 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 2px 3px;
 }
 
@@ -94,6 +96,7 @@
   box-sizing: border-box;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .sl-block-preview.is-in-quote {
@@ -115,6 +118,7 @@
 .sl-preview-stage.sl-preview-block .sl-preview-canvas {
   position: relative;
   display: inline-block;
+  vertical-align: top;
   min-width: 100%;
   padding: 0 4px;
   box-sizing: border-box;

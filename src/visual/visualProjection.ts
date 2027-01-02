@@ -6,6 +6,7 @@ import {
   isInvisibleModifier,
   isMiddleDelimWord,
   isPlainSplitDelim,
+  isTagCommandBracket,
   isTextModeCompatibleBracket,
   objectMarker,
   placeholderMarker,
@@ -196,7 +197,7 @@ export function planVisualTextSlot(
     }
 
     const child = seg.child;
-    if (isInvisibleModifier(child)) {
+    if (isInvisibleModifier(child) && !isTagCommandBracket(child)) {
       items.push({ kind: "invisible", obj: child });
       continue;
     }

@@ -1,6 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { convertSourceForMathJaxRender } from "../input/dialectConverter";
 import { SourcePreviewCursorConfig, SourcePreviewTokenCaretMode } from "../input/types";
+import { hasRenderableMathContent } from "../parser/tokenizer";
 import {
   getBlockquoteDepth,
   isPosInMarkdownTable,
@@ -124,7 +125,7 @@ export function resolveBlockMathPreviewTarget(
     state.doc.sliceString(region.contentFrom, region.contentTo),
     quoteDepth
   ).trim();
-  if (rawSource.length === 0) return null;
+  if (!hasRenderableMathContent(rawSource)) return null;
 
   return {
     blockFrom: region.blockFrom,

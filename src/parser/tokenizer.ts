@@ -583,6 +583,15 @@ export function tokenizeMath(src: string): Token[] {
 }
 
 /**
+ * Returns true when `source` contains at least one non-whitespace, non-comment math token
+ * (so comment-only formulas like `% note` are treated as empty for preview rendering).
+ */
+export function hasRenderableMathContent(source: string): boolean {
+  if (!source.includes("%")) return source.trim().length > 0;
+  return tokenizeMath(source).some((t) => t.kind !== "whitespace" && t.kind !== "comment");
+}
+
+/**
  * Returns true when `src` ends inside an unclosed `"text"` or `"raw"` command argument slot
  * (such as `\text{...`, `\href{...`, `\label{...`, or `\textcolor[RGB]{...`).
  */
