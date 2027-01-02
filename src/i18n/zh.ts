@@ -210,7 +210,6 @@ export const ZH_MESSAGES: I18nMessages = {
   "draft.jsTemplate": "// 返回 { replaceLength, insert, cursorOffset? } 或 null\nreturn null;",
   "toolbar.searchPlaceholder": "搜索规则...",
   "toolbar.clearSearch": "清除搜索",
-  "toolbar.moreActions": "更多操作",
   "toolbar.allGroups": "全部分组",
   "toolbar.export": "导出 rules.json",
   "toolbar.import": "导入 rules.json",

@@ -210,7 +210,6 @@ export const EN_MESSAGES: I18nMessages = {
   "draft.jsTemplate": "// Return { replaceLength, insert, cursorOffset? } or null\nreturn null;",
   "toolbar.searchPlaceholder": "Search rules...",
   "toolbar.clearSearch": "Clear search",
-  "toolbar.moreActions": "More actions",
   "toolbar.allGroups": "All Groups",
   "toolbar.export": "Export rules.json",
   "toolbar.import": "Import rules.json",

@@ -210,7 +210,6 @@ export interface I18nMessages {
   "draft.jsTemplate": string;
   "toolbar.searchPlaceholder": string;
   "toolbar.clearSearch": string;
-  "toolbar.moreActions": string;
   "toolbar.allGroups": string;
   "toolbar.export": string;
   "toolbar.import": string;

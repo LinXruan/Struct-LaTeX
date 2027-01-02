@@ -603,11 +603,12 @@ body.theme-dark .struct-latex-logo-brace {
 
 .struct-latex-rule-section-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   margin-top: 4px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .struct-latex-rule-section-title-group {
@@ -635,20 +636,98 @@ body.theme-dark .struct-latex-logo-brace {
 .struct-latex-rule-section-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
-.struct-latex-add-menu-btn {
+.struct-latex-rule-section-actions > button.struct-latex-add-menu-btn {
   font-size: 12.5px;
   padding: 4px 10px;
+  height: 30px;
   min-height: 30px;
   white-space: nowrap;
 }
 
-.struct-latex-more-btn {
+.struct-latex-rule-actions-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--background-modifier-border);
+  flex-shrink: 0;
+}
+
+.struct-latex-ruleset-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn {
   width: 30px;
   height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  margin: 0;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  cursor: pointer;
+  transition:
+    transform 110ms ease,
+    border-color 130ms ease,
+    background-color 130ms ease,
+    color 130ms ease;
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn > svg.struct-latex-ruleset-btn-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn:hover {
+  border-color: color-mix(in srgb, var(--interactive-accent) 62%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-secondary));
+  color: var(--interactive-accent);
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn:active {
+  transform: scale(0.94);
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn.is-reset {
+  background-color: color-mix(in srgb, var(--text-error) 12%, var(--background-secondary));
+  border-color: color-mix(in srgb, var(--text-error) 52%, var(--background-modifier-border));
+  color: var(--text-error);
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn.is-reset:hover {
+  background-color: color-mix(in srgb, var(--text-error) 22%, var(--background-secondary));
+  border-color: var(--text-error);
+  color: var(--text-error);
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn.is-reset:active {
+  background-color: color-mix(in srgb, var(--text-error) 28%, var(--background-secondary));
+}
+
+.struct-latex-ruleset-actions > button.struct-latex-ruleset-btn.is-reset:focus-visible {
+  outline-color: var(--text-error);
 }
 
 .struct-latex-rule-section-subtitle {
@@ -1446,6 +1525,21 @@ body.struct-latex-is-dragging * {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
+  }
+  .struct-latex-rule-section-actions > button.struct-latex-add-menu-btn {
+    height: 32px;
+    min-height: 32px;
+  }
+  .struct-latex-ruleset-actions > button.struct-latex-ruleset-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    border-radius: var(--radius-s, 7px);
+  }
+  .struct-latex-ruleset-actions > button.struct-latex-ruleset-btn > svg.struct-latex-ruleset-btn-icon {
+    width: 17px;
+    height: 17px;
   }
   .struct-latex-toolbar {
     flex-wrap: wrap;

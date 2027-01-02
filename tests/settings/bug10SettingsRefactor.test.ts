@@ -115,9 +115,13 @@ interface MockEl {
   setPointerCapture: (id: number) => void;
   hasPointerCapture: (id: number) => boolean;
   releasePointerCapture: (id: number) => void;
-  createDiv: (spec?: { cls?: string; text?: string }) => MockEl;
-  createSpan: (spec?: { cls?: string; text?: string }) => MockEl;
-  createEl: (tag: string, spec?: { cls?: string; text?: string; type?: string }) => MockEl;
+  createDiv: (spec?: { cls?: string; text?: string; attr?: Record<string, string> }) => MockEl;
+  createSpan: (spec?: { cls?: string; text?: string; attr?: Record<string, string> }) => MockEl;
+  createEl: (
+    tag: string,
+    spec?: { cls?: string; text?: string; type?: string; attr?: Record<string, string> }
+  ) => MockEl;
+  createSvg: (tag: string, spec?: { cls?: string; attr?: Record<string, string> }) => MockEl;
   appendChild: <T>(child: T) => T;
   insertBefore: (child: MockEl, ref: MockEl | null) => MockEl;
   remove: () => void;
@@ -143,7 +147,7 @@ function createMockEl(
   tag: string,
   win: MockWindow,
   bodyRef?: MockEl,
-  spec?: { cls?: string; text?: string }
+  spec?: { cls?: string; text?: string; attr?: Record<string, string> }
 ): MockEl {
   const classes = new Set<string>(
     (spec?.cls ?? "")
@@ -151,7 +155,7 @@ function createMockEl(
       .map((s) => s.trim())
       .filter(Boolean)
   );
-  const attrs = new Map<string, string>();
+  const attrs = new Map<string, string>(Object.entries(spec?.attr ?? {}));
   const children: MockEl[] = [];
   const listeners = new Map<string, AnyListener[]>();
   const capturedPointerIds = new Set<number>();
@@ -212,6 +216,10 @@ function createMockEl(
       return el.createEl("span", s);
     },
     createEl(childTag, s) {
+      const child = createMockEl(childTag, win, el.ownerDocument.body, s);
+      return el.appendChild(child);
+    },
+    createSvg(childTag, s) {
       const child = createMockEl(childTag, win, el.ownerDocument.body, s);
       return el.appendChild(child);
     },
@@ -717,6 +725,77 @@ describe("BUG 10 — Settings Refactor (Shared Pointer Drag, Transactional Draft
     handle.destroy();
     assert.equal(win.timers.size, 0);
     assert.equal(filterChanges, 0);
+  });
+
+  it("[PL-121] renders three compact icon-only square buttons (Import, Export, Red Reset) beside + Add", () => {
+    const win = createMockWindow();
+    const root = createMockEl("div", win);
+    const events: string[] = [];
+
+    const handle = renderRuleSectionToolbar(root as unknown as HTMLElement, {
+      title: "Input Trigger Rules",
+      rules: [{ group: "Custom" }],
+      filter: createDefaultFilterState(),
+      onFilterChanged: () => {},
+      onAddText: () => {},
+      onAddRegex: () => {},
+      onAddJs: () => {},
+      onImport: () => events.push("import"),
+      onExport: () => events.push("export"),
+      onReset: () => events.push("reset"),
+      labels: {
+        importText: "Import trigger.json",
+        exportText: "Export trigger.json",
+        resetText: "Clear Rules",
+      },
+    });
+
+    assert.equal(root.findAll((el) => el.hasClass("struct-latex-more-btn")).length, 0);
+
+    const actionsEl = root.findAll((el) => el.hasClass("struct-latex-rule-section-actions"))[0];
+    assert.ok(actionsEl);
+    assert.equal(actionsEl.children.length, 3);
+    assert.equal(actionsEl.children[0].hasClass("struct-latex-add-menu-btn"), true);
+    assert.equal(actionsEl.children[1].hasClass("struct-latex-rule-actions-sep"), true);
+    assert.equal(actionsEl.children[2].hasClass("struct-latex-ruleset-actions"), true);
+
+    const buttons = actionsEl.children[2].children;
+    assert.equal(buttons.length, 3);
+    assert.deepEqual(
+      buttons.map((b) =>
+        b.hasClass("is-import") ? "import" : b.hasClass("is-export") ? "export" : b.hasClass("is-reset") ? "reset" : "?"
+      ),
+      ["import", "export", "reset"]
+    );
+    assert.deepEqual(
+      buttons.map((b) => b.attrs.get("aria-label")),
+      ["Import trigger.json", "Export trigger.json", "Clear Rules"]
+    );
+    assert.deepEqual(
+      buttons.map((b) => b.attrs.get("title")),
+      ["Import trigger.json", "Export trigger.json", "Clear Rules"]
+    );
+
+    for (const btn of buttons) {
+      assert.equal(btn.textContent, "");
+      const svg = btn.children[0];
+      assert.ok(svg);
+      assert.equal(svg.tag, "svg");
+      assert.equal(svg.hasClass("struct-latex-ruleset-btn-icon"), true);
+      assert.equal(svg.attrs.get("viewBox"), "0 0 24 24");
+      assert.ok(svg.children.length >= 3);
+    }
+    assert.equal(
+      buttons[2].children[0].children.some((child) => child.tag === "circle"),
+      true
+    );
+
+    buttons[0].dispatch("click");
+    buttons[1].dispatch("click");
+    buttons[2].dispatch("click");
+    assert.deepEqual(events, ["import", "export", "reset"]);
+
+    handle.destroy();
   });
 
   it("[BUG-70] InlineDraftRowGuard & ListDraftCoordinator roll back on delete failure and delete unsaved drafts while write-locked", async () => {
