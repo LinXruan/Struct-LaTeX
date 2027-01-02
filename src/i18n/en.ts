@@ -195,6 +195,64 @@ export const EN_MESSAGES: I18nMessages = {
   "settings.dialect.latex": "Standard LaTeX",
   "settings.dialect.unicode": "Unicode Symbols",
   "settings.dialect.raw": "As Defined in Rules",
+  "settings.ruleGuide.name": "Rule Authoring Guide & AI Prompt",
+  "settings.ruleGuide.desc": "View rules.json syntax and JS APIs, or copy the full spec to let AI generate valid rules",
+  "settings.ruleGuide.openBtn": "View Guide",
+  "settings.ruleGuide.copyAiBtn": "Copy for AI",
+  "settings.ruleGuide.copiedShort": "Copied",
+  "settings.ruleGuide.addMenuCopyAi": "Copy Spec for AI",
+  "settings.ruleGuide.addMenuOpenDoc": "Open Rule Authoring Guide",
+  "guide.modal.title": "Rule Authoring Guide & JS API Reference",
+  "guide.modal.tabFull": "Full Guide",
+  "guide.modal.tabJs": "JS API Quick Ref",
+  "guide.modal.tabRaw": "Raw AI Prompt",
+  "guide.modal.copyDocBtn": "Copy Markdown",
+  "guide.modal.copyAiBtn": "Copy Prompt for AI",
+  "guide.modal.copiedAiNotice": "Copied AI rule authoring prompt — paste directly into your AI assistant",
+  "guide.modal.copiedDocNotice": "Copied rule guide Markdown to clipboard",
+  "guide.modal.copiedJsAiNotice": "Copied JS rule spec & context — paste directly into your AI assistant",
+  "guide.modal.copiedJsRefNotice": "Copied JS API reference to clipboard",
+  "guide.modal.clipboardFallbackNotice": "Clipboard access is unavailable here — text has been selected for manual copy",
+  "guide.editor.openDocBtn": "View Guide",
+  "guide.editor.copyJsAiBtn": "Copy for AI",
+  "guide.editor.copyJsDraftAiBtn": "Copy Draft for AI",
+  "guide.editor.copyRefTooltip": "Copy quick reference",
+  "guide.editor.textRefSummary": "View Text Rule Syntax",
+  "guide.editor.textRefContent": `Placeholders & Tabstops:
+  $0              // Initial cursor position after expansion
+  \${1} / \${2}     // Ordered one-shot follow-up Tab jump stops
+  \\$0 / \\\${1}     // Escaped literals
+  ⚠️ VSCode \${1:default} syntax is NOT supported; $1 is literal in text rules
+
+Common options:
+  Word Boundary   // Blocks triggering when preceded by [a-zA-Z]
+  Hotkey Mode     // trigger may be left empty to insert directly on hotkey`,
+  "guide.editor.regexRefSummary": "View Regex Rule Syntax",
+  "guide.editor.regexRefContent": `Matching:
+  Compiled as new RegExp("(?:pattern)$", flags), auto-anchored at cursor (omit trailing $)
+  flags only allow unique i / u / s (stateful g / y and m are disallowed)
+  Nested variable quantifiers like (a+)+ or (.*)* are rejected for ReDoS safety
+
+Replacement template:
+  $1 / $2 ...     // Insert capture groups verbatim (never re-parsed as placeholders)
+  $0 / \${1}       // Initial cursor and follow-up Tab stops (\${1:default} not supported)`,
+  "import.helperPrefix": "Need help writing JSON?",
+  "import.modeLabel": "Import Mode",
+  "import.modeMerge": "Merge & Prepend (Recommended)",
+  "import.modeReplace": "Replace Entire List",
+  "import.placeholderSmart": "Paste rules.json, a rule array, or a single rule object (Markdown code fences from AI are auto-stripped)...",
+  "import.hintEmpty": "Accepts full rules.json, a rule array, or a single rule object; Merge keeps existing rules safe",
+  "import.errEmpty": "Please paste JSON content to import",
+  "import.errEmptyArray": "Rule array cannot be empty",
+  "import.errJsonSyntax": "Invalid JSON syntax: {msg}",
+  "import.errReplaceRequiresFile": "Replace mode requires a full { \"version\": 1, \"rules\": [...] } file; use Merge for single rules or arrays",
+  "import.previewMerge": "✓ Found {count} valid rule(s) ({breakdown}): +{added} new, {updated} updated, {preserved} kept",
+  "import.previewReplace": "⚠ Found {count} valid rule(s) ({breakdown}): will replace all {existing} existing rules",
+  "import.mergeOnlyHint": "Locked to Merge mode (single-rule/array snippets will not wipe your rule list)",
+  "import.submitMergeBtn": "Validate & Merge",
+  "import.submitReplaceBtn": "Validate & Replace All",
+  "import.mergedNotice": "Imported: +{added} added, {updated} updated ({total} total)",
+  "import.replacedNotice": "Imported: replaced with {total} rule(s)",
   "settings.loadError": "Failed to load rules file: {err}",
   "settings.addRule.name": "Input Rules",
   "settings.addRule.desc": "{count} rules",
@@ -284,24 +342,34 @@ export const EN_MESSAGES: I18nMessages = {
   "modals.previewTitle": "Preview",
   "modals.previewError": "Error: {err}",
   "modals.previewOutput": "Output: {out}",
-  "modals.jsRefSummary": "View ctx API Reference",
-  "modals.jsRefContent": `ctx read-only properties:
-  key: string              // Newly typed character (empty in confirm/hotkey mode)
-  before: string           // Text before cursor (from math start or line start)
-  text: string             // before + key
-  after: string            // Text after cursor
+  "modals.jsRefSummary": "View Full ctx & helpers API Reference",
+  "modals.jsRefContent": `ctx read-only properties (InputRuleContext):
+  key: string                     // Newly typed char ("" in confirm/hotkey mode)
+  before: string                  // Text before cursor (math interior for math scope; line start for text/any; excludes key)
+  text: string                    // before + key
+  after: string                   // Text after cursor
   inMath / inBlockMath / inCode: boolean
   inTextMode / inCommandTyping / inEnvName: boolean
-  prevObject: LatexObject | null  // Preceding structural object (.from / .to / .kind)
-  currentSlot: Slot | null        // Enclosing bracket slot
-  helpers: { isKnownCommand, isCommandPrefix, expandTemplate }
+  tree: MathTree | null           // Live math parse tree (built from before+after, excluding key)
+  relPos: number                  // Caret offset inside tree.source (equal to before.length)
+  prevObject: LatexObject | null  // Preceding object (.kind / .from / .coreFrom / .coreTo / .to / .host / .dependents)
+  currentSlot: Slot | null        // Deepest enclosing slot (.openFrom / .bodyFrom / .bodyTo / .closeTo / .children / .mode)
 
-Return value: null (no match) or {
-  replaceLength: number,   // Characters to replace from end of ctx.text
-  deleteAfter?: number,    // Extra characters to delete after cursor (default 0)
-  insert: string,          // Text to insert
-  cursorOffset?: number    // Caret offset relative to insert start (default end)
-}`,
+ctx.helpers functions:
+  expandTemplate(tpl)             // Expands $0/\${1}... -> { insert, cursorOffset, nextCursorOffsets? }
+  isKnownCommand(cmd)             // True if "\\sin" etc. is a known LaTeX command (catalog + enabled rules)
+  isCommandPrefix(prefix)         // True if "\\si" etc. is a prefix of any known command
+
+Return value: null / undefined (no match) or {
+  replaceLength: number,          // Chars to replace from end of ctx.text (includes key in auto mode)
+  insert: string,                 // Text to insert
+  deleteAfter?: number,           // Extra chars to delete after cursor (default 0)
+  cursorOffset?: number,          // Caret offset relative to insert start (default insert.length)
+  nextCursorOffsets?: number[]    // Ordered follow-up one-shot Tab stop offsets
+}
+
+⚠️ Note: guards.wordBoundary is NOT auto-enforced for JS rules; check manually:
+  if (m.index > 0 && /[a-zA-Z]/.test(ctx.text[m.index - 1])) return null;`,
   "modals.rec.pressChord": "Press 1st key, Esc to cancel",
   "modals.rec.pressKey": "Press key, Esc to cancel",
   "modals.rec.pressSecond": "1st key {key}, press 2nd key",
@@ -341,21 +409,29 @@ Return value: null (no match) or {
   "trigger.reset.doneNotice": "Cleared trigger rules",
   "trigger.draft.jsTemplate": "// Return trailing chars to delete (number or { replaceLength, deleteAfter? }), or null\nreturn null;",
   "trigger.modal.js.codeLabel": "JavaScript Code",
-  "trigger.modal.jsRefContent": `ctx read-only properties:
-  key: string              // Newly typed character
-  before: string           // Text before cursor inside math block
-  text: string             // before + key
-  after: string            // Text after cursor inside math block
+  "trigger.modal.jsRefContent": `ctx read-only properties (InputRuleContext):
+  key: string                     // Newly typed character
+  before: string                  // Text before cursor inside math block (excludes key)
+  text: string                    // before + key
+  after: string                   // Text after cursor inside math block
   inMath / inBlockMath / inCode: boolean
   inTextMode / inCommandTyping / inEnvName: boolean
-  prevObject: LatexObject | null
-  currentSlot: Slot | null
-  helpers: { isKnownCommand, isCommandPrefix, expandTemplate }
+  tree: MathTree | null           // Live math parse tree (built from before+after)
+  relPos: number                  // Caret offset inside tree.source (equal to before.length)
+  prevObject: LatexObject | null  // Preceding object (.kind / .coreFrom / .coreTo / .host / .dependents)
+  currentSlot: Slot | null        // Deepest enclosing slot (.bodyFrom / .bodyTo / .children / .mode)
+
+ctx.helpers functions:
+  expandTemplate(tpl)             // Expands $0/\${1}... -> { insert, cursorOffset, nextCursorOffsets? }
+  isKnownCommand(cmd)             // True if "\\sin" etc. is a known LaTeX command
+  isCommandPrefix(prefix)         // True if "\\si" etc. is a prefix of any known command
 
 Return value:
-  null / false             // Do not trigger
-  number                   // Trailing chars to delete from ctx.text before action (e.g. return 1;)
-  { replaceLength: number, deleteAfter?: number }`,
+  null / false                    // Do not trigger
+  number                          // Trailing chars to delete from ctx.text before action (e.g. return 1;)
+  { replaceLength: number, deleteAfter?: number }
+
+⚠️ Note: guards.wordBoundary is NOT auto-enforced for JS triggers; check manually if needed`,
   "trigger.preview.title": "Test Result",
   "trigger.preview.matched": "Example \"{sample}\" matched: deletes {count} char(s) and triggers",
   "trigger.preview.noMatch": "Example \"{sample}\" did not match",

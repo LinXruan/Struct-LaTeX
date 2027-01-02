@@ -14,7 +14,7 @@ export type SpecialSubPage =
   | "brackets";
 
 const REPO_URL = "https://github.com/LinXruan/Struct-LaTeX";
-export const BUILD_TAG = "206";
+export const BUILD_TAG = "207";
 const QQ_GROUP_NUMBER = "119852328";
 const LICENSE_URL = "https://github.com/LinXruan/Struct-LaTeX/blob/main/LICENSE";
 

@@ -2,6 +2,11 @@ import type { App, PluginManifest } from "obsidian";
 import { Locale, t } from "../i18n";
 import { createDefaultRulesFile } from "../input/defaultRules";
 import { CompiledRuleSet, compileRules } from "../input/ruleCompiler";
+import {
+  parseRuleImportPayload,
+  RuleImportMode,
+  summarizeMergeImport,
+} from "../input/ruleGuide";
 import { computeRulesHash, serializeRulesFile, stripUtf8Bom } from "../input/ruleHash";
 import { InputRule, RulesFileData } from "../input/types";
 import { cloneRule, validateRulesFile } from "../input/validation";
@@ -320,6 +325,37 @@ export class RuleStore {
       throw new Error(validation.errors.slice(0, 3).join("\n"));
     }
     await this.save((parsed as RulesFileData).rules);
+  }
+
+  async importRules(
+    raw: string,
+    mode: RuleImportMode = "merge"
+  ): Promise<{ mode: RuleImportMode; added: number; updated: number; total: number }> {
+    this.assertWritable("import rules");
+    const parsed = parseRuleImportPayload(raw);
+    if (!parsed.ok) {
+      throw new Error(parsed.errors.slice(0, 3).join("\n"));
+    }
+    if (mode === "replace") {
+      if (parsed.payload.sourceKind !== "file") {
+        throw new Error(t("import.errReplaceRequiresFile"));
+      }
+      await this.save(parsed.payload.rules);
+      return {
+        mode: "replace",
+        added: parsed.payload.rules.length,
+        updated: 0,
+        total: parsed.payload.rules.length,
+      };
+    }
+    const summary = summarizeMergeImport(this.rules, parsed.payload.rules);
+    await this.save(summary.mergedRules);
+    return {
+      mode: "merge",
+      added: summary.addedCount,
+      updated: summary.updatedCount,
+      total: summary.totalCount,
+    };
   }
 
   async resetToDefaults(activeLocale: Locale = "zh"): Promise<void> {

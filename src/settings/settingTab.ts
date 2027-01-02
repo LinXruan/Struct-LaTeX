@@ -154,6 +154,7 @@ export class StructLatexSettingTab extends PluginSettingTab {
     const title = formatRuleEditorTitle(target.type, isNew, false);
     this.presentEditor(t("settings.nav.input"), title, (el, closeSelf) =>
       renderRuleEditorView(el, {
+        app: this.app,
         rule: target,
         dialect: this.host.settings.outputDialect,
         parseAmbiguousBars: this.host.settings.parseAmbiguousBars,

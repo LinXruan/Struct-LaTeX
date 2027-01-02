@@ -1,13 +1,20 @@
-import { Setting } from "obsidian";
+import { App, Setting } from "obsidian";
 import { t } from "../i18n";
 import { evaluateRulePreview } from "../input/ruleEngine";
 import { InputRule, InputRuleHelpers, OutputDialect, RuleScope, TriggerMode } from "../input/types";
 import { cloneRule } from "../input/validation";
 import { createAsyncActionRunner } from "./ruleActionModals";
 import { renderGuardsFields, renderKeybindFields } from "./ruleEditorFields";
-import { buildPreviewPanel, renderJsReferenceBlock, showValidationFailure } from "./ruleInlinePanels";
+import {
+  buildPreviewPanel,
+  renderJsCodeHeader,
+  renderJsReferenceBlock,
+  renderSyntaxReferenceBlock,
+  showValidationFailure,
+} from "./ruleInlinePanels";
 
 export interface RuleEditorViewOptions {
+  app?: App;
   rule: InputRule;
   dialect: OutputDialect;
   parseAmbiguousBars: boolean;
@@ -18,10 +25,17 @@ export interface RuleEditorViewOptions {
   onCancel: () => void;
 }
 
+interface TypeBodyHooks {
+  app?: App;
+  getLastPreviewError: () => string | undefined;
+  onSyncJsAiLabel?: (syncFn: () => void) => void;
+}
+
 function renderTypeBody(
   container: HTMLElement,
   draft: InputRule,
-  onRefreshPreview: () => void
+  onRefreshPreview: () => void,
+  hooks: TypeBodyHooks
 ): void {
   if (draft.type === "text") {
     new Setting(container).setName(t("modal.text.trigger")).addText((tInput) =>
@@ -39,6 +53,11 @@ function renderTypeBody(
           onRefreshPreview();
         })
       );
+    renderSyntaxReferenceBlock(container, {
+      summary: t("guide.editor.textRefSummary"),
+      content: t("guide.editor.textRefContent"),
+      app: hooks.app,
+    });
     return;
   }
 
@@ -85,6 +104,11 @@ function renderTypeBody(
             onRefreshPreview();
           })
       );
+    renderSyntaxReferenceBlock(container, {
+      summary: t("guide.editor.regexRefSummary"),
+      content: t("guide.editor.regexRefContent"),
+      app: hooks.app,
+    });
     return;
   }
 
@@ -101,10 +125,12 @@ function renderTypeBody(
         })
     );
 
-  container.createDiv({
-    cls: "struct-latex-js-label",
-    text: t("modal.js.codeLabel"),
+  const syncAiLabel = renderJsCodeHeader(container, draft, {
+    app: hooks.app,
+    getLastPreviewError: hooks.getLastPreviewError,
   });
+  hooks.onSyncJsAiLabel?.(syncAiLabel);
+
   const editor = container.createEl("textarea", { cls: "struct-latex-js-editor" });
   editor.value = draft.code;
   const syncCode = () => {
@@ -123,7 +149,7 @@ function renderTypeBody(
     }
   });
 
-  renderJsReferenceBlock(container);
+  renderJsReferenceBlock(container, hooks.app);
 }
 
 export function renderRuleEditorView(
@@ -200,13 +226,24 @@ export function renderRuleEditorView(
   disposeKeybinds = renderKeybindFields(keybindHost, draft);
 
   let refreshPreview: () => void = () => {};
-  renderTypeBody(view, draft, () => refreshPreview());
-  refreshPreview = buildPreviewPanel(view, draft, options.dialect, (r, d) =>
-    evaluateRulePreview(r, d, {
+  let lastPreviewError: string | undefined;
+  let syncJsAiLabel: (() => void) | null = null;
+  renderTypeBody(view, draft, () => refreshPreview(), {
+    app: options.app,
+    getLastPreviewError: () => lastPreviewError,
+    onSyncJsAiLabel: (fn) => {
+      syncJsAiLabel = fn;
+    },
+  });
+  refreshPreview = buildPreviewPanel(view, draft, options.dialect, (r, d) => {
+    const res = evaluateRulePreview(r, d, {
       parseAmbiguousBars: options.parseAmbiguousBars,
       helpers: options.helpers,
-    })
-  );
+    });
+    lastPreviewError = res.error;
+    syncJsAiLabel?.();
+    return res;
+  });
   refreshPreview();
   renderGuardsFields(view, draft, () => refreshPreview());
 

@@ -34,7 +34,7 @@ export function createAsyncActionRunner(bindings: AsyncActionBindings): () => Pr
   };
 }
 
-abstract class ActionModalBase extends Modal {
+export abstract class ActionModalBase extends Modal {
   constructor(app: App, private readonly modalTitle: string) {
     super(app);
     this.shouldRestoreSelection = false;

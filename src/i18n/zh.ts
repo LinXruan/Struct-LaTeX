@@ -195,6 +195,64 @@ export const ZH_MESSAGES: I18nMessages = {
   "settings.dialect.latex": "标准 LaTeX",
   "settings.dialect.unicode": "Unicode 符号",
   "settings.dialect.raw": "按规则原样",
+  "settings.ruleGuide.name": "规则编写指南 & AI 提示词",
+  "settings.ruleGuide.desc": "查看 rules.json 语法标准与 JS 接口，或一键复制完整规范发给 AI 生成规则",
+  "settings.ruleGuide.openBtn": "查看文档",
+  "settings.ruleGuide.copyAiBtn": "复制给 AI",
+  "settings.ruleGuide.copiedShort": "已复制",
+  "settings.ruleGuide.addMenuCopyAi": "复制规范给 AI 写规则",
+  "settings.ruleGuide.addMenuOpenDoc": "查看规则编写文档",
+  "guide.modal.title": "规则编写指南 & JS 接口参考",
+  "guide.modal.tabFull": "完整指南",
+  "guide.modal.tabJs": "JS 接口速查",
+  "guide.modal.tabRaw": "AI 原始文本",
+  "guide.modal.copyDocBtn": "复制纯文档",
+  "guide.modal.copyAiBtn": "一键复制给 AI",
+  "guide.modal.copiedAiNotice": "已复制 AI 规则编写规范，可直接粘贴发给 AI 生成 rules.json 规则",
+  "guide.modal.copiedDocNotice": "已复制完整规则文档 Markdown",
+  "guide.modal.copiedJsAiNotice": "已复制 JS 规则规范与上下文，可直接粘贴发给 AI 编写或排错",
+  "guide.modal.copiedJsRefNotice": "已复制 JS 接口速查",
+  "guide.modal.clipboardFallbackNotice": "当前环境不支持自动写入剪贴板，已为你选中原始文本，请手动复制",
+  "guide.editor.openDocBtn": "查看文档",
+  "guide.editor.copyJsAiBtn": "复制给 AI",
+  "guide.editor.copyJsDraftAiBtn": "带草稿复制给 AI",
+  "guide.editor.copyRefTooltip": "复制速查说明",
+  "guide.editor.textRefSummary": "查看纯替换语法速查",
+  "guide.editor.textRefContent": `占位符与跳点:
+  $0              // 展开后的初始光标位置
+  \${1} / \${2}     // 后续一次性 Tab 跳转点（按编号升序）
+  \\$0 / \\\${1}     // 字面量转义（保持原样输出）
+  ⚠️ 不支持 VSCode 的 \${1:default} 默认文本；$1 在纯替换中是普通文本
+
+常见选项:
+  词边界保护      // 左侧紧接英文字母 [a-zA-Z] 时不触发
+  快捷键模式      // trigger 可留空，按下快捷键直接插入模板`,
+  "guide.editor.regexRefSummary": "查看正则规则语法速查",
+  "guide.editor.regexRefContent": `匹配机制:
+  引擎自动编译为 new RegExp("(?:模式)$", flags)，默认锚定在光标前末尾，无需末尾加 $
+  flags 仅允许不重复的 i / u / s（禁止 g / y / m）
+  严禁嵌套可变量词（如 (a+)+、(.*)*），以免触发 ReDoS 安全拦截
+
+替换模板:
+  $1 / $2 ...     // 插入对应捕获组文本（原样插入，不会二次解析占位符）
+  $0 / \${1}       // 初始光标与后续一次性 Tab 跳点（不支持 \${1:default}）`,
+  "import.helperPrefix": "不知如何编写 JSON？",
+  "import.modeLabel": "导入方式",
+  "import.modeMerge": "追加合并（推荐）",
+  "import.modeReplace": "整表覆盖",
+  "import.placeholderSmart": "粘贴 rules.json、规则数组或单条规则 JSON（自动识别 AI 输出的 Markdown 代码块）...",
+  "import.hintEmpty": "支持完整 rules.json、规则数组或单条规则对象；默认「追加合并」不会清空现有规则",
+  "import.errEmpty": "请输入要导入的 JSON 内容",
+  "import.errEmptyArray": "规则数组不能为空",
+  "import.errJsonSyntax": "JSON 语法错误: {msg}",
+  "import.errReplaceRequiresFile": "「整表覆盖」仅接受完整 { \"version\": 1, \"rules\": [...] } 文件；单条或数组请使用「追加合并」",
+  "import.previewMerge": "✓ 识别到 {count} 条有效规则（{breakdown}）：将新增 {added} 条、更新 {updated} 条，保留其余 {preserved} 条",
+  "import.previewReplace": "⚠ 识别到 {count} 条有效规则（{breakdown}）：将覆盖替换当前全部 {existing} 条规则",
+  "import.mergeOnlyHint": "已自动锁定为「追加合并」（单条规则/数组片段不会覆盖整表）",
+  "import.submitMergeBtn": "校验并追加合并",
+  "import.submitReplaceBtn": "校验并覆盖整表",
+  "import.mergedNotice": "导入成功：新增 {added} 条、更新 {updated} 条（共 {total} 条）",
+  "import.replacedNotice": "导入成功：已覆盖替换为 {total} 条规则",
   "settings.loadError": "规则文件加载异常: {err}",
   "settings.addRule.name": "输入规则",
   "settings.addRule.desc": "共 {count} 条规则",
@@ -284,24 +342,34 @@ export const ZH_MESSAGES: I18nMessages = {
   "modals.previewTitle": "效果预览",
   "modals.previewError": "异常: {err}",
   "modals.previewOutput": "输出: {out}",
-  "modals.jsRefSummary": "查看 ctx 接口说明",
-  "modals.jsRefContent": `ctx 只读属性:
-  key: string              // 本次刚输入字符 (confirm/hotkey 模式为空串)
-  before: string           // 光标前文本 (数学区内从块头起；非数学区从行首起)
-  text: string             // before + key
-  after: string            // 光标后文本
+  "modals.jsRefSummary": "查看 ctx 与 helpers 完整接口说明",
+  "modals.jsRefContent": `ctx 只读属性 (InputRuleContext):
+  key: string                     // 本次刚输入字符 (confirm/hotkey 模式为空串)
+  before: string                  // 光标前文本 (math 作用域从块头起；text/any 从行首起；不含 key)
+  text: string                    // before + key
+  after: string                   // 光标后文本
   inMath / inBlockMath / inCode: boolean
   inTextMode / inCommandTyping / inEnvName: boolean
-  prevObject: LatexObject | null  // 左侧相邻结构对象 (.from / .to / .kind)
-  currentSlot: Slot | null        // 当前所在括号槽位
-  helpers: { isKnownCommand, isCommandPrefix, expandTemplate }
+  tree: MathTree | null           // 当前数学块解析树 (基于 before+after 构建，不含 key)
+  relPos: number                  // 光标在 tree.source 中的偏移 (等于 before.length)
+  prevObject: LatexObject | null  // 左侧相邻对象 (.kind / .from / .coreFrom / .coreTo / .to / .host / .dependents)
+  currentSlot: Slot | null        // 当前最深括号槽位 (.openFrom / .bodyFrom / .bodyTo / .closeTo / .children / .mode)
 
-返回值: null (不触发) 或 {
-  replaceLength: number,   // 从 ctx.text 末尾向前替换的字符数
-  deleteAfter?: number,    // 向光标后额外删除字符数 (默认 0)
-  insert: string,          // 插入文本
-  cursorOffset?: number    // 光标相对 insert 起始处偏移 (默认 insert 末尾)
-}`,
+ctx.helpers 调用函数:
+  expandTemplate(tpl)             // 展开 $0/\${1}... -> { insert, cursorOffset, nextCursorOffsets? }
+  isKnownCommand(cmd)             // 判断 "\\sin" 等是否为已知 LaTeX 命令 (含已启用规则命令)
+  isCommandPrefix(prefix)         // 判断 "\\si" 等是否为任意已知命令前缀
+
+返回值: null / undefined (不触发) 或 {
+  replaceLength: number,          // 从 ctx.text 末尾向前替换的字符数 (auto 模式含 key)
+  insert: string,                 // 插入文本
+  deleteAfter?: number,           // 向光标后额外删除字符数 (默认 0)
+  cursorOffset?: number,          // 初始光标相对 insert 起始处偏移 (默认 insert.length)
+  nextCursorOffsets?: number[]    // 后续一次性 Tab 跳转点偏移数组
+}
+
+⚠️ 注意: JS 规则不会自动执行 guards.wordBoundary，需要词边界时请自行判断:
+  if (m.index > 0 && /[a-zA-Z]/.test(ctx.text[m.index - 1])) return null;`,
   "modals.rec.pressChord": "请按第 1 键，Esc 取消",
   "modals.rec.pressKey": "请按键，Esc 取消",
   "modals.rec.pressSecond": "第 1 键 {key}，请按第 2 键",
@@ -341,21 +409,29 @@ export const ZH_MESSAGES: I18nMessages = {
   "trigger.reset.doneNotice": "已清空触发规则",
   "trigger.draft.jsTemplate": "// 返回删除末尾字符数（number 或 { replaceLength, deleteAfter? }），不触发返回 null\nreturn null;",
   "trigger.modal.js.codeLabel": "JavaScript 代码",
-  "trigger.modal.jsRefContent": `ctx 只读属性:
-  key: string              // 本次刚输入字符
-  before: string           // 数学块内光标前文本
-  text: string             // before + key
-  after: string            // 数学块内光标后文本
+  "trigger.modal.jsRefContent": `ctx 只读属性 (InputRuleContext):
+  key: string                     // 本次刚输入字符
+  before: string                  // 数学块内光标前文本 (不含 key)
+  text: string                    // before + key
+  after: string                   // 数学块内光标后文本
   inMath / inBlockMath / inCode: boolean
   inTextMode / inCommandTyping / inEnvName: boolean
-  prevObject: LatexObject | null
-  currentSlot: Slot | null
-  helpers: { isKnownCommand, isCommandPrefix, expandTemplate }
+  tree: MathTree | null           // 当前数学块解析树 (基于 before+after 构建)
+  relPos: number                  // 光标在 tree.source 中的偏移 (等于 before.length)
+  prevObject: LatexObject | null  // 左侧相邻对象 (.kind / .coreFrom / .coreTo / .host / .dependents)
+  currentSlot: Slot | null        // 当前最深括号槽位 (.bodyFrom / .bodyTo / .children / .mode)
+
+ctx.helpers 调用函数:
+  expandTemplate(tpl)             // 展开 $0/\${1}... -> { insert, cursorOffset, nextCursorOffsets? }
+  isKnownCommand(cmd)             // 判断 "\\sin" 等是否为已知 LaTeX 命令
+  isCommandPrefix(prefix)         // 判断 "\\si" 等是否为任意已知命令前缀
 
 返回值:
-  null / false             // 不触发
-  number                   // 从 ctx.text 末尾删除的字符数并触发动作（如 return 1;）
-  { replaceLength: number, deleteAfter?: number }`,
+  null / false                    // 不触发
+  number                          // 从 ctx.text 末尾删除的字符数并触发动作 (如 return 1;)
+  { replaceLength: number, deleteAfter?: number }
+
+⚠️ 注意: JS 触发规则不会自动执行 guards.wordBoundary，需要词边界时请自行判断`,
   "trigger.preview.title": "试跑结果",
   "trigger.preview.matched": "示例 \"{sample}\" 命中：删除末尾 {count} 个字符并触发",
   "trigger.preview.noMatch": "示例 \"{sample}\" 未命中",

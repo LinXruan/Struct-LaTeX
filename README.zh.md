@@ -86,6 +86,7 @@
 - **三种规则形态**：纯替换（`$0` 定位光标）、正则替换（`$1`/`$2` 捕获组），以及可读取完整实时解析树上下文（`ctx.prevObject`、`ctx.currentSlot`、`ctx.helpers.expandTemplate` 等）的 **JavaScript 规则**。
 - **三种触发模式**：键入自动触发、触发词 + 确认键（<kbd>Space</kbd> / <kbd>Tab</kbd> / <kbd>Enter</kbd>）、快捷键 / 二段式组合键（Chord）。
 - **双方言输出与上下文守卫**：支持全局切换**标准 LaTeX** / **Unicode 符号** / **按规则定义**输出；内置词边界、`\text{...}` 文本槽、`\command` 命令输入与 `\begin{...}` 环境名守卫，杜绝误触发。
+- **规则编写文档与 AI 一键生成**：提供完整的 [rules.json 编写规范与 JS API 文档](https://github.com/LinXruan/Struct-LaTeX/blob/main/docs/rules-guide.zh.md)，并在设置页「智能输入」内支持离线查阅、一键复制规范发给 AI 自动生成规则，以及安全的追加合并导入。
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/LinXruan/Struct-LaTeX/main/assets/demo/demo-input-zh.webp" alt="JS 自定义智能输入引擎演示" width="840" />

@@ -128,12 +128,24 @@ export class Setting {
 }
 export class Menu {
   addItem(cb) {
-    cb({ setTitle() { return this; }, setIcon() { return this; }, onClick() { return this; } });
+    cb({ setTitle() { return this; }, setIcon() { return this; }, setChecked() { return this; }, setWarning() { return this; }, onClick() { return this; } });
     return this;
   }
+  addSeparator() { return this; }
   showAtMouseEvent() {}
   showAtPosition() {}
 }
+export class Component {
+  load() {}
+  unload() {}
+}
+export const MarkdownRenderer = {
+  async render(_app, markdown, el) {
+    const custom = globalThis.__STRUCT_LATEX_RENDER_MD__;
+    if (typeof custom === "function") return custom(markdown, el);
+    el?.setText?.(markdown);
+  },
+};
 export class ToggleComponent {
   constructor(containerEl) {
     this.containerEl = containerEl;
@@ -228,6 +240,7 @@ export async function runTests({ testsRoot = "tests", tmpBase = ".tmp", entries 
       outdir: runDir,
       outbase: testsRoot,
       outExtension: { ".js": ".mjs" },
+      loader: { ".md": "text" },
       plugins: [createObsidianTestStubPlugin()],
     });
 

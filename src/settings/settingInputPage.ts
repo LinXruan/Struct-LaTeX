@@ -1,8 +1,10 @@
 import { App } from "obsidian";
 import { getLocale, t } from "../i18n";
 import { InputRule } from "../input/types";
-import { openConfirmResetModal, openExportJsonModal, openImportJsonModal } from "./ruleActionModals";
+import { openConfirmResetModal, openExportJsonModal } from "./ruleActionModals";
 import { createDraftRule } from "./ruleFilter";
+import { copyAiRuleGuide, openRuleGuideModal } from "./ruleGuideModal";
+import { openRuleImportModal } from "./ruleImportModal";
 import { GeneralSettingsHost, renderSmartInputSettings } from "./settingGeneralSection";
 import { RuleListController } from "./settingRuleList";
 import { renderRuleSectionToolbar, ToolbarHandle } from "./settingToolbar";
@@ -57,10 +59,20 @@ export class SmartInputPageController {
   }
 
   render(container: HTMLElement, deferAfterEnter?: (cb: () => void) => void): () => void {
-    renderSmartInputSettings(container, this.host, () => {
-      this.ruleList.clearCache();
-      this.ruleList.render();
-    });
+    renderSmartInputSettings(
+      container,
+      this.host,
+      () => {
+        this.ruleList.clearCache();
+        this.ruleList.render();
+      },
+      {
+        onOpenGuide: () => openRuleGuideModal(this.host.app),
+        onCopyAiPrompt: (btn) => {
+          void copyAiRuleGuide(this.host.app, btn);
+        },
+      }
+    );
 
     const loadErr = this.host.ruleStore.getLoadError();
     if (loadErr) {
@@ -79,19 +91,33 @@ export class SmartInputPageController {
       onAddText: () => this.ruleList.startNewTextDraft(),
       onAddRegex: () => this.onOpenRuleEditor(createDraftRule("regex"), true),
       onAddJs: () => this.onOpenRuleEditor(createDraftRule("js"), true),
+      extraAddMenuItems: [
+        { separator: true },
+        {
+          title: t("settings.ruleGuide.addMenuCopyAi"),
+          icon: "sparkles",
+          onSelect: () => {
+            void copyAiRuleGuide(this.host.app, undefined, undefined, undefined, container.ownerDocument);
+          },
+        },
+        {
+          title: t("settings.ruleGuide.addMenuOpenDoc"),
+          icon: "book-open",
+          onSelect: () => openRuleGuideModal(this.host.app),
+        },
+      ],
       onExport: () =>
         openExportJsonModal(this.host.app, t("modals.json.exportTitle"), this.host.ruleStore.exportJson()),
       onImport: () =>
-        openImportJsonModal(
-          this.host.app,
-          t("modals.json.importTitle"),
-          t("panel.importPlaceholder"),
-          async (raw) => {
-            await this.host.ruleStore.importJson(raw);
+        openRuleImportModal(this.host.app, {
+          existingRules: this.host.ruleStore.getRules(),
+          onImport: async (raw, mode) => {
+            const res = await this.host.ruleStore.importRules(raw, mode);
             this.clearPendingDraft();
             this.refreshAfterMutation();
-          }
-        ),
+            return res;
+          },
+        }),
       onReset: () =>
         openConfirmResetModal(
           this.host.app,

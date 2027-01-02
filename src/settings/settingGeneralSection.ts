@@ -5,6 +5,7 @@ import { keyboardEventToCombo, normalizeKeyCombo, resolveFeatureKeybind } from "
 import { TriggerCategory, TriggerRule } from "../input/triggerTypes";
 import { DEFAULT_PLUGIN_SETTINGS, OutputDialect, PluginSettings } from "../input/types";
 import { attachKeyRecorder } from "./ruleInlinePanels";
+import { createIconLabelButton } from "./ruleGuideModal";
 import { createSettingCard } from "./settingNavComponents";
 import { renderTriggerRulesSection } from "./settingTriggerList";
 import { TriggerStore } from "./triggerStore";
@@ -46,13 +47,19 @@ export interface KeybindFeaturePageOptions {
   ) => void;
 }
 
+export interface SmartInputGuideActions {
+  onOpenGuide: () => void;
+  onCopyAiPrompt: (btn: HTMLButtonElement) => void;
+}
+
 /**
- * Renders the top Smart Input toggle & output dialect card.
+ * Renders the top Smart Input toggle, output dialect, and rule authoring guide card.
  */
 export function renderSmartInputSettings(
   parent: HTMLElement,
   host: GeneralSettingsHost,
-  onDialectChanged: () => void
+  onDialectChanged: () => void,
+  guideActions?: SmartInputGuideActions
 ): void {
   const card = createSettingCard(parent);
 
@@ -81,6 +88,26 @@ export function renderSmartInputSettings(
           onDialectChanged();
         })
     );
+
+  if (guideActions) {
+    const guideSetting = new Setting(card)
+      .setName(t("settings.ruleGuide.name"))
+      .setDesc(t("settings.ruleGuide.desc"))
+      .setClass("struct-latex-guide-setting");
+
+    createIconLabelButton(guideSetting.controlEl, {
+      icon: "book-open",
+      label: t("settings.ruleGuide.openBtn"),
+      cls: "struct-latex-guide-card-btn",
+      onClick: () => guideActions.onOpenGuide(),
+    });
+    createIconLabelButton(guideSetting.controlEl, {
+      icon: "sparkles",
+      label: t("settings.ruleGuide.copyAiBtn"),
+      cls: "struct-latex-guide-card-btn is-accent",
+      onClick: (btn) => guideActions.onCopyAiPrompt(btn),
+    });
+  }
 }
 
 export interface KeybindDraftValidation {

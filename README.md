@@ -86,6 +86,7 @@ Ships with **194 curated built-in rules** (162 text · 16 regex · 16 JavaScript
 - **Three Rule Types**: Plain text (`$0` cursor marker), regex (`$1`/`$2` capture groups), and full **JavaScript rules** with read-only access to the live parse tree (`ctx.prevObject`, `ctx.currentSlot`, `ctx.helpers.expandTemplate`, etc.).
 - **Three Trigger Modes**: Auto-expand on keystroke, Trigger + Confirm Key (<kbd>Space</kbd> / <kbd>Tab</kbd> / <kbd>Enter</kbd>), or Hotkey / 2-step Chord.
 - **Output Dialects & Context Guards**: Switch globally between **Standard LaTeX**, **Unicode Symbols**, or **Rule-defined** output; automatically guard word boundaries, `\text{...}` slots, `\command` typing, and `\begin{...}` names.
+- **Built-in Spec & AI Rule Authoring**: Includes a complete [rules.json & JS API Authoring Guide](https://github.com/LinXruan/Struct-LaTeX/blob/main/docs/rules-guide.en.md) embedded offline in Settings with one-click **Copy for AI** and safe **Merge & Prepend** JSON import.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/LinXruan/Struct-LaTeX/main/assets/demo/demo-input-en.webp" alt="Programmable JS Smart Input Engine Demo" width="840" />

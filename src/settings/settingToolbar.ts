@@ -2,7 +2,7 @@ import { setIcon } from "obsidian";
 import { t } from "../i18n";
 import { RuleType } from "../input/types";
 import { FilterState } from "./ruleFilter";
-import { openActionMenu } from "./settingNavComponents";
+import { MenuChoiceItem, openActionMenu } from "./settingNavComponents";
 
 export { createDefaultFilterState, createDraftRule, filterRules, type FilterState } from "./ruleFilter";
 
@@ -23,6 +23,7 @@ export interface RuleSectionToolbarOptions {
   onExport: () => void;
   onImport: () => void;
   onReset: () => void;
+  extraAddMenuItems?: readonly MenuChoiceItem[];
   labels?: {
     addTextLabel?: string;
     exportText?: string;
@@ -128,6 +129,7 @@ export function renderRuleSectionToolbar(
         icon: "code-2",
         onSelect: options.onAddJs,
       },
+      ...(options.extraAddMenuItems ?? []),
     ]);
   });
 
