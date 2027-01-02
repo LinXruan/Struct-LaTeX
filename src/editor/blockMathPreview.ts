@@ -11,6 +11,7 @@ import {
   classifyBlockPreviewTransition,
   resolveBlockMathPreviewTarget,
 } from "./blockMathPreviewState";
+import { setTableCellEditorEffect } from "./editorHostContext";
 import { didSyntaxTreeChange } from "./editorRefresh";
 import { MathPreviewStage } from "./mathPreviewStage";
 import { analyzeMathRegion } from "./mathRegion";
@@ -188,7 +189,10 @@ export function createBlockMathPreviewExtension(options: BlockMathPreviewOptions
         selectionChanged: Boolean(tr.selection),
         syntaxTreeChanged: didSyntaxTreeChange(tr.startState, tr.state),
         relevantEffect: tr.effects.some(
-          (e) => e.is(refreshBlockMathPreviewEffect) || e.is(setBlockPreviewFocusEffect)
+          (e) =>
+            e.is(refreshBlockMathPreviewEffect) ||
+            e.is(setBlockPreviewFocusEffect) ||
+            e.is(setTableCellEditorEffect)
         ),
         prevLivePreview: Boolean(tr.startState.field(editorLivePreviewField, false)),
         nextLivePreview: Boolean(tr.state.field(editorLivePreviewField, false)),

@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { BlockMathPreviewTarget } from "./blockMathPreviewState";
-import { isNodeOwnedByEditorDom } from "./editorHostContext";
+import { findOwnedElementBySelector } from "./editorHostContext";
 import { collectVisibleMathRegions } from "./mathRegion";
 
 const SUPPRESSED_CLASS = "sl-native-block-preview-hidden";
@@ -50,12 +50,7 @@ function findOwnedBlockPreviewEl(contentDOM: HTMLElement, editorDom: HTMLElement
   for (let i = 0; children && i < children.length; i++) {
     if (children[i].classList?.contains("sl-block-preview")) return children[i];
   }
-  const matches = contentDOM.querySelectorAll?.(".sl-block-preview");
-  if (!matches) return null;
-  for (const el of Array.from(matches)) {
-    if (isNodeOwnedByEditorDom(el, editorDom)) return el;
-  }
-  return null;
+  return findOwnedElementBySelector(contentDOM, editorDom, ".sl-block-preview");
 }
 
 /** Suppresses the same-block native `.math-block` sibling and watches async `contentDOM` replacements. */

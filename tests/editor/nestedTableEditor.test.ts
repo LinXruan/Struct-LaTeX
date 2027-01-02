@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import { language } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { editorLivePreviewField } from "obsidian";
+import { createBlockMathPreviewExtension } from "../../src/editor/blockMathPreview";
 import {
   isTopLevelBlockEligibleLine,
   resolveBlockMathNormalizationIndent,
@@ -10,16 +12,28 @@ import {
 import { resolveBlockMathPreviewTarget } from "../../src/editor/blockMathPreviewState";
 import { isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
 import {
+  createEditorHostContextExtension,
+  findOwnedElementBySelector,
   isNestedEditorDom,
   isNodeOwnedByEditorDom,
   isTableCellEditorDom,
   isTableCellEditorState,
   isTargetInChildTableWidget,
   resolveActiveEditorView,
-  resolveVisualHandleScrollContainer,
+  resolveNextTableCellFlag,
   setTableCellEditorEffect,
   tableCellEditorField,
 } from "../../src/editor/editorHostContext";
+import {
+  createTableHostScrollObserver,
+  resolveHostScrollContainer,
+  resolveTableTooltipPortalParent,
+} from "../../src/editor/editorHostScroll";
+import { createInlineMathPreviewExtension } from "../../src/editor/inlineMathPreview";
+import {
+  resolveInlineMathPreviewTarget,
+  resolveInlinePreviewStrutRange,
+} from "../../src/editor/inlineMathPreviewState";
 import {
   canPromoteBlockMathToVisual,
   planEditorMathNormalization,
@@ -48,21 +62,54 @@ interface FakeEl {
     hasFocus: () => boolean;
     activeElement: unknown;
     defaultView: null;
+    body?: FakeEl;
   };
-  readonly isConnected: boolean;
+  isConnected: boolean;
   classList: {
     contains: (cls: string) => boolean;
   };
   contains: (node: unknown) => boolean;
   closest: (selector: string) => FakeEl | null;
+  querySelector: (selector: string) => FakeEl | null;
+  querySelectorAll: (selector: string) => FakeEl[];
+  addEventListener: (
+    type: string,
+    fn: (ev: Event) => void,
+    opts?: AddEventListenerOptions | boolean
+  ) => void;
+  removeEventListener: (
+    type: string,
+    fn: (ev: Event) => void,
+    opts?: EventListenerOptions | boolean
+  ) => void;
+  dispatchScroll: (target?: unknown) => void;
   appendChild: (child: FakeEl) => FakeEl;
 }
 
+function matchesSimpleSelector(el: FakeEl, selector: string): boolean {
+  const parts = selector.trim().split(/\s+/);
+  const last = parts[parts.length - 1];
+  const reqClasses = last
+    .split(".")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!reqClasses.every((c) => el.classes.has(c))) return false;
+  if (parts.length === 1) return true;
+  const ancestorSel = parts.slice(0, -1).join(" ");
+  let cur = el.parentElement;
+  while (cur) {
+    if (matchesSimpleSelector(cur, ancestorSel)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function makeFakeEl(
-  doc: { hasFocus: () => boolean; activeElement: unknown; defaultView: null },
+  doc: { hasFocus: () => boolean; activeElement: unknown; defaultView: null; body?: FakeEl },
   classes: string[]
 ): FakeEl {
   const classSet = new Set(classes);
+  const listeners: Array<{ type: string; fn: (ev: Event) => void; capture: boolean }> = [];
   const el: FakeEl = {
     classes: classSet,
     parentElement: null,
@@ -92,6 +139,37 @@ function makeFakeEl(
       }
       return null;
     },
+    querySelectorAll(selector: string): FakeEl[] {
+      const results: FakeEl[] = [];
+      const walk = (node: FakeEl): void => {
+        for (const child of node.children) {
+          if (matchesSimpleSelector(child, selector)) results.push(child);
+          walk(child);
+        }
+      };
+      walk(el);
+      return results;
+    },
+    querySelector(selector: string): FakeEl | null {
+      return el.querySelectorAll(selector)[0] ?? null;
+    },
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      listeners.push({ type, fn, capture });
+    },
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      const idx = listeners.findIndex(
+        (l) => l.type === type && l.fn === fn && l.capture === capture
+      );
+      if (idx >= 0) listeners.splice(idx, 1);
+    },
+    dispatchScroll(target?: unknown) {
+      const ev = { target: target ?? el } as unknown as Event;
+      for (const l of [...listeners]) {
+        if (l.type === "scroll") l.fn(ev);
+      }
+    },
     appendChild(child: FakeEl): FakeEl {
       child.parentElement = el;
       el.children.push(child);
@@ -102,11 +180,12 @@ function makeFakeEl(
 }
 
 function makeNestedTableDom() {
-  const doc = {
+  const doc: { hasFocus: () => boolean; activeElement: unknown; defaultView: null; body?: FakeEl } = {
     hasFocus: () => true,
-    activeElement: null as unknown,
+    activeElement: null,
     defaultView: null,
   };
+  doc.body = makeFakeEl(doc, ["body"]);
   const outerEditor = makeFakeEl(doc, ["cm-editor"]);
   const outerScroller = outerEditor.appendChild(makeFakeEl(doc, ["cm-scroller"]));
   const outerContent = outerScroller.appendChild(makeFakeEl(doc, ["cm-content"]));
@@ -264,7 +343,7 @@ describe("PLAN 112 — nested editor host context & Live Preview Markdown tables
     );
   });
 
-  it("promotes nested table-cell handle scroller to outer .cm-scroller and resolves activeCM for commands", () => {
+  it("promotes nested table-cell handle scroller to nearest outer .cm-scroller and resolves active view safely (BUG-62, BUG-63)", () => {
     const dom = makeNestedTableDom();
     const outerView = {
       dom: dom.outerEditor,
@@ -275,12 +354,222 @@ describe("PLAN 112 — nested editor host context & Live Preview Markdown tables
       scrollDOM: dom.cellScroller,
     } as unknown as EditorView;
 
-    assert.equal(resolveVisualHandleScrollContainer(outerView), dom.outerScroller);
-    assert.equal(resolveVisualHandleScrollContainer(cellView), dom.outerScroller);
+    assert.equal(resolveHostScrollContainer(outerView), dom.outerScroller);
+    assert.equal(resolveHostScrollContainer(cellView), dom.outerScroller);
 
+    // Non-table nested .cm-editor (e.g. .markdown-embed) retains its own scrollDOM
+    const embed = dom.outerContent.appendChild(makeFakeEl(dom.doc, ["markdown-embed"]));
+    const embedEditor = embed.appendChild(makeFakeEl(dom.doc, ["cm-editor"]));
+    const embedScroller = embedEditor.appendChild(makeFakeEl(dom.doc, ["cm-scroller"]));
+    const embedView = { dom: embedEditor, scrollDOM: embedScroller } as unknown as EditorView;
+    assert.equal(resolveHostScrollContainer(embedView), embedScroller);
+
+    // Table cell inside an embedded note resolves to NEAREST ancestor .cm-scroller (embedScroller, not outerScroller)
+    const embedContent = embedScroller.appendChild(makeFakeEl(dom.doc, ["cm-content"]));
+    const innerTable = embedContent.appendChild(makeFakeEl(dom.doc, ["cm-table-widget"]));
+    const innerWrapper = innerTable.appendChild(makeFakeEl(dom.doc, ["table-cell-wrapper"]));
+    const innerCellEditor = innerWrapper.appendChild(makeFakeEl(dom.doc, ["cm-editor"]));
+    const innerCellScroller = innerCellEditor.appendChild(makeFakeEl(dom.doc, ["cm-scroller"]));
+    const innerCellView = { dom: innerCellEditor, scrollDOM: innerCellScroller } as unknown as EditorView;
+    assert.equal(resolveHostScrollContainer(innerCellView), embedScroller);
+
+    // Detached table cell falls back to own scrollDOM until attached
+    const detachedWrapper = makeFakeEl(dom.doc, ["table-cell-wrapper"]);
+    const detachedCellEditor = detachedWrapper.appendChild(makeFakeEl(dom.doc, ["cm-editor"]));
+    const detachedCellScroller = detachedCellEditor.appendChild(makeFakeEl(dom.doc, ["cm-scroller"]));
+    assert.equal(
+      resolveHostScrollContainer({
+        dom: detachedCellEditor,
+        scrollDOM: detachedCellScroller,
+      } as unknown as EditorView),
+      detachedCellScroller
+    );
+
+    // BUG-63: activeElement ownership beats stale activeCM; disconnected activeCM falls back to cm
+    dom.doc.activeElement = dom.outerMath;
+    assert.equal(resolveActiveEditorView({ cm: outerView, activeCM: cellView }), outerView);
+
+    dom.doc.activeElement = null;
     assert.equal(resolveActiveEditorView({ cm: outerView, activeCM: cellView }), cellView);
-    assert.equal(resolveActiveEditorView({ cm: outerView }), outerView);
+
+    dom.cellEditor.isConnected = false;
+    assert.equal(resolveActiveEditorView({ cm: outerView, activeCM: cellView }), outerView);
+    dom.outerEditor.isConnected = false;
+    assert.equal(resolveActiveEditorView({ cm: outerView, activeCM: cellView }), null);
     assert.equal(resolveActiveEditorView(null), null);
+
+    // Public DOM/viewByDom resolution works with activeCM === undefined (both focused cell & command palette)
+    dom.outerEditor.isConnected = true;
+    dom.cellEditor.isConnected = true;
+    const hostExt = createEditorHostContextExtension() as unknown as [
+      unknown,
+      unknown,
+      { create: (view: EditorView) => { destroy: () => void } }
+    ];
+    const cellState = makeMathState("$y$", 1);
+    const liveCellView = {
+      dom: dom.cellEditor,
+      scrollDOM: dom.cellScroller,
+      state: cellState,
+      dispatch: () => undefined,
+    } as unknown as EditorView;
+    const cellPlugin = hostExt[2].create(liveCellView);
+    try {
+      dom.doc.activeElement = dom.cellMath;
+      assert.equal(resolveActiveEditorView({ cm: outerView }), liveCellView);
+      // Focus moved outside editor (e.g. Command Palette) still finds mounted cell editor
+      dom.doc.activeElement = null;
+      assert.equal(resolveActiveEditorView({ cm: outerView }), liveCellView);
+    } finally {
+      cellPlugin.destroy();
+    }
+  });
+
+  it("BUG-61: preserves detached initial true promotion while blocking detached true->false downgrade", () => {
+    const dom = makeNestedTableDom();
+    const detachedWrapper = makeFakeEl(dom.doc, ["table-cell-wrapper"]);
+    const detachedCellEditor = detachedWrapper.appendChild(makeFakeEl(dom.doc, ["cm-editor"]));
+    detachedCellEditor.isConnected = false;
+    assert.equal(resolveNextTableCellFlag(detachedCellEditor, false), true);
+
+    // Detaching cellEditor from table wrapper during teardown does NOT downgrade true -> false
+    detachedCellEditor.parentElement = null;
+    assert.equal(resolveNextTableCellFlag(detachedCellEditor, true), true);
+
+    // Connected editor outside table still resolves false
+    detachedCellEditor.isConnected = true;
+    assert.equal(resolveNextTableCellFlag(detachedCellEditor, true), false);
+  });
+
+  it("BUG-35: createTableHostScrollObserver self-heals from detached construction and listens to cell/table/host scrollers", async () => {
+    const dom = makeNestedTableDom();
+    const wrapper = makeFakeEl(dom.doc, ["table-cell-wrapper"]);
+    const cellEditor = wrapper.appendChild(makeFakeEl(dom.doc, ["cm-editor"]));
+    const cellScroller = cellEditor.appendChild(makeFakeEl(dom.doc, ["cm-scroller"]));
+    const cellContent = cellScroller.appendChild(makeFakeEl(dom.doc, ["cm-content"]));
+    const siblingCell = dom.tableWidget.appendChild(makeFakeEl(dom.doc, ["table-cell-wrapper"]));
+
+    let scrollCount = 0;
+    const obs = createTableHostScrollObserver(
+      { dom: cellEditor, scrollDOM: cellScroller } as unknown as EditorView,
+      () => {
+        scrollCount++;
+      },
+      { includeOwnScroller: true, includeHostScroller: true }
+    );
+
+    // Own scroller fires immediately even before attachment
+    cellScroller.dispatchScroll();
+    assert.equal(scrollCount, 1);
+
+    // Attach wrapper into table widget -> microtask self-heals bindings
+    dom.tableWidget.appendChild(wrapper);
+    await Promise.resolve();
+
+    // Table widget & ancestor wrapper scroll fire; sibling cell & inner content are ignored
+    dom.tableWidget.dispatchScroll(dom.tableWidget);
+    assert.equal(scrollCount, 2);
+    dom.tableWidget.dispatchScroll(wrapper);
+    assert.equal(scrollCount, 3);
+    dom.tableWidget.dispatchScroll(siblingCell);
+    assert.equal(scrollCount, 3);
+    dom.tableWidget.dispatchScroll(cellContent);
+    assert.equal(scrollCount, 3);
+
+    // Host outer .cm-scroller scroll fires
+    dom.outerScroller.dispatchScroll();
+    assert.equal(scrollCount, 4);
+
+    // Destroy unbinds all listeners
+    obs.destroy();
+    cellScroller.dispatchScroll();
+    dom.tableWidget.dispatchScroll(dom.tableWidget);
+    dom.outerScroller.dispatchScroll();
+    assert.equal(scrollCount, 4);
+  });
+
+  it("BUG-11 & BUG-12: downgrades inline preview in table cells, clears block preview on setTableCellEditorEffect, and scopes DOM queries", () => {
+    const dom = makeNestedTableDom();
+    const cellPreview = dom.cellContent.appendChild(makeFakeEl(dom.doc, ["sl-block-preview"]));
+    const outerPreview = dom.outerContent.appendChild(makeFakeEl(dom.doc, ["sl-block-preview"]));
+    assert.equal(
+      findOwnedElementBySelector(dom.outerContent, dom.outerEditor, ".sl-block-preview"),
+      outerPreview
+    );
+    assert.equal(
+      findOwnedElementBySelector(dom.cellContent, dom.cellEditor, ".sl-block-preview"),
+      cellPreview
+    );
+
+    // BUG-12: blockPreviewField clears decorations immediately on setTableCellEditorEffect(true)
+    const blockExt = createBlockMathPreviewExtension({
+      getConfig: () => ({
+        blockPreviewCursorEnabled: true,
+        sourcePreviewTokenCaretMode: "dim-boundary",
+      }),
+    });
+    let blockState = EditorState.create({
+      doc: "$$x^2$$",
+      selection: EditorSelection.cursor(3),
+      extensions: [
+        language.of(createFullHyperMdLanguage(false)),
+        editorLivePreviewField.init(() => true),
+        createEditorHostContextExtension(),
+        blockExt,
+      ],
+    });
+    assert.equal(resolveBlockMathPreviewTarget(blockState, {
+      blockPreviewCursorEnabled: true,
+      sourcePreviewTokenCaretMode: "dim-boundary",
+    }) !== null, true);
+    blockState = blockState.update({ effects: setTableCellEditorEffect.of(true) }).state;
+    assert.equal(
+      resolveBlockMathPreviewTarget(blockState, {
+        blockPreviewCursorEnabled: true,
+        sourcePreviewTokenCaretMode: "dim-boundary",
+      }),
+      null
+    );
+
+    // BUG-11: inline preview downgrades occupyLine to false in table cells and uses body portal
+    const cellInlineState = makeMathState("$x^2$", 2, true);
+    const inlineTarget = resolveInlineMathPreviewTarget(cellInlineState, {
+      inlineMathPreview: "below",
+      inlineMathPreviewOccupyLine: true,
+      inlineMathPreviewAlign: "center",
+    });
+    assert.ok(inlineTarget);
+    assert.equal(inlineTarget.occupyLine, false);
+    assert.equal(resolveInlinePreviewStrutRange(cellInlineState.doc, inlineTarget), null);
+    assert.equal(
+      resolveTableTooltipPortalParent(dom.cellEditor as unknown as HTMLElement),
+      dom.doc.body as unknown as HTMLElement
+    );
+    assert.equal(
+      resolveTableTooltipPortalParent(dom.outerEditor as unknown as HTMLElement),
+      null
+    );
+
+    // Inline extension recomputes cleanly on setTableCellEditorEffect without doc/selection change
+    const inlineExt = createInlineMathPreviewExtension({
+      getConfig: () => ({
+        inlineMathPreview: "below",
+        inlineMathPreviewOccupyLine: true,
+        inlineMathPreviewAlign: "center",
+      }),
+    });
+    let inlineState = EditorState.create({
+      doc: "$x^2$",
+      selection: EditorSelection.cursor(2),
+      extensions: [
+        language.of(createFullHyperMdLanguage(false)),
+        editorLivePreviewField.init(() => true),
+        createEditorHostContextExtension(),
+        inlineExt,
+      ],
+    });
+    inlineState = inlineState.update({ effects: setTableCellEditorEffect.of(true) }).state;
+    assert.equal(isTableCellEditorState(inlineState), true);
   });
 
   it("recognizes Live Preview table cell states without pipe syntax across single-line guards and normalization", () => {

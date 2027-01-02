@@ -4,11 +4,19 @@ import { MathTree } from "../parser/types";
 import { CaretStop, collectCaretStops } from "../visual/caretModel";
 import { buildAnnotatedRenderTex } from "../visual/renderTexBuilder";
 import {
+  createTableHostScrollObserver,
+  HostScrollObserver,
+  resolveHostScrollContainer,
+  resolveTableWidgetElement,
+} from "./editorHostScroll";
+import {
   computeAboveScrollCompensation,
+  computeHostVisibleClipRect,
   computeInlineMathPreviewAnchorRect,
   computeInlinePreviewReservePx,
   HorizontalClampBounds,
   InlineMathPreviewTarget,
+  isAnchorIntersectingClip,
   isMultiLinePreviewSpan,
 } from "./inlineMathPreviewState";
 import { MathPreviewStage } from "./mathPreviewStage";
@@ -108,6 +116,7 @@ export class InlinePreviewTooltipController implements TooltipView {
   readonly resize: boolean;
 
   private readonly stage: MathPreviewStage;
+  private readonly hostScrollObserver: HostScrollObserver;
   private cachedAnalysis: CachedInlineAnalysis | null = null;
   private lastBlockFrom: number | null = null;
   private lastBlockTo: number | null = null;
@@ -143,6 +152,11 @@ export class InlinePreviewTooltipController implements TooltipView {
         : undefined,
     });
     syncTooltipFontSize(view, this.dom);
+    this.hostScrollObserver = createTableHostScrollObserver(
+      view,
+      () => this.scheduleReposition(),
+      { includeOwnScroller: false, includeHostScroller: true }
+    );
     const initial = this.getTarget(view.state);
     if (initial) {
       this.syncTarget(view.state, initial);
@@ -150,6 +164,7 @@ export class InlinePreviewTooltipController implements TooltipView {
   }
 
   update(update: ViewUpdate): void {
+    this.hostScrollObserver.sync();
     if (update.geometryChanged && syncTooltipFontSize(update.view, this.dom)) {
       this.stage.invalidateGeometry();
     }
@@ -160,6 +175,7 @@ export class InlinePreviewTooltipController implements TooltipView {
   }
 
   getCoords(): Rect {
+    this.hostScrollObserver.sync();
     const target = this.getTarget(this.view.state);
     if (!target || !this.stage.hasRenderedContent()) {
       this.pendingMeasure = null;
@@ -181,14 +197,36 @@ export class InlinePreviewTooltipController implements TooltipView {
         ? measureVisualLineStart(this.view, target.blockTo, -1)
         : null;
 
-    const scrollRect = this.view.scrollDOM.getBoundingClientRect();
+    const ownScrollRect = this.view.scrollDOM.getBoundingClientRect();
+    const hostScroller = resolveHostScrollContainer(this.view) ?? this.view.scrollDOM;
+    const isNestedHost = hostScroller !== this.view.scrollDOM;
+    const hostScrollRect = isNestedHost ? hostScroller.getBoundingClientRect() : ownScrollRect;
+    let lineClipRect: DOMRect = ownScrollRect;
+
+    if (isNestedHost) {
+      const tableRect = resolveTableWidgetElement(this.view.dom)?.getBoundingClientRect() ?? null;
+      const visibleClip = computeHostVisibleClipRect(hostScrollRect, tableRect);
+      if (!visibleClip || !isAnchorIntersectingClip(startCoords, endCoords, visibleClip)) {
+        this.pendingMeasure = null;
+        return OFFSCREEN_RECT;
+      }
+      const intersected = computeHostVisibleClipRect(ownScrollRect, visibleClip) ?? visibleClip;
+      lineClipRect = {
+        ...ownScrollRect,
+        left: intersected.left,
+        right: intersected.right,
+        top: intersected.top,
+        bottom: intersected.bottom,
+      };
+    }
+
     const anchorPos = target.position === "above" ? target.blockFrom : target.blockTo;
     const anchorLineStart = target.position === "above" ? firstLineStartCoords : lastLineStartCoords;
     const clampBounds = resolveLineHorizontalBounds(
       this.view,
       anchorPos,
       anchorLineStart,
-      scrollRect
+      lineClipRect
     );
     const tooltipRect = this.dom.getBoundingClientRect();
 
@@ -201,7 +239,7 @@ export class InlinePreviewTooltipController implements TooltipView {
       align: target.align,
       tooltipWidth: tooltipRect.width,
       clampBounds,
-      fallbackClampBounds: { left: scrollRect.left, right: scrollRect.right },
+      fallbackClampBounds: { left: hostScrollRect.left, right: hostScrollRect.right },
     });
 
     if (!anchorRect) {
@@ -220,8 +258,8 @@ export class InlinePreviewTooltipController implements TooltipView {
           )
         : 0,
       startTop: startCoords ? startCoords.top : null,
-      roomAboveLine: startCoords ? startCoords.top - scrollRect.top : 0,
-      scrollTop: this.view.scrollDOM.scrollTop,
+      roomAboveLine: startCoords ? startCoords.top - hostScrollRect.top : 0,
+      scrollTop: hostScroller.scrollTop,
     };
 
     return anchorRect;
@@ -292,6 +330,7 @@ export class InlinePreviewTooltipController implements TooltipView {
 
   destroy(): void {
     this.destroyed = true;
+    this.hostScrollObserver.destroy();
     this.stage.destroy();
     this.cachedAnalysis = null;
     this.pendingMeasure = null;

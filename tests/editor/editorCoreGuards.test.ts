@@ -430,43 +430,72 @@ describe("BUG 3 — IME guard, live view registry & async onload unload guard (E
     assert.equal(isImeComposingEvent({}, null, true), true);
   });
 
-  it("[E-05] broadcasts effects to all mounted views and prunes disconnected ones", () => {
+  it("[E-05 / BUG-81] skips disconnected views without evicting them, flushes queued effects on reconnect, and removes only on destroy", async () => {
     const registry = createLiveEditorViewRegistry();
-    const effectType = StateEffect.define<null>();
-    const dispatched: number[] = [];
+    const effectA = StateEffect.define<null>();
+    const effectB = StateEffect.define<null>();
+    const dispatched: Array<{ id: number; count: number }> = [];
 
-    const makeFakeView = (id: number, connected: boolean): EditorView =>
-      ({
-        dom: { isConnected: connected },
-        dispatch: () => {
-          dispatched.push(id);
+    const makeFakeView = (id: number, connected: boolean) => {
+      const dom = { isConnected: connected };
+      const view = {
+        dom,
+        dispatch: (spec: { effects?: readonly StateEffect<unknown>[] }) => {
+          dispatched.push({ id, count: spec.effects?.length ?? 0 });
         },
-      }) as unknown as EditorView;
+      } as unknown as EditorView;
+      return { view, dom };
+    };
 
-    // Exercise the underlying ViewPlugin create/destroy lifecycle directly
     const pluginSpec = registry.extension as unknown as {
-      create: (view: EditorView) => { destroy?: () => void };
+      create: (view: EditorView) => {
+        update?: (u: { view: EditorView }) => void;
+        destroy?: () => void;
+      };
     };
     const v1 = makeFakeView(1, true);
     const v2 = makeFakeView(2, true);
     const v3 = makeFakeView(3, false);
 
-    const p1 = pluginSpec.create(v1);
-    const p2 = pluginSpec.create(v2);
-    pluginSpec.create(v3);
+    const p1 = pluginSpec.create(v1.view);
+    const p2 = pluginSpec.create(v2.view);
+    const p3 = pluginSpec.create(v3.view);
 
-    registry.dispatchEffects([effectType.of(null)]);
-    assert.deepEqual(dispatched, [1, 2]);
+    registry.dispatchEffects([effectA.of(null)]);
+    assert.deepEqual(
+      dispatched.map((d) => d.id),
+      [1, 2]
+    );
 
+    // Reconnecting v3 delivers queued effects on update() via microtask and stays registered
+    dispatched.length = 0;
+    v3.dom.isConnected = true;
+    p3.update?.({ view: v3.view });
+    await Promise.resolve();
+    assert.deepEqual(dispatched, [{ id: 3, count: 1 }]);
+
+    // Subsequent broadcast reaches v3 too
+    dispatched.length = 0;
+    registry.dispatchEffects([effectB.of(null)]);
+    assert.deepEqual(
+      dispatched.map((d) => d.id),
+      [1, 2, 3]
+    );
+
+    // Only destroy() permanently unregisters a view
     dispatched.length = 0;
     p1.destroy?.();
-    registry.dispatchEffects([effectType.of(null)]);
-    assert.deepEqual(dispatched, [2]);
+    p3.destroy?.();
+    registry.dispatchEffects([effectA.of(null)]);
+    assert.deepEqual(
+      dispatched.map((d) => d.id),
+      [2]
+    );
 
     dispatched.length = 0;
     registry.clear();
     p2.destroy?.();
-    registry.dispatchEffects([effectType.of(null)]);
+    registry.dispatchEffects([effectA.of(null)]);
     assert.deepEqual(dispatched, []);
   });
 

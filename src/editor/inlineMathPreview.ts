@@ -1,14 +1,17 @@
-import { EditorState, Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { Compartment, EditorState, Extension, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration,
   DecorationSet,
   EditorView,
   showTooltip,
   Tooltip,
+  tooltips,
   ViewPlugin,
   ViewUpdate,
 } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
+import { setTableCellEditorEffect } from "./editorHostContext";
+import { resolveTableTooltipPortalParent } from "./editorHostScroll";
 import { didSyntaxTreeChange } from "./editorRefresh";
 import {
   classifyInlinePreviewTransition,
@@ -78,6 +81,8 @@ function buildStrutDecorations(
  * optional visual-line space reservation, and continuous display during selections.
  */
 export function createInlineMathPreviewExtension(options: InlineMathPreviewOptions): Extension {
+  const tooltipPortalCompartment = new Compartment();
+
   const editorFocusField = StateField.define<boolean>({
     create: () => false,
     update(value, tr) {
@@ -140,7 +145,10 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
         selectionChanged: Boolean(tr.selection),
         syntaxTreeChanged: didSyntaxTreeChange(tr.startState, tr.state),
         relevantEffect: tr.effects.some(
-          (e) => e.is(refreshInlineMathPreviewEffect) || e.is(setEditorFocusEffect)
+          (e) =>
+            e.is(refreshInlineMathPreviewEffect) ||
+            e.is(setEditorFocusEffect) ||
+            e.is(setTableCellEditorEffect)
         ),
         prevLivePreview: Boolean(tr.startState.field(editorLivePreviewField, false)),
         nextLivePreview: Boolean(tr.state.field(editorLivePreviewField, false)),
@@ -170,17 +178,22 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
     ],
   });
 
-  const focusSyncPlugin = ViewPlugin.fromClass(
+  const hostSyncPlugin = ViewPlugin.fromClass(
     class {
       private destroyed = false;
+      private syncScheduled = false;
+      private portalParent: HTMLElement | null = null;
 
-      constructor(view: EditorView) {
-        this.syncFocus(view);
+      constructor(private readonly view: EditorView) {
+        this.scheduleHostSync();
       }
 
       update(update: ViewUpdate): void {
-        if (update.focusChanged) {
-          this.syncFocus(update.view);
+        if (
+          update.focusChanged ||
+          this.computeNextPortalParent() !== this.portalParent
+        ) {
+          this.scheduleHostSync();
         }
       }
 
@@ -188,15 +201,41 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
         this.destroyed = true;
       }
 
-      private syncFocus(view: EditorView): void {
-        const focused = view.hasFocus;
-        if (focused === view.state.field(editorFocusField, false)) return;
+      private computeNextPortalParent(): HTMLElement | null {
+        const desired = resolveTableTooltipPortalParent(this.view.dom);
+        if (!desired && this.portalParent && this.view.dom.isConnected === false) {
+          return this.portalParent;
+        }
+        return desired;
+      }
+
+      private scheduleHostSync(): void {
+        if (this.destroyed || this.syncScheduled) return;
+        const focusDiffers =
+          this.view.hasFocus !== this.view.state.field(editorFocusField, false);
+        const portalDiffers = this.computeNextPortalParent() !== this.portalParent;
+        if (!focusDiffers && !portalDiffers) return;
+        this.syncScheduled = true;
         queueMicrotask(() => {
+          this.syncScheduled = false;
           if (this.destroyed) return;
-          const current = view.hasFocus;
-          if (current !== view.state.field(editorFocusField, false)) {
-            view.dispatch({
-              effects: setEditorFocusEffect.of(current),
+          const effects: StateEffect<unknown>[] = [];
+          const currentFocus = this.view.hasFocus;
+          if (currentFocus !== this.view.state.field(editorFocusField, false)) {
+            effects.push(setEditorFocusEffect.of(currentFocus));
+          }
+          const nextPortal = this.computeNextPortalParent();
+          if (nextPortal !== this.portalParent) {
+            this.portalParent = nextPortal;
+            effects.push(
+              tooltipPortalCompartment.reconfigure(
+                nextPortal ? tooltips({ parent: nextPortal }) : []
+              )
+            );
+          }
+          if (effects.length > 0) {
+            this.view.dispatch({
+              effects,
               annotations: [Transaction.addToHistory.of(false)],
             });
           }
@@ -205,5 +244,10 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
     }
   );
 
-  return [editorFocusField, previewStateField, focusSyncPlugin];
+  return [
+    tooltipPortalCompartment.of([]),
+    editorFocusField,
+    previewStateField,
+    hostSyncPlugin,
+  ];
 }

@@ -7,6 +7,7 @@ import {
 } from "../input/types";
 import { hasRenderableMathContent } from "../parser/tokenizer";
 import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
+import { isTableCellEditorState } from "./editorHostContext";
 import { findMathRegion, isExcludedMarkdownRegion, MathRegion } from "./mathRegion";
 
 export interface InlineMathPreviewResolveConfig extends InlineMathPreviewConfig {
@@ -324,6 +325,40 @@ function resolveInlineRegionForSelection(state: EditorState): MathRegion | null 
 }
 
 /**
+ * Computes the visible intersection between the host scroll viewport and an optional
+ * enclosing `.cm-table-widget` rect (returning `null` if the intersection is empty).
+ */
+export function computeHostVisibleClipRect(
+  hostRect: PreviewAnchorRect,
+  tableRect: PreviewAnchorRect | null
+): PreviewAnchorRect | null {
+  const left = tableRect ? Math.max(hostRect.left, tableRect.left) : hostRect.left;
+  const right = tableRect ? Math.min(hostRect.right, tableRect.right) : hostRect.right;
+  const top = tableRect ? Math.max(hostRect.top, tableRect.top) : hostRect.top;
+  const bottom = tableRect ? Math.min(hostRect.bottom, tableRect.bottom) : hostRect.bottom;
+  return right > left && bottom > top ? { left, right, top, bottom } : null;
+}
+
+/**
+ * Returns true when at least one formula endpoint intersects `clip` both horizontally and vertically.
+ */
+export function isAnchorIntersectingClip(
+  start: PreviewAnchorRect | null,
+  end: PreviewAnchorRect | null,
+  clip: PreviewAnchorRect
+): boolean {
+  const intersects = (r: PreviewAnchorRect | null): boolean =>
+    Boolean(
+      r &&
+        r.right >= clip.left - 0.5 &&
+        r.left <= clip.right + 0.5 &&
+        r.bottom >= clip.top - 0.5 &&
+        r.top <= clip.bottom + 0.5
+    );
+  return intersects(start) || intersects(end);
+}
+
+/**
  * Resolves whether an inline math live preview should be shown for `state`
  * (keeping the preview active across non-empty selections inside the formula)
  * and computes the normalized TeX source plus layout options.
@@ -352,7 +387,7 @@ export function resolveInlineMathPreviewTarget(
     contentTo: region.contentTo,
     tex,
     position: config.inlineMathPreview,
-    occupyLine: config.inlineMathPreviewOccupyLine,
+    occupyLine: config.inlineMathPreviewOccupyLine && !isTableCellEditorState(state),
     align: config.inlineMathPreviewAlign,
     cursorEnabled: config.inlinePreviewCursorEnabled ?? true,
     tokenCaretMode: config.sourcePreviewTokenCaretMode ?? "dim-boundary",

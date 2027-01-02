@@ -4,7 +4,7 @@ import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 const EDITOR_SELECTOR = ".cm-editor";
 const TABLE_WIDGET_SELECTOR = ".cm-table-widget";
 const TABLE_CELL_HOST_SELECTOR = ".table-cell-wrapper, .cm-table-widget";
-const SCROLLER_CLASS = "cm-scroller";
+const TABLE_CELL_EDITOR_SELECTOR = ".table-cell-wrapper .cm-editor";
 
 export interface EditorDomContainerLike {
   contains(node: unknown): boolean;
@@ -13,6 +13,10 @@ export interface EditorDomContainerLike {
     closest?: (selector: string) => unknown;
   } | null;
   closest?: (selector: string) => unknown;
+  querySelector?: (selector: string) => unknown;
+  readonly ownerDocument?: {
+    readonly activeElement?: unknown;
+  } | null;
 }
 
 interface ClosestCapableNodeLike {
@@ -63,6 +67,26 @@ export function isNodeOwnedByEditorDom(
 }
 
 /**
+ * Returns the first descendant matching `selector` inside `container` that is directly owned
+ * by `editorDom` (skipping matches inside nested child `.cm-editor` instances such as tables).
+ */
+export function findOwnedElementBySelector<T = HTMLElement>(
+  container: { readonly querySelectorAll?: (selector: string) => ArrayLike<unknown> } | null | undefined,
+  editorDom: EditorDomContainerLike | null | undefined,
+  selector: string
+): T | null {
+  if (!container || !editorDom || typeof container.querySelectorAll !== "function") return null;
+  const matches = container.querySelectorAll(selector);
+  for (let i = 0; i < matches.length; i++) {
+    const el = matches[i];
+    if (el && isNodeOwnedByEditorDom(el, editorDom)) {
+      return el as T;
+    }
+  }
+  return null;
+}
+
+/**
  * Returns true when `editorDom` is nested inside an outer `.cm-editor` ancestor.
  */
 export function isNestedEditorDom(
@@ -104,25 +128,17 @@ export function isTableCellEditorDom(
 }
 
 /**
- * Resolves the scroll container that hosts visual selection teardrop handles.
- * Top-level editors keep their own `view.scrollDOM`; nested editors (such as single-line
- * `overflow-y: hidden` table cells) promote handles to the outermost ancestor `.cm-scroller`
- * (mirroring Obsidian's `HM.scrollEl`) so handles are never vertically clipped.
+ * Computes the next table-cell flag without downgrading an already-identified table cell
+ * editor (`true -> false`) when `editorDom` detaches before `ViewPlugin.destroy()`, while
+ * still permitting detached initial `false -> true` promotion inside `.table-cell-wrapper`.
  */
-export function resolveVisualHandleScrollContainer(
-  view: Pick<EditorView, "dom" | "scrollDOM">
-): HTMLElement | null {
-  const own = view.scrollDOM ?? null;
-  if (!own || !isNestedEditorDom(view.dom)) return own;
-  let cur: HTMLElement | null = view.dom.parentElement;
-  let outerScroller: HTMLElement | null = null;
-  while (cur) {
-    if (cur.classList?.contains(SCROLLER_CLASS)) {
-      outerScroller = cur;
-    }
-    cur = cur.parentElement;
-  }
-  return outerScroller ?? own;
+export function resolveNextTableCellFlag(
+  editorDom: EditorDomContainerLike | null | undefined,
+  prev: boolean
+): boolean {
+  const isCell = isTableCellEditorDom(editorDom);
+  if (!isCell && prev && editorDom?.isConnected === false) return true;
+  return isCell;
 }
 
 export interface ObsidianEditorCmCarrier {
@@ -130,14 +146,54 @@ export interface ObsidianEditorCmCarrier {
   readonly cm?: EditorView | null;
 }
 
+const viewByDom = new WeakMap<object, EditorView>();
+
+function isConnectedEditorView(view: EditorView | null | undefined): view is EditorView {
+  return Boolean(view && view.dom?.isConnected !== false);
+}
+
+function findEditorViewFromDom(el: unknown): EditorView | null {
+  if (!el || typeof el !== "object") return null;
+  const registered = viewByDom.get(el);
+  if (registered) return registered;
+  try {
+    return EditorView.findFromDOM(el as HTMLElement);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Resolves the active CodeMirror `EditorView` for an Obsidian `Editor` command callback,
- * preferring `editor.activeCM` (the focused Live Preview table cell editor) and falling
- * back to the outer `editor.cm`.
+ * Resolves the active connected CodeMirror `EditorView` for an Obsidian `Editor` command
+ * callback using public DOM + CM6 APIs first (`activeElement` ownership, `viewByDom` /
+ * `EditorView.findFromDOM`, and live `.table-cell-wrapper .cm-editor`), falling back to
+ * connected `editor.activeCM` and finally the outer `editor.cm`.
  */
 export function resolveActiveEditorView(editor: unknown): EditorView | null {
   const carrier = editor as ObsidianEditorCmCarrier | null | undefined;
-  return carrier?.activeCM ?? carrier?.cm ?? null;
+  if (!carrier) return null;
+
+  const outer = isConnectedEditorView(carrier.cm) ? carrier.cm : null;
+  if (outer) {
+    const outerDom = outer.dom as EditorDomContainerLike;
+    const active = outerDom.ownerDocument?.activeElement ?? null;
+    if (active && outerDom.contains(active)) {
+      if (isNodeOwnedByEditorDom(active, outerDom)) return outer;
+      const activeEl = getClosestCapableElement(active);
+      const nearestEditorEl = activeEl?.closest?.(EDITOR_SELECTOR) ?? null;
+      const nestedView = findEditorViewFromDom(nearestEditorEl);
+      if (isConnectedEditorView(nestedView)) return nestedView;
+    }
+
+    if (typeof outerDom.querySelector === "function") {
+      const mountedCellEl = outerDom.querySelector(TABLE_CELL_EDITOR_SELECTOR);
+      const mountedCellView = findEditorViewFromDom(mountedCellEl);
+      if (isConnectedEditorView(mountedCellView)) return mountedCellView;
+    }
+  }
+
+  if (isConnectedEditorView(carrier.activeCM)) return carrier.activeCM;
+  return outer;
 }
 
 export const setTableCellEditorEffect = StateEffect.define<boolean>();
@@ -181,8 +237,8 @@ export function createEditorHostContextExtension(): Extension {
     if (tr.effects.some((e) => e.is(setTableCellEditorEffect))) return tr;
     const view = boundViewByState.get(tr.startState);
     if (!view) return tr;
-    const isCell = isTableCellEditorDom(view.dom);
     const prev = Boolean(tr.startState.field(tableCellEditorField, false));
+    const isCell = resolveNextTableCellFlag(view.dom, prev);
     if (isCell === prev) return tr;
     return [tr, { effects: setTableCellEditorEffect.of(isCell) }];
   });
@@ -193,6 +249,7 @@ export function createEditorHostContextExtension(): Extension {
       private destroyed = false;
 
       constructor(private readonly view: EditorView) {
+        if (view.dom) viewByDom.set(view.dom, view);
         this.bindState(view.state);
       }
 
@@ -202,16 +259,20 @@ export function createEditorHostContextExtension(): Extension {
 
       destroy(): void {
         this.destroyed = true;
+        if (this.view.dom && viewByDom.get(this.view.dom) === this.view) {
+          viewByDom.delete(this.view.dom);
+        }
         boundViewByState.delete(this.view.state);
       }
 
       private bindState(state: EditorState): void {
         boundViewByState.set(state, this.view);
-        const isCell = isTableCellEditorDom(this.view.dom);
+        const prev = Boolean(state.field(tableCellEditorField, false));
+        const isCell = resolveNextTableCellFlag(this.view.dom, prev);
         if (isCell) {
           tableCellHintByState.set(state, true);
         }
-        if (isCell !== Boolean(state.field(tableCellEditorField, false))) {
+        if (isCell !== prev) {
           this.scheduleSync();
         }
       }
@@ -222,11 +283,12 @@ export function createEditorHostContextExtension(): Extension {
         queueMicrotask(() => {
           this.syncScheduled = false;
           if (this.destroyed) return;
-          const isCell = isTableCellEditorDom(this.view.dom);
+          const prev = Boolean(this.view.state.field(tableCellEditorField, false));
+          const isCell = resolveNextTableCellFlag(this.view.dom, prev);
           if (isCell) {
             tableCellHintByState.set(this.view.state, true);
           }
-          if (isCell === Boolean(this.view.state.field(tableCellEditorField, false))) return;
+          if (isCell === prev) return;
           this.view.dispatch({
             effects: setTableCellEditorEffect.of(isCell),
             annotations: [Transaction.addToHistory.of(false)],

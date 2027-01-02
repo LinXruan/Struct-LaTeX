@@ -5,8 +5,10 @@ import { EditorSelection, EditorState, Text } from "@codemirror/state";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import {
   computeAboveScrollCompensation,
+  computeHostVisibleClipRect,
   computeInlineMathPreviewAnchorRect,
   computeInlinePreviewReservePx,
+  isAnchorIntersectingClip,
   isMultiLinePreviewSpan,
   resolveInlineMathPreviewTarget,
   resolveInlinePreviewStrutRange,
@@ -527,5 +529,46 @@ describe("Inline Math Preview State Resolver", () => {
       scrollDelta: -10,
       nextApplied: 0,
     });
+  });
+
+  it("BUG-11: computes host/table visibility clip rect and detects scrolled-out table cells", () => {
+    const hostRect = { left: 100, right: 900, top: 50, bottom: 650 };
+    const tableRect = { left: 150, right: 700, top: 100, bottom: 400 };
+    const clip = computeHostVisibleClipRect(hostRect, tableRect);
+    assert.deepEqual(clip, { left: 150, right: 700, top: 100, bottom: 400 });
+    assert.ok(clip);
+
+    // Visible anchor inside clip
+    assert.equal(
+      isAnchorIntersectingClip(
+        { left: 200, right: 260, top: 150, bottom: 174 },
+        { left: 260, right: 280, top: 150, bottom: 174 },
+        clip
+      ),
+      true
+    );
+    // Horizontally scrolled outside table widget
+    assert.equal(
+      isAnchorIntersectingClip(
+        { left: 750, right: 800, top: 150, bottom: 174 },
+        { left: 800, right: 830, top: 150, bottom: 174 },
+        clip
+      ),
+      false
+    );
+    // Vertically scrolled outside host scroller
+    assert.equal(
+      isAnchorIntersectingClip(
+        { left: 200, right: 260, top: 450, bottom: 474 },
+        null,
+        clip
+      ),
+      false
+    );
+    // Disjoint table rect outside host viewport
+    assert.equal(
+      computeHostVisibleClipRect(hostRect, { left: 150, right: 700, top: 700, bottom: 900 }),
+      null
+    );
   });
 });

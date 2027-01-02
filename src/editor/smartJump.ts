@@ -8,7 +8,7 @@ import { buildMathTree } from "../parser/builder";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
 import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
-import { getLineBlockquoteInfo } from "./blockquoteContext";
+import { getLineBlockquoteInfo, isPosInMarkdownTable } from "./blockquoteContext";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
 import {
@@ -57,7 +57,7 @@ export function resolveMathBlockLeftExit(state: EditorState, region: MathRegion)
   const effectiveLineStart = exitPos >= contentStart ? contentStart : startLine.from;
   const beforeOnLine = doc.sliceString(effectiveLineStart, exitPos);
 
-  if (region.isBlock) {
+  if (region.isBlock && !isPosInMarkdownTable(state, region.blockFrom)) {
     if (beforeOnLine.trim().length === 0) {
       if (startLine.number > 1) {
         return { kind: "move", anchor: doc.line(startLine.number - 1).to };
@@ -102,7 +102,11 @@ export function resolveMathBlockExit(state: EditorState, region: MathRegion): Ju
   const doc = state.doc;
   const exitPos = region.blockTo;
 
-  if (region.isBlock) {
+  if (
+    region.isBlock &&
+    !isPosInMarkdownTable(state, region.blockFrom) &&
+    !isPosInMarkdownTable(state, region.blockTo)
+  ) {
     const endLine = doc.lineAt(exitPos);
     const quoteInfo = getLineBlockquoteInfo(endLine.text);
     const restOfLine = doc.sliceString(exitPos, endLine.to);

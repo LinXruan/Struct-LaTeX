@@ -1,5 +1,9 @@
 import { EditorView } from "@codemirror/view";
-import { resolveVisualHandleScrollContainer } from "../editorHostContext";
+import {
+  createTableHostScrollObserver,
+  HostScrollObserver,
+  resolveHostScrollContainer,
+} from "../editorHostScroll";
 import { isVimCommandModeView } from "../vimMode";
 import { computeCaretRect } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
@@ -36,7 +40,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   private data: VisualMathWidgetData;
   private view: EditorView;
   private framedGeom: MeasuredGeometry | null = null;
-  private tableScrollCleanup: (() => void) | null = null;
+  private tableScrollObserver: HostScrollObserver | null = null;
   private destroyed = false;
 
   constructor(data: VisualMathWidgetData, view: EditorView) {
@@ -77,7 +81,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       getSelectionRange: () => this.data.selection,
       getParseAmbiguousBars: () => bridgeConfig.getParseAmbiguousBars(),
       isMobile: () => Boolean(bridgeConfig.isMobile),
-      getScrollContainer: () => resolveVisualHandleScrollContainer(this.view),
+      getScrollContainer: () => resolveHostScrollContainer(this.view),
       ensureGeometry: () => this.renderer.ensureGeometry(),
       focusProxy: () => this.focusProxy(),
       markWantsFocus: () => this.data.runtime.setWantsFocus(this.view, true),
@@ -138,12 +142,18 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
 
   update(nextData: VisualMathWidgetData, view: EditorView): void {
     const sourceChanged = this.data.source !== nextData.source;
-    if (this.view !== view) {
+    const viewChanged = this.view !== view;
+    if (viewChanged) {
       this.data.runtime.unregisterSession(this.view, this);
     }
     this.data = nextData;
     this.view = view;
     this.data.runtime.registerSession(view, this);
+    if (viewChanged) {
+      this.bindTableScrollObserver();
+    } else {
+      this.tableScrollObserver?.sync();
+    }
 
     if (sourceChanged) {
       this.overlay.hideTransientUi();
@@ -175,8 +185,8 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
     runtime.unregisterSession(view, this);
 
     const proxyWasFocused = this.proxy.isActiveElement();
-    this.tableScrollCleanup?.();
-    this.tableScrollCleanup = null;
+    this.tableScrollObserver?.destroy();
+    this.tableScrollObserver = null;
     this.proxy.destroy();
     this.renderer.destroy();
     this.overlay.destroy();
@@ -228,6 +238,7 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
   }
 
   private positionCaretAndProxy(): void {
+    this.tableScrollObserver?.sync();
     if (!this.root.isConnected) return;
     const geom = this.renderer.ensureGeometry();
     if (!geom) return;
@@ -297,21 +308,19 @@ export class VisualWidgetSession implements VisualActiveSessionHandle {
       { capture: true, passive: true }
     );
 
-    // Keep handles aligned when a wide enclosing Live Preview table scrolls horizontally
-    const tableWidgetEl =
-      typeof this.view.dom.closest === "function"
-        ? this.view.dom.closest(".cm-table-widget")
-        : null;
-    if (tableWidgetEl) {
-      const onTableScroll = (): void => {
+    this.bindTableScrollObserver();
+  }
+
+  private bindTableScrollObserver(): void {
+    this.tableScrollObserver?.destroy();
+    this.tableScrollObserver = createTableHostScrollObserver(
+      this.view,
+      () => {
         if (!this.root.isConnected) return;
         this.overlay.hideTransientUi();
         this.renderer.scheduleRelayout(this.renderer.getGeometry() ? "scroll" : "full");
-      };
-      tableWidgetEl.addEventListener("scroll", onTableScroll, { passive: true });
-      this.tableScrollCleanup = () => {
-        tableWidgetEl.removeEventListener("scroll", onTableScroll);
-      };
-    }
+      },
+      { includeOwnScroller: true, includeHostScroller: false }
+    );
   }
 }

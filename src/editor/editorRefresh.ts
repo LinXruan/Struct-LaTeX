@@ -1,6 +1,6 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorState, Extension, StateEffect, StateEffectType } from "@codemirror/state";
-import { EditorView, ViewPlugin } from "@codemirror/view";
+import { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 
 export type EditorRefreshScope =
   | "oddBars"
@@ -54,15 +54,53 @@ export interface LiveEditorViewRegistry {
  */
 export function createLiveEditorViewRegistry(): LiveEditorViewRegistry {
   const views = new Set<EditorView>();
+  const pendingEffects = new Map<EditorView, StateEffect<unknown>[]>();
+
+  const queuePending = (view: EditorView, effects: readonly StateEffect<unknown>[]): void => {
+    const existing = pendingEffects.get(view);
+    if (!existing) {
+      pendingEffects.set(view, [...effects]);
+      return;
+    }
+    for (const effect of effects) {
+      if (!existing.includes(effect)) existing.push(effect);
+    }
+  };
+
+  const takePending = (view: EditorView): StateEffect<unknown>[] => {
+    const queued = pendingEffects.get(view);
+    if (!queued || queued.length === 0) return [];
+    pendingEffects.delete(view);
+    return queued;
+  };
 
   const extension = ViewPlugin.fromClass(
     class {
+      private destroyed = false;
+      private flushScheduled = false;
+
       constructor(private readonly view: EditorView) {
         views.add(view);
       }
 
+      update(update: ViewUpdate): void {
+        if (this.destroyed || this.flushScheduled) return;
+        if (!update.view.dom.isConnected || !pendingEffects.has(update.view)) return;
+        this.flushScheduled = true;
+        queueMicrotask(() => {
+          this.flushScheduled = false;
+          if (this.destroyed || !views.has(this.view) || !this.view.dom.isConnected) return;
+          const effects = takePending(this.view);
+          if (effects.length > 0) {
+            this.view.dispatch({ effects });
+          }
+        });
+      }
+
       destroy(): void {
+        this.destroyed = true;
         views.delete(this.view);
+        pendingEffects.delete(this.view);
       }
     }
   );
@@ -73,14 +111,16 @@ export function createLiveEditorViewRegistry(): LiveEditorViewRegistry {
       if (effects.length === 0) return;
       for (const view of Array.from(views)) {
         if (!view.dom.isConnected) {
-          views.delete(view);
+          queuePending(view, effects);
           continue;
         }
-        view.dispatch({ effects });
+        const queued = takePending(view);
+        view.dispatch({ effects: queued.length > 0 ? [...queued, ...effects] : effects });
       }
     },
     clear(): void {
       views.clear();
+      pendingEffects.clear();
     },
   };
 }
