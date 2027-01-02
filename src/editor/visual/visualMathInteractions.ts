@@ -32,6 +32,7 @@ import {
   resolveRegionFromClickedMathEl,
   resolveSourceEntryPos,
 } from "./visualRegionLocator";
+import { VisualNativeBlockSuppressor } from "./visualNativeBlockSuppressor";
 
 /**
  * Handles click-to-enter capture over rendered Obsidian math, visual active CSS classes,
@@ -42,6 +43,7 @@ export class VisualMathInteractionPlugin {
   private readonly focusBridge: VisualViewFocusBridge;
   private readonly normalizer: VisualNormalizationScheduler;
   private readonly pointerExitHold: PointerExitHoldTracker;
+  private readonly nativeBlockSuppressor: VisualNativeBlockSuppressor;
   private readonly onMouseDownCapture: (event: MouseEvent) => void;
   private readonly onClickCapture: (event: MouseEvent) => void;
   private readonly onContentFocus: () => void;
@@ -78,6 +80,7 @@ export class VisualMathInteractionPlugin {
       isPointerExitHeld: () => this.pointerExitHold.isHeld(),
     });
     void ensureMathJax().catch(() => {});
+    this.nativeBlockSuppressor = new VisualNativeBlockSuppressor(view);
     this.syncClasses(view);
     this.syncProxyFocus(view);
     this.normalizer.schedule(view, false);
@@ -111,6 +114,7 @@ export class VisualMathInteractionPlugin {
     this.runtime.markViewDestroyed(this.view);
     this.runtime.detachView(this.view);
     this.focusBridge.detach();
+    this.nativeBlockSuppressor.destroy();
     this.clearPendingDrag();
     this.view.dom.classList.remove("sl-visual-active", "sl-visual-block-active");
     this.view.contentDOM.removeEventListener("mousedown", this.onMouseDownCapture, true);
@@ -256,8 +260,10 @@ export class VisualMathInteractionPlugin {
 
   private syncClasses(view: EditorView): void {
     const val = view.state.field(this.visualField, false);
+    const hasBlockWidget = Boolean(val?.hasBlockWidget);
     view.dom.classList.toggle("sl-visual-active", Boolean(val?.active));
-    view.dom.classList.toggle("sl-visual-block-active", Boolean(val?.hasBlockWidget));
+    view.dom.classList.toggle("sl-visual-block-active", hasBlockWidget);
+    this.nativeBlockSuppressor.sync(hasBlockWidget);
   }
 
   /**

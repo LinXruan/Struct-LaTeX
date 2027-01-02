@@ -1938,12 +1938,9 @@ body.struct-latex-is-dragging * {
 
 .cm-editor.sl-visual-block-active .sl-visual-block + .math-block,
 .cm-editor.sl-visual-block-active .sl-visual-block + .cm-embed-block.cm-math,
-.cm-editor.sl-visual-block-active .sl-visual-block + .cm-embed-block:not(.cm-table-widget):not(.cm-callout):not(.markdown-embed):not(.internal-embed):has(.math-block),
-.cm-editor.sl-visual-block-active .sl-visual-block + .cm-preview-code-block:not(.cm-table-widget):not(.cm-callout):not(.markdown-embed):not(.internal-embed):has(.math-block),
 .cm-editor.sl-visual-block-active .sl-passive-block + .math-block,
 .cm-editor.sl-visual-block-active .sl-passive-block + .cm-embed-block.cm-math,
-.cm-editor.sl-visual-block-active .sl-passive-block + .cm-embed-block:not(.cm-table-widget):not(.cm-callout):not(.markdown-embed):not(.internal-embed):has(.math-block),
-.cm-editor.sl-visual-block-active .sl-passive-block + .cm-preview-code-block:not(.cm-table-widget):not(.cm-callout):not(.markdown-embed):not(.internal-embed):has(.math-block) {
+.cm-editor.sl-visual-block-active .sl-visual-native-hidden.sl-visual-native-hidden {
   display: none;
 }
 

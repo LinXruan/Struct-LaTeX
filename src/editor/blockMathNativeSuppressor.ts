@@ -9,7 +9,7 @@ const REJECTED_CLASSES = [
   "sl-block-preview", "sl-visual-block", "cm-callout", "cm-table-widget",
   "markdown-embed", "internal-embed", "cm-html-embed",
 ] as const;
-const NESTED_NON_MATH_SELECTOR =
+export const NESTED_NON_MATH_SELECTOR =
   ".callout, .cm-callout, .cm-table-widget, .markdown-embed, .internal-embed";
 
 function isHtmlElement(el: Element | null): el is HTMLElement {
