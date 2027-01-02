@@ -251,7 +251,7 @@ export class VisualMathInteractionPlugin {
       };
     }
 
-    enterVisualRegionAtBoundary(this.view, region, this.options, this.runtime, false, true);
+    enterVisualRegionAtBoundary(this.view, region, this.options, this.runtime, false, true, true);
   }
 
   private syncClasses(view: EditorView): void {

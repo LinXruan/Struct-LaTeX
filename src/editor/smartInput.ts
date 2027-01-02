@@ -1,7 +1,12 @@
 import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Extension, Prec, Text } from "@codemirror/state";
 import { EditorView, ViewUpdate } from "@codemirror/view";
-import { buildRuleContext, splitLastCodePoint } from "../input/contextBuilder";
+import {
+  buildRuleContext,
+  DEFAULT_HELPERS,
+  isTypingEnvName,
+  splitLastCodePoint,
+} from "../input/contextBuilder";
 import {
   expandPlatformComboVariants,
   hasModifierInCombo,
@@ -15,8 +20,15 @@ import {
   evaluateHotkey,
   hasEligibleChordPrefix,
 } from "../input/ruleEngine";
-import { InputRule, OutputDialect, ResolvedRuleAction } from "../input/types";
+import { InputRule, InputRuleHelpers, OutputDialect, ResolvedRuleAction } from "../input/types";
 import { buildMathTree } from "../parser/builder";
+import {
+  applyControlWordSeamSpacing,
+  extractLeadingAsciiLetters,
+  isEndingInMathComment,
+  isPosInNonMathScope,
+} from "../parser/lexicalSeam";
+import { extractTrailingControlWord } from "../parser/tokenizer";
 import {
   adaptTopLevelBlockMathInsert,
   isPosInMarkdownListItem,
@@ -275,6 +287,29 @@ function recordSuppressedConfirm(view: EditorView, doc: Text, head: number): voi
   });
 }
 
+function shouldPrependSpaceForMultiCharCommit(
+  state: EditorState,
+  pos: number,
+  extraBefore: string,
+  key: string,
+  helpers: InputRuleHelpers,
+  parseAmbiguousBars: boolean
+): AnalyzedMathBlock | null {
+  if (extraBefore.length === 0) return null;
+  if (isExcludedMarkdownRegion(state, pos)) return null;
+  const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
+  if (!analyzed) return null;
+  const relPos = pos - analyzed.region.contentFrom;
+  if (isPosInNonMathScope(analyzed.tree, relPos)) return null;
+  const docBefore = analyzed.tree.source.slice(0, relPos);
+  if (isTypingEnvName(docBefore) || isEndingInMathComment(docBefore)) return null;
+  const cmd = extractTrailingControlWord(docBefore);
+  const lead = extractLeadingAsciiLetters(extraBefore + key);
+  if (!cmd || !lead) return null;
+  if (!helpers.isKnownCommand(cmd) || helpers.isCommandPrefix(cmd + lead)) return null;
+  return analyzed;
+}
+
 /**
  * Purely evaluates incoming text (single char, confirm char, or IME whole-word commit)
  * against character confirm-key rules first (unless suppressed), then auto-trigger rules.
@@ -294,10 +329,22 @@ export function resolveSmartInputText(
   const parseBars = provider.getParseAmbiguousBars?.() ?? true;
 
   const { before: extraBefore, key } = splitLastCodePoint(text);
+  const helpers = compiled.helpers ?? DEFAULT_HELPERS;
+  const multiCharAnalyzed = shouldPrependSpaceForMultiCharCommit(
+    state,
+    pos,
+    extraBefore,
+    key,
+    helpers,
+    parseBars
+  );
+  const effectiveExtraBefore = multiCharAnalyzed ? " " + extraBefore : extraBefore;
+  const effectivePendingText = multiCharAnalyzed ? " " + text : text;
+
   if (!options?.skipConfirm) {
     const confirmKey = textCharToConfirmKey(key);
     if (confirmKey && compiled.confirmRulesByKey.has(confirmKey)) {
-      const ctxPair = buildContextPair(state, pos, "", parseBars, extraBefore);
+      const ctxPair = buildContextPair(state, pos, "", parseBars, effectiveExtraBefore);
       const confirmMatch = evaluateConfirmKey(
         compiled,
         ctxPair,
@@ -307,7 +354,7 @@ export function resolveSmartInputText(
       );
       if (confirmMatch) {
         return {
-          pendingText: text,
+          pendingText: effectivePendingText,
           analyzed: ctxPair.analyzed,
           action: {
             ...confirmMatch.action,
@@ -318,15 +365,37 @@ export function resolveSmartInputText(
     }
   }
 
-  const ctxPair = buildContextPair(state, pos, key, parseBars, extraBefore);
+  const ctxPair = buildContextPair(state, pos, key, parseBars, effectiveExtraBefore);
   const autoMatch = evaluateAutoInput(compiled, ctxPair, dialect, provider.onJsError);
-  if (!autoMatch) return null;
+  if (autoMatch) {
+    return {
+      pendingText: effectivePendingText,
+      analyzed: ctxPair.analyzed,
+      action: autoMatch.action,
+    };
+  }
 
-  return {
-    pendingText: text,
-    analyzed: ctxPair.analyzed,
-    action: autoMatch.action,
-  };
+  if (multiCharAnalyzed) {
+    const relPos = pos - multiCharAnalyzed.region.contentFrom;
+    const spaced = applyControlWordSeamSpacing(
+      multiCharAnalyzed.tree.source.slice(0, relPos),
+      multiCharAnalyzed.tree.source.slice(relPos),
+      effectivePendingText,
+      { allowLeftSpace: false }
+    );
+    return {
+      pendingText: effectivePendingText,
+      analyzed: multiCharAnalyzed,
+      action: {
+        replaceLength: effectivePendingText.length,
+        deleteAfter: 0,
+        insert: spaced.insert,
+        cursorOffset: spaced.cursorOffset,
+      },
+    };
+  }
+
+  return null;
 }
 
 /**

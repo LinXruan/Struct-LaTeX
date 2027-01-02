@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { buildMathTree } from "../parser/builder";
-import { resolveStructuralDelete } from "../parser/deleteResolver";
+import { resolveStructuralDeleteEdit } from "../parser/deleteResolver";
 import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode, TextSpan } from "../parser/types";
 import { buildRuleContext, slicesBackslashToken, splitLastCodePoint } from "./contextBuilder";
@@ -282,12 +282,12 @@ export function resolvePureStructuralDeleteWithTrigger(
 ): TextSpan | null {
   const cleanSource = mathSource.slice(0, relTrigFrom) + mathSource.slice(relTrigTo);
   const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
-  const relSpan = resolveStructuralDelete(cleanTree, relTrigFrom, { promotePostfixModifiers });
-  if (!relSpan) return null;
+  const relEdit = resolveStructuralDeleteEdit(cleanTree, relTrigFrom, { promotePostfixModifiers });
+  if (!relEdit) return null;
 
   const removedLen = relTrigTo - relTrigFrom;
   return {
-    from: Math.min(relSpan.from, relTrigFrom),
-    to: Math.max(relSpan.to, relTrigFrom) + removedLen,
+    from: Math.min(relEdit.from, relTrigFrom),
+    to: Math.max(relEdit.to, relTrigFrom) + removedLen,
   };
 }

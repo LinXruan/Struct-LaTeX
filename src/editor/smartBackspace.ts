@@ -7,9 +7,9 @@ import { InputRuleHelpers } from "../input/types";
 import { buildMathTree } from "../parser/builder";
 import {
   resolveDeleteBoundarySeparator,
-  resolveStructuralDelete,
   resolveStructuralDeleteEdit,
 } from "../parser/deleteResolver";
+import { applyControlWordSeamSpacing, isPosInNonMathScope } from "../parser/lexicalSeam";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import {
   AnalyzedMathBlock,
@@ -139,28 +139,35 @@ function tryDispatchTriggerDelete(
 
   const cleanRelPos = relTrigFrom + unmatchedPrefix.length;
   const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
-  const relSpan = resolveStructuralDelete(cleanTree, cleanRelPos, {
+  const relEdit = resolveStructuralDeleteEdit(cleanTree, cleanRelPos, {
     promotePostfixModifiers: visualMode,
   });
-  if (!relSpan) return false;
+  if (!relEdit) return false;
 
-  const cleanFrom = Math.min(relSpan.from, relTrigFrom);
-  const cleanTo = Math.max(relSpan.to, cleanRelPos);
+  const cleanFrom = Math.min(relEdit.from, relTrigFrom);
+  const cleanTo = Math.max(relEdit.to, cleanRelPos);
   const mathTo = relTrigTo + (cleanTo - cleanRelPos);
-  let insert = cleanSource.slice(cleanFrom, relSpan.from) + cleanSource.slice(relSpan.to, cleanTo);
-  if (insert.length === 0) {
-    insert = resolveDeleteBoundarySeparator(analyzed.tree, { from: cleanFrom, to: mathTo });
-  }
+  const rawInsert =
+    cleanSource.slice(cleanFrom, relEdit.from) +
+    relEdit.insert +
+    cleanSource.slice(relEdit.to, cleanTo);
+  const rawCursor = relEdit.from - cleanFrom;
+  const spaced = applyControlWordSeamSpacing(
+    mathSource.slice(0, cleanFrom),
+    mathSource.slice(mathTo),
+    rawInsert,
+    { cursorOffset: rawCursor, skip: isPosInNonMathScope(analyzed.tree, cleanFrom) }
+  );
   const absFrom = contentFrom + cleanFrom;
   const absTo = contentFrom + mathTo;
-  const anchor = contentFrom + relSpan.from;
+  const anchor = absFrom + spaced.cursorOffset;
 
-  if (absFrom === absTo && insert.length === 0 && anchor === pos) {
+  if (absFrom === absTo && spaced.insert.length === 0 && anchor === pos) {
     return true;
   }
 
   view.dispatch({
-    changes: { from: absFrom, to: absTo, insert },
+    changes: { from: absFrom, to: absTo, insert: spaced.insert },
     selection: { anchor },
     annotations: [isolateHistory.of("full")],
     userEvent: "delete.struct-latex",

@@ -18,6 +18,7 @@ import {
   VisualEditSession,
 } from "./visualEditSession";
 import { VisualNavigator } from "./visualNavigation";
+import { isVisualMathActive } from "./visualRegionLocator";
 
 export type UnhandledModifierDecision = "allow" | "paste" | "block";
 
@@ -336,7 +337,11 @@ export class VisualKeyboardController {
         this.consume(event);
         executeSmartJump(this.view, parseBars, jumpOpt.mode ?? "rightSingle", true);
         const afterHead = this.view.state.selection.main.head;
-        if (afterHead < this.active.region.contentFrom || afterHead > this.active.region.contentTo) {
+        if (
+          afterHead < this.active.region.contentFrom ||
+          afterHead > this.active.region.contentTo ||
+          !isVisualMathActive(this.view.state)
+        ) {
           this.returnFocus();
         }
         return true;

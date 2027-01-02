@@ -1,6 +1,7 @@
 import { isKnownCommand } from "../input/commandCatalog";
 import { buildMathTree } from "../parser/builder";
 import { COMMAND_SIGNATURES, SIZED_DELIM_PREFIXES } from "../parser/commandTable";
+import { isPosInNonMathScope } from "../parser/lexicalSeam";
 import { LatexObject, MathTree } from "../parser/types";
 
 export interface BracelessScriptSpan {
@@ -273,23 +274,9 @@ export function normalizeBracelessScriptsInText(
   return out;
 }
 
-function checkPosInTextOrRaw(objects: readonly LatexObject[], relPos: number): boolean {
-  for (const obj of objects) {
-    if (obj.kind !== "bracket") continue;
-    if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
-    for (let s = 0; s < obj.slots.length; s++) {
-      const slot = obj.slots[s];
-      if (relPos < slot.bodyFrom || relPos > slot.bodyTo) continue;
-      if (slot.mode !== "math") return true;
-      return checkPosInTextOrRaw(slot.children, relPos);
-    }
-  }
-  return false;
-}
-
 /**
- * Returns true when `relPos` lies inside a `\text{...}` text slot or a raw command argument slot.
+ * Returns true when `relPos` lies inside a closed or unclosed `\text{...}` text slot or raw slot.
  */
 export function isPosInTextOrRawSlot(tree: MathTree, relPos: number): boolean {
-  return checkPosInTextOrRaw(tree.roots, relPos);
+  return isPosInNonMathScope(tree, relPos);
 }

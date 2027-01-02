@@ -676,3 +676,10 @@ test("[PLAN 101] CaretStop equivalence ranges resolve trailing/leading whitespac
   assertStopMatches("a % c\n b", 7, { offset: 2, hasLeft: true });
   assertStopMatches("\\text{a\\color{red}b}", 7, { offset: 18, hasLeft: true });
 });
+
+test("PLAN 118 / BUG-18: isPosInTextOrRawSlot detects unclosed \\text{, \\href{, and \\textcolor[RGB]{ scopes", () => {
+  assert.equal(isPosInTextOrRawSlot(buildMathTree("\\text{a"), 7), true);
+  assert.equal(isPosInTextOrRawSlot(buildMathTree("\\href{http://x"), 14), true);
+  assert.equal(isPosInTextOrRawSlot(buildMathTree("\\textcolor[RGB]{1,0"), 19), true);
+  assert.equal(isPosInTextOrRawSlot(buildMathTree("\\frac{a"), 7), false);
+});

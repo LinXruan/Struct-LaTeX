@@ -591,5 +591,11 @@ describe("Batch 2 — Raw Slots, Braceless Script Symmetry & Header-Arg Env Trig
     assert.equal(applyEdit("\\href{\\sum+▮x}{y}"), null);
     const textTree = buildMathTree("\\text{\\sum\\alpha x}");
     assert.equal(resolveDeleteBoundarySeparator(textTree, { from: 10, to: 17 }), "");
+
+    // BUG-18 & BUG-39: unclosed non-math scope and math `%` comments never insert separator
+    const unclosedTextTree = buildMathTree("\\text{\\sum+x");
+    assert.equal(resolveDeleteBoundarySeparator(unclosedTextTree, { from: 10, to: 11 }), "");
+    const commentTree = buildMathTree("a % \\sum+x");
+    assert.equal(resolveDeleteBoundarySeparator(commentTree, { from: 8, to: 9 }), "");
   });
 });

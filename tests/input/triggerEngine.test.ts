@@ -478,4 +478,12 @@ describe("TriggerStore", () => {
     assert.equal(store.getRules("jump").length, 0);
     assert.equal(store.getRules("jumpRightMulti").length, 1);
   });
+
+  it("PLAN 118 / BUG-38: resolvePureStructuralDeleteWithTrigger catches single non-letter separator between \\cmd and letter", () => {
+    // `\sum+dx` with trigger `d` at [5, 6) removes `+d` so boundary protection can replace with `" "`
+    assert.deepEqual(resolvePureStructuralDeleteWithTrigger("\\sum+dx", 5, 6), { from: 4, to: 6 });
+    // Plain non-merging single char or end-of-formula still returns null
+    assert.equal(resolvePureStructuralDeleteWithTrigger("123d", 3, 4), null);
+    assert.equal(resolvePureStructuralDeleteWithTrigger("\\sum+d", 5, 6), null);
+  });
 });

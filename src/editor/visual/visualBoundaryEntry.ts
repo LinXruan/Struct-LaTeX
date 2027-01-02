@@ -9,6 +9,7 @@ import { buildAnnotatedRenderTex } from "../../visual/renderTexBuilder";
 import { canRenderMathJaxTex, isMathJaxLoaded } from "../mathJaxCache";
 import { canPromoteBlockMathToVisual, planEditorMathNormalization } from "../mathNormalization";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
+import { clearTabstopsEffect, hasActiveTabstops } from "../tabstopField";
 import { isVimCommandModeView } from "../vimMode";
 import type {
   VisualFieldValue,
@@ -55,7 +56,8 @@ export function enterVisualRegionAtBoundary(
   options: VisualMathExtensionOptions,
   runtime: VisualMathRuntime,
   preferEnd: boolean,
-  focusSync = false
+  focusSync = false,
+  clearTabstops = false
 ): boolean {
   const parseAmbiguousBars = options.bridgeConfig.getParseAmbiguousBars();
   const tree = analyzeMathRegion(view.state, region, { parseAmbiguousBars }).tree;
@@ -86,6 +88,10 @@ export function enterVisualRegionAtBoundary(
   }
 
   runtime.setWantsFocus(view, true);
+  const clearEffect =
+    clearTabstops && hasActiveTabstops(view.state)
+      ? { effects: clearTabstopsEffect.of(null) }
+      : {};
   if (norm) {
     const pending = runtime.getPendingClick(view);
     if (pending && pending.regionBlockFrom === region.blockFrom) {
@@ -104,12 +110,18 @@ export function enterVisualRegionAtBoundary(
     view.dispatch({
       changes: norm.edits.map((e) => ({ from: e.from, to: e.to, insert: e.insert })),
       selection: { anchor: norm.mappedHead },
+      ...clearEffect,
       scrollIntoView: true,
       annotations: [Transaction.addToHistory.of(false)],
       userEvent: "select.struct-latex",
     });
   } else {
-    view.dispatch({ selection: { anchor: initialAbsPos }, scrollIntoView: true, userEvent: "select.struct-latex" });
+    view.dispatch({
+      selection: { anchor: initialAbsPos },
+      ...clearEffect,
+      scrollIntoView: true,
+      userEvent: "select.struct-latex",
+    });
   }
 
   if (focusSync) {

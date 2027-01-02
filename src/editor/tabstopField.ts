@@ -1,182 +1,56 @@
-import {
-  ChangeDesc,
-  ChangeSet,
-  EditorState,
-  Extension,
-  MapMode,
-  Prec,
-  StateEffect,
-  StateField,
-  Transaction,
-} from "@codemirror/state";
+import { ChangeSet, EditorState, Extension, Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { buildMathTree } from "../parser/builder";
-import { CaretStop, collectCaretStops, findCaretStopIndex } from "../visual/caretModel";
-import { isImeComposingEvent } from "./editorRefresh";
+import { isPosInRawSlot } from "../parser/lexicalSeam";
+import { MathTree } from "../parser/types";
+import { CaretStop, collectCaretStops, findExactCaretStopIndex } from "../visual/caretModel";
+import { isImeComposingEvent, VisualSourceRange } from "./editorRefresh";
 import { AnalyzedMathBlock, getAnalyzedMathBlock } from "./mathRegion";
-import { isVimCommandModeState } from "./vimMode";
+import {
+  clearTabstopsEffect,
+  getActiveTabstops,
+  hasActiveTabstops,
+  mapTabstopEntries,
+  TabstopEntry,
+  tabstopField,
+} from "./tabstopModel";
 
-const MAX_ACTIVE_TABSTOPS = 32;
+export {
+  buildTabstopEntries,
+  clearTabstopsEffect,
+  consumeTabstopEffect,
+  getActiveTabstops,
+  hasActiveTabstops,
+  mapSessionThroughChanges,
+  mapTabstopEntries,
+  mergeOrReplaceTabstops,
+  pruneStopsAtCursor,
+  setTabstopsEffect,
+  tabstopField,
+  updateTabstopSession,
+} from "./tabstopModel";
+export type { SetTabstopsPayload, TabstopEntry, TabstopSession } from "./tabstopModel";
 
-export interface TabstopEntry {
-  readonly pos: number;
-  /** True when this stop lay strictly to the right of its preceding stop at expansion time. */
-  readonly expectForward: boolean;
+export interface VisualTabstopTarget {
+  readonly anchor: number;
+  readonly enterSourceRange?: VisualSourceRange;
 }
 
-export interface TabstopSession {
-  readonly scopeFrom: number;
-  readonly scopeTo: number;
-  readonly stops: readonly TabstopEntry[];
+export interface ResolvedTabstopNext {
+  readonly anchor: number;
+  readonly remaining: TabstopEntry[];
+  readonly enterSourceRange?: VisualSourceRange;
 }
 
-export interface SetTabstopsPayload {
-  readonly scopeFrom: number;
-  readonly scopeTo: number;
-  readonly stops: readonly TabstopEntry[];
-}
-
-export const setTabstopsEffect = StateEffect.define<SetTabstopsPayload>();
-export const consumeTabstopEffect = StateEffect.define<readonly TabstopEntry[]>();
-export const clearTabstopsEffect = StateEffect.define<null>();
-
-/**
- * Builds ordered `TabstopEntry` items from the initial caret anchor and absolute
- * follow-up positions, tagging forward vs intentional backward transitions.
- */
-export function buildTabstopEntries(
-  initialAnchor: number,
-  nextPositions: readonly number[]
-): TabstopEntry[] {
-  const entries: TabstopEntry[] = [];
-  let prev = initialAnchor;
-  for (const pos of nextPositions) {
-    if (pos === prev) continue;
-    entries.push({ pos, expectForward: pos > prev });
-    prev = pos;
-  }
-  return entries;
-}
-
-/**
- * Maps active tabstop entries through a CM6 change set, pruning entries strictly
- * deleted across (`MapMode.TrackDel`) and collapsing consecutive duplicate positions.
- */
-export function mapTabstopEntries(
-  entries: readonly TabstopEntry[],
-  changes: ChangeDesc
-): TabstopEntry[] {
-  const mapped: TabstopEntry[] = [];
-  for (const entry of entries) {
-    const nextPos = changes.mapPos(entry.pos, 1, MapMode.TrackDel);
-    if (nextPos === null) continue;
-    if (mapped.length > 0 && mapped[mapped.length - 1].pos === nextPos) continue;
-    mapped.push({ pos: nextPos, expectForward: entry.expectForward });
-  }
-  return mapped;
-}
-
-function mergeOrReplaceTabstops(
-  prev: TabstopSession | null,
-  incoming: SetTabstopsPayload
-): TabstopSession | null {
-  if (incoming.stops.length === 0 || incoming.scopeFrom >= incoming.scopeTo) return null;
-
-  if (prev && incoming.scopeFrom >= prev.scopeFrom && incoming.scopeTo <= prev.scopeTo) {
-    const innerLast = incoming.stops[incoming.stops.length - 1];
-    const outerTail: TabstopEntry[] = [];
-    for (let i = 0; i < prev.stops.length; i++) {
-      const stop = prev.stops[i];
-      if (i === 0) {
-        if (stop.pos === innerLast.pos) continue;
-        outerTail.push({ pos: stop.pos, expectForward: stop.pos > innerLast.pos });
-      } else {
-        outerTail.push(stop);
-      }
-    }
-    return {
-      scopeFrom: prev.scopeFrom,
-      scopeTo: prev.scopeTo,
-      stops: [...incoming.stops, ...outerTail].slice(0, MAX_ACTIVE_TABSTOPS),
+export type TabstopConsumePlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "expired" }
+  | {
+      readonly kind: "consume";
+      readonly anchor: number;
+      readonly remaining: TabstopEntry[];
+      readonly enterSourceRange?: VisualSourceRange;
     };
-  }
-
-  return {
-    scopeFrom: incoming.scopeFrom,
-    scopeTo: incoming.scopeTo,
-    stops: incoming.stops.slice(0, MAX_ACTIVE_TABSTOPS),
-  };
-}
-
-function updateTabstopSession(
-  prev: TabstopSession | null,
-  tr: Transaction
-): TabstopSession | null {
-  const { state } = tr;
-  if (
-    state.readOnly ||
-    isVimCommandModeState(state) ||
-    state.selection.ranges.length !== 1 ||
-    !state.selection.main.empty ||
-    tr.isUserEvent("undo") ||
-    tr.isUserEvent("redo") ||
-    tr.isUserEvent("select.pointer")
-  ) {
-    return null;
-  }
-
-  let clearRequested = false;
-  let setPayload: SetTabstopsPayload | null = null;
-  let consumedRemaining: readonly TabstopEntry[] | null = null;
-
-  for (const effect of tr.effects) {
-    if (effect.is(clearTabstopsEffect)) clearRequested = true;
-    else if (effect.is(setTabstopsEffect)) setPayload = effect.value;
-    else if (effect.is(consumeTabstopEffect)) consumedRemaining = effect.value;
-  }
-  if (clearRequested) return null;
-
-  let current = prev;
-  if (current && tr.docChanged) {
-    const scopeFrom = tr.changes.mapPos(current.scopeFrom, -1);
-    const scopeTo = tr.changes.mapPos(current.scopeTo, 1);
-    if (scopeFrom >= scopeTo) {
-      current = null;
-    } else {
-      const stops = mapTabstopEntries(current.stops, tr.changes);
-      current = stops.length > 0 ? { scopeFrom, scopeTo, stops } : null;
-    }
-  }
-
-  if (setPayload) {
-    current = mergeOrReplaceTabstops(current, setPayload);
-  } else if (consumedRemaining !== null) {
-    if (!current || consumedRemaining.length === 0) return null;
-    current = { scopeFrom: current.scopeFrom, scopeTo: current.scopeTo, stops: consumedRemaining };
-  }
-
-  if (!current || current.stops.length === 0) return null;
-  const head = state.selection.main.head;
-  return head >= current.scopeFrom && head <= current.scopeTo ? current : null;
-}
-
-/**
- * Ephemeral CM6 `StateField` tracking bounded one-shot multi-stop jump sessions
- * produced by smart-input template expansions without mutating `MathTree`.
- */
-export const tabstopField = StateField.define<TabstopSession | null>({
-  create: () => null,
-  update: updateTabstopSession,
-});
-
-export function getActiveTabstops(state: EditorState | null | undefined): TabstopSession | null {
-  if (!state || typeof state.field !== "function") return null;
-  return state.field(tabstopField, false) ?? null;
-}
-
-export function hasActiveTabstops(state: EditorState | null | undefined): boolean {
-  return getActiveTabstops(state) !== null;
-}
 
 /**
  * Resolves the next reachable tabstop from `head`, skipping stops already passed
@@ -185,82 +59,97 @@ export function hasActiveTabstops(state: EditorState | null | undefined): boolea
 export function resolveNextTabstop(
   stops: readonly TabstopEntry[],
   head: number,
-  alignTarget?: (pos: number) => number
-): { anchor: number; remaining: TabstopEntry[] } | null {
+  alignTarget?: (pos: number) => VisualTabstopTarget
+): ResolvedTabstopNext | null {
   for (let i = 0; i < stops.length; i++) {
     const entry = stops[i];
     if (entry.pos === head || (entry.expectForward && entry.pos <= head)) continue;
-    const anchor = alignTarget ? alignTarget(entry.pos) : entry.pos;
-    if (anchor === head || (entry.expectForward && anchor <= head)) continue;
-    return { anchor, remaining: stops.slice(i + 1) };
+    const target = alignTarget ? alignTarget(entry.pos) : { anchor: entry.pos };
+    if (
+      !target.enterSourceRange &&
+      (target.anchor === head || (entry.expectForward && target.anchor <= head))
+    ) {
+      continue;
+    }
+    return {
+      anchor: target.anchor,
+      remaining: stops.slice(i + 1),
+      ...(target.enterSourceRange ? { enterSourceRange: target.enterSourceRange } : {}),
+    };
   }
   return null;
 }
 
-function alignPosToVisualCaretStops(
-  pos: number,
+function alignVisualTabstopTarget(
+  tree: MathTree,
   contentFrom: number,
   contentTo: number,
+  blockFrom: number,
+  blockTo: number,
+  absPos: number,
   caretStops: readonly CaretStop[]
-): number {
-  if (pos < contentFrom || pos > contentTo || caretStops.length === 0) return pos;
-  const idx = findCaretStopIndex(caretStops, pos - contentFrom);
-  return idx >= 0 ? contentFrom + caretStops[idx].offset : pos;
+): VisualTabstopTarget {
+  if (absPos < contentFrom || absPos > contentTo) return { anchor: absPos };
+  const relPos = absPos - contentFrom;
+  if (isPosInRawSlot(tree, relPos)) {
+    return { anchor: absPos, enterSourceRange: { from: blockFrom, to: blockTo } };
+  }
+  const exactIdx = findExactCaretStopIndex(caretStops, relPos);
+  if (exactIdx === -1) {
+    return { anchor: absPos, enterSourceRange: { from: blockFrom, to: blockTo } };
+  }
+  return { anchor: contentFrom + caretStops[exactIdx].offset };
 }
 
 function createVisualStopAligner(
   state: EditorState,
   head: number,
   parseAmbiguousBars: boolean
-): ((pos: number) => number) | undefined {
+): ((pos: number) => VisualTabstopTarget) | undefined {
   const analyzed = getAnalyzedMathBlock(state, head, { parseAmbiguousBars });
   if (!analyzed) return undefined;
   let cachedStops: CaretStop[] | null = null;
   return (pos: number) => {
-    if (pos < analyzed.region.contentFrom || pos > analyzed.region.contentTo) return pos;
+    if (pos < analyzed.region.contentFrom || pos > analyzed.region.contentTo) {
+      return { anchor: pos };
+    }
     if (!cachedStops) cachedStops = collectCaretStops(analyzed.tree);
-    return alignPosToVisualCaretStops(
-      pos,
+    return alignVisualTabstopTarget(
+      analyzed.tree,
       analyzed.region.contentFrom,
       analyzed.region.contentTo,
+      analyzed.region.blockFrom,
+      analyzed.region.blockTo,
+      pos,
       cachedStops
     );
   };
 }
 
 /**
- * Attempts to consume the next active tabstop via a pure cursor move.
- * Clears expired sessions automatically and returns `false` so callers fall back to `smartJump`.
+ * Purely plans the next tabstop consumption from `state` without dispatching any transaction,
+ * letting callers combine expired-session cleanup with fallback jumps in a single transaction.
  */
-export function tryConsumeTabstop(
-  view: EditorView,
+export function planTabstopConsume(
+  state: EditorState,
   parseAmbiguousBars: boolean,
   visualMode: boolean
-): boolean {
-  const { state } = view;
+): TabstopConsumePlan {
   const session = getActiveTabstops(state);
-  if (!session) return false;
+  if (!session) return { kind: "none" };
 
   const head = state.selection.main.head;
   const alignTarget = visualMode
     ? createVisualStopAligner(state, head, parseAmbiguousBars)
     : undefined;
   const next = resolveNextTabstop(session.stops, head, alignTarget);
-  if (!next) {
-    view.dispatch({ effects: clearTabstopsEffect.of(null) });
-    return false;
-  }
-
-  view.dispatch({
-    selection: { anchor: next.anchor },
-    scrollIntoView: true,
-    effects:
-      next.remaining.length > 0
-        ? consumeTabstopEffect.of(next.remaining)
-        : clearTabstopsEffect.of(null),
-    userEvent: "select.struct-latex",
-  });
-  return true;
+  if (!next) return { kind: "expired" };
+  return {
+    kind: "consume",
+    anchor: next.anchor,
+    remaining: next.remaining,
+    ...(next.enterSourceRange ? { enterSourceRange: next.enterSourceRange } : {}),
+  };
 }
 
 /**
@@ -274,7 +163,7 @@ export function tryResolveTabstopAfterTrigger(
   unmatchedPrefix: string,
   parseAmbiguousBars: boolean,
   visualMode: boolean
-): { anchor: number; remaining: TabstopEntry[] } | null {
+): ResolvedTabstopNext | null {
   const session = getActiveTabstops(state);
   if (!session) return null;
 
@@ -286,7 +175,7 @@ export function tryResolveTabstopAfterTrigger(
   if (mappedStops.length === 0) return null;
 
   const cleanHead = trigFrom + unmatchedPrefix.length;
-  let alignTarget: ((pos: number) => number) | undefined;
+  let alignTarget: ((pos: number) => VisualTabstopTarget) | undefined;
   if (visualMode) {
     const contentFrom = analyzed.region.contentFrom;
     const mathSource = analyzed.tree.source;
@@ -294,9 +183,20 @@ export function tryResolveTabstopAfterTrigger(
       mathSource.slice(0, trigFrom - contentFrom) +
       unmatchedPrefix +
       mathSource.slice(trigTo - contentFrom);
-    const caretStops = collectCaretStops(buildMathTree(cleanSource, { parseAmbiguousBars }));
+    const cleanTree = buildMathTree(cleanSource, { parseAmbiguousBars });
+    const caretStops = collectCaretStops(cleanTree);
     const cleanContentTo = contentFrom + cleanSource.length;
-    alignTarget = (pos) => alignPosToVisualCaretStops(pos, contentFrom, cleanContentTo, caretStops);
+    const cleanBlockTo = analyzed.region.blockTo + (unmatchedPrefix.length - (trigTo - trigFrom));
+    alignTarget = (pos) =>
+      alignVisualTabstopTarget(
+        cleanTree,
+        contentFrom,
+        cleanContentTo,
+        analyzed.region.blockFrom,
+        cleanBlockTo,
+        pos,
+        caretStops
+      );
   }
   return resolveNextTabstop(mappedStops, cleanHead, alignTarget);
 }

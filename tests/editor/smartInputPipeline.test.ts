@@ -12,10 +12,14 @@ import {
   tryExecuteSmartInputKeydown,
   tryExecuteSmartInputText,
 } from "../../src/editor/smartInput";
-import { executeSmartBackspace } from "../../src/editor/smartBackspace";
+import {
+  executeSmartBackspace,
+  tryExecuteSmartBackspaceTrigger,
+} from "../../src/editor/smartBackspace";
 import { executeSmartJump } from "../../src/editor/smartJump";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { compileRules } from "../../src/input/ruleCompiler";
+import { compileTriggerRules } from "../../src/input/triggerEngine";
 import { InputRule } from "../../src/input/types";
 
 const MATH_NODE_SET = new NodeSet([
@@ -628,5 +632,79 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     assert.equal(executeSmartBackspace(hPlus.view, true), true);
     assert.equal(hPlus.getState().doc.toString(), "$\\sum x$");
     assert.equal(hPlus.getState().selection.main.head, 5);
+  });
+
+  it("PLAN 118 — BUG-67 (multi-char IME/dictation spacing) & BUG-38/66 (trigger delete seam spacing)", () => {
+    const rules: InputRule[] = [
+      {
+        id: "dd-dy",
+        name: "dd to dy",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "dd",
+        replacement: "dy",
+      },
+      ...createDefaultRules("zh"),
+    ];
+    const provider: SmartInputProvider = {
+      isEnabled: () => true,
+      getCompiledRules: () => compileRules(rules),
+      getDialect: () => "latex",
+    };
+
+    // BUG-67: `$\sin|$` + IME/batch `"dx"` -> `$\sin dx$`
+    const hDx = makeMockView("$\\sin$", 5);
+    assert.equal(tryExecuteSmartInputText(hDx.view, 5, "dx", provider), true);
+    assert.equal(hDx.getState().doc.toString(), "$\\sin dx$");
+    assert.equal(hDx.getState().selection.main.head, 8);
+
+    // BUG-67: `$\sin|$` + `"sum"` -> `$\sin \sum$`
+    const hSinSum = makeMockView("$\\sin$", 5);
+    assert.equal(tryExecuteSmartInputText(hSinSum.view, 5, "sum", provider), true);
+    assert.equal(hSinSum.getState().doc.toString(), "$\\sin \\sum$");
+
+    // BUG-67: `$\sin|$` + `"xdd"` (`dd -> dy`) -> `$\sin xdy$` (space BEFORE `x`, not `$\sinx dy$`)
+    const hXdd = makeMockView("$\\sin$", 5);
+    assert.equal(tryExecuteSmartInputText(hXdd.view, 5, "xdd", provider), true);
+    assert.equal(hXdd.getState().doc.toString(), "$\\sin xdy$");
+
+    // BUG-67 guard: `\a|` + `"lpha"` and `\sin|` + `"h "` stay unbroken
+    const hAlpha = makeMockView("$\\a$", 3);
+    assert.equal(tryExecuteSmartInputText(hAlpha.view, 3, "lpha", provider), false);
+    const hSinh = makeMockView("$\\sin$", 5);
+    assert.equal(tryExecuteSmartInputText(hSinh.view, 5, "h ", provider), false);
+
+    // BUG-38 & BUG-66: trigger delete `jj` protects left & right seams with unmatchedPrefix
+    const delTriggers = compileTriggerRules([
+      { id: "del-jj", name: "jj", group: "test", type: "text", enabled: true, trigger: "jj" },
+    ]);
+    const bsOpts = { isEnabled: () => true, getTriggerRules: () => delTriggers };
+
+    // `$\sum+|x$` + `jj` -> `$\sum| x$`
+    const hTrigPlus = makeMockView("$\\sum+x$", 6);
+    assert.equal(tryExecuteSmartBackspaceTrigger(hTrigPlus.view, 6, "jj", bsOpts), true);
+    assert.equal(hTrigPlus.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hTrigPlus.getState().selection.main.head, 5);
+
+    // `$\sum x$` at pos 6 committing `"\\alpha()jj"` -> `$\sum \alpha| x$` (right seam!)
+    const hTrigRight = makeMockView("$\\sum x$", 6);
+    assert.equal(tryExecuteSmartBackspaceTrigger(hTrigRight.view, 6, "\\alpha()jj", bsOpts), true);
+    assert.equal(hTrigRight.getState().doc.toString(), "$\\sum \\alpha x$");
+    assert.equal(hTrigRight.getState().selection.main.head, 12);
+
+    // `$\sum$` at pos 5 committing `"a()jj"` -> `$\sum a|$` (left seam + anchor shifted!)
+    const hTrigLeft = makeMockView("$\\sum$", 5);
+    assert.equal(tryExecuteSmartBackspaceTrigger(hTrigLeft.view, 5, "a()jj", bsOpts), true);
+    assert.equal(hTrigLeft.getState().doc.toString(), "$\\sum a$");
+    assert.equal(hTrigLeft.getState().selection.main.head, 7);
+
+    // `$\sum|x$` committing `"+jj"` -> `$\sum| x$`
+    const hTrigEmpty = makeMockView("$\\sumx$", 5);
+    assert.equal(tryExecuteSmartBackspaceTrigger(hTrigEmpty.view, 5, "+jj", bsOpts), true);
+    assert.equal(hTrigEmpty.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hTrigEmpty.getState().selection.main.head, 5);
   });
 });

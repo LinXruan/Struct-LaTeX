@@ -1,5 +1,6 @@
 import { POSTFIX_MODIFIER_COMMANDS } from "./commandTable";
-import { isInsideUnclosedNonMathScope, wouldMergeControlWord } from "./tokenizer";
+import { isEndingInMathComment, isPosInNonMathScope } from "./lexicalSeam";
+import { wouldMergeControlWord } from "./tokenizer";
 import { BracketObject, DeleteSpan, LatexObject, MathTree } from "./types";
 
 export interface StructuralDeleteEdit {
@@ -172,20 +173,6 @@ export function resolveStructuralDelete(
   return span;
 }
 
-function isPosInNonMathSlot(objects: readonly LatexObject[], relPos: number): boolean {
-  for (const obj of objects) {
-    if (obj.kind !== "bracket") continue;
-    if (relPos < obj.coreFrom || relPos > obj.coreTo) continue;
-    for (let s = 0; s < obj.slots.length; s++) {
-      const slot = obj.slots[s];
-      if (relPos < slot.bodyFrom || relPos > slot.bodyTo) continue;
-      if (slot.mode !== "math") return true;
-      return isPosInNonMathSlot(slot.children, relPos);
-    }
-  }
-  return false;
-}
-
 /**
  * Returns `" "` when removing `[span.from, span.to)` inside a math slot would lexically
  * merge a preceding alphabetical control word (`\cmd`) with a following ASCII letter
@@ -198,7 +185,7 @@ export function resolveDeleteBoundarySeparator(
   const left = tree.source.slice(0, span.from);
   const right = tree.source.slice(span.to);
   if (!wouldMergeControlWord(left, right)) return "";
-  if (isPosInNonMathSlot(tree.roots, span.from) || isInsideUnclosedNonMathScope(left)) {
+  if (isPosInNonMathScope(tree, span.from) || isEndingInMathComment(left)) {
     return "";
   }
   return " ";

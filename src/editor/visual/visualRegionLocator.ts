@@ -6,6 +6,8 @@ import {
   isNodeInNestedEditor,
   isTargetInChildTableWidget,
 } from "../editorHostContext";
+import type { VisualSourceRange } from "../editorRefresh";
+export type { VisualSourceRange } from "../editorRefresh";
 import {
   findEmptyInlinePairRegion,
   findMathRegion,
@@ -176,11 +178,6 @@ export function resolveRegionFromClickedMathEl(
 
   const coordPos = view.posAtCoords({ x: clientX, y: clientY });
   return coordPos !== null ? probe(coordPos) : null;
-}
-
-export interface VisualSourceRange {
-  readonly from: number;
-  readonly to: number;
 }
 
 /**

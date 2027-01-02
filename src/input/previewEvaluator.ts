@@ -151,7 +151,16 @@ export function evaluateRulePreview(
   }
 
   const sample = typeof rule.exampleInput === "string" ? rule.exampleInput : "";
-  if (rule.type === "regex" && (rule.trigger.length === 0 || sample.length === 0)) {
+  if (rule.type === "regex" && rule.trigger.length === 0) {
+    const expanded = expandTemplate(rule.replacement);
+    const converted = toDialectOutput(expanded.insert, expanded.cursorOffset, rule, inMath, dialect).insert;
+    const canonical = toCanonicalLatex(expanded.insert, converted, rule, inMath, dialect);
+    return {
+      tex: formatTexForMathJax(canonical),
+      rawOutput: converted,
+    };
+  }
+  if (rule.type === "regex" && sample.length === 0) {
     const rawExpanded = expandRegexReplacement(rule.replacement, ["", "x", "n", "k"]).insert;
     const converted = toDialectOutput(rawExpanded, rawExpanded.length, rule, inMath, dialect).insert;
     const canonical = toCanonicalLatex(rawExpanded, converted, rule, inMath, dialect);

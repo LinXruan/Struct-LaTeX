@@ -1,5 +1,5 @@
 import { isolateHistory } from "@codemirror/commands";
-import { ChangeSpec, EditorState, Extension, Prec } from "@codemirror/state";
+import { ChangeSpec, EditorState, Extension, Prec, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { resolvePureStructuralJumpWithTrigger } from "../input/triggerEngine";
 import { CompiledTriggerRule, TriggerJsErrorReporter } from "../input/triggerTypes";
@@ -9,6 +9,7 @@ import { resolveStructuralJump } from "../parser/jumpResolver";
 import { StructuralJumpMode } from "../parser/types";
 import { collectCaretStops, resolveVisualJumpTarget } from "../visual/caretModel";
 import { getLineBlockquoteInfo, isPosInMarkdownTable } from "./blockquoteContext";
+import { enterVisualSourceModeEffect } from "./editorRefresh";
 import { createKeybindHijackExtension } from "./keybindHijack";
 import { AnalyzedMathBlock, getAnalyzedMathBlock, MathRegion } from "./mathRegion";
 import {
@@ -21,7 +22,7 @@ import {
   clearTabstopsEffect,
   consumeTabstopEffect,
   hasActiveTabstops,
-  tryConsumeTabstop,
+  planTabstopConsume,
   tryResolveTabstopAfterTrigger,
 } from "./tabstopField";
 import { isVimCommandModeView } from "./vimMode";
@@ -148,10 +149,16 @@ export function resolveMathBlockExit(state: EditorState, region: MathRegion): Ju
   return { kind: "insert", pos: exitPos, text: " ", anchor: exitPos + 1 };
 }
 
-export function dispatchJumpAction(view: EditorView, action: JumpAction): boolean {
+export function dispatchJumpAction(
+  view: EditorView,
+  action: JumpAction,
+  extraEffects?: readonly StateEffect<unknown>[]
+): boolean {
+  const effectsSpec = extraEffects && extraEffects.length > 0 ? { effects: extraEffects } : {};
   if (action.kind === "move") {
     view.dispatch({
       selection: { anchor: action.anchor },
+      ...effectsSpec,
       scrollIntoView: true,
       userEvent: "select.struct-latex",
     });
@@ -161,6 +168,7 @@ export function dispatchJumpAction(view: EditorView, action: JumpAction): boolea
   view.dispatch({
     changes: { from: action.pos, to: action.pos, insert: action.text },
     selection: { anchor: action.anchor },
+    ...effectsSpec,
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
     userEvent: "struct-latex.jump",
@@ -181,13 +189,36 @@ export function executeSmartJump(
   const sel = state.selection.main;
   if (!sel.empty) return false;
 
-  if (mode === "rightSingle" && tryConsumeTabstop(view, parseAmbiguousBars, visualMode)) {
-    return true;
+  let clearOnFallback = false;
+  if (mode === "rightSingle") {
+    const plan = planTabstopConsume(state, parseAmbiguousBars, visualMode);
+    if (plan.kind === "consume") {
+      const effects: StateEffect<unknown>[] = [
+        plan.remaining.length > 0
+          ? consumeTabstopEffect.of(plan.remaining)
+          : clearTabstopsEffect.of(null),
+      ];
+      if (plan.enterSourceRange) {
+        effects.push(enterVisualSourceModeEffect.of(plan.enterSourceRange));
+      }
+      view.dispatch({
+        selection: { anchor: plan.anchor },
+        effects,
+        scrollIntoView: true,
+        userEvent: "select.struct-latex",
+      });
+      return true;
+    }
+    clearOnFallback = plan.kind === "expired";
   }
 
+  const clearEffects = clearOnFallback ? [clearTabstopsEffect.of(null)] : undefined;
   const pos = sel.head;
   const analyzed = getAnalyzedMathBlock(state, pos, { parseAmbiguousBars });
-  if (!analyzed) return false;
+  if (!analyzed) {
+    if (clearOnFallback) view.dispatch({ effects: clearTabstopsEffect.of(null) });
+    return false;
+  }
 
   const relPos = pos - analyzed.region.contentFrom;
   const targetRelPos = visualMode
@@ -201,18 +232,22 @@ export function executeSmartJump(
     : resolveStructuralJump(analyzed.tree, relPos, analyzed.jumpSegments, mode);
 
   if (targetRelPos !== null) {
-    return dispatchJumpAction(view, {
-      kind: "move",
-      anchor: analyzed.region.contentFrom + targetRelPos,
-    });
+    return dispatchJumpAction(
+      view,
+      { kind: "move", anchor: analyzed.region.contentFrom + targetRelPos },
+      clearEffects
+    );
   }
 
   const exitAction = isLeftJumpMode(mode)
     ? resolveMathBlockLeftExit(state, analyzed.region)
     : resolveMathBlockExit(state, analyzed.region);
-  if (!exitAction) return false;
+  if (!exitAction) {
+    if (clearOnFallback) view.dispatch({ effects: clearTabstopsEffect.of(null) });
+    return false;
+  }
 
-  return dispatchJumpAction(view, exitAction);
+  return dispatchJumpAction(view, exitAction, clearEffects);
 }
 
 function tryDispatchTriggerJump(
@@ -237,6 +272,7 @@ function tryDispatchTriggerJump(
   const trigTo = Math.min(contentTo, pos + docDeleteAfter);
   const removedLen = trigTo - trigFrom;
 
+  let clearTabstopsOnDispatch = false;
   if (mode === "rightSingle" && hasActiveTabstops(state)) {
     const tabstopNext = tryResolveTabstopAfterTrigger(
       state,
@@ -248,20 +284,25 @@ function tryDispatchTriggerJump(
       visualMode
     );
     if (tabstopNext) {
+      const effects: StateEffect<unknown>[] = [
+        tabstopNext.remaining.length > 0
+          ? consumeTabstopEffect.of(tabstopNext.remaining)
+          : clearTabstopsEffect.of(null),
+      ];
+      if (tabstopNext.enterSourceRange) {
+        effects.push(enterVisualSourceModeEffect.of(tabstopNext.enterSourceRange));
+      }
       view.dispatch({
         changes: { from: trigFrom, to: trigTo, insert: unmatchedPrefix },
         selection: { anchor: tabstopNext.anchor },
         scrollIntoView: true,
-        effects:
-          tabstopNext.remaining.length > 0
-            ? consumeTabstopEffect.of(tabstopNext.remaining)
-            : clearTabstopsEffect.of(null),
+        effects,
         annotations: [isolateHistory.of("full")],
         userEvent: "struct-latex.jump",
       });
       return true;
     }
-    view.dispatch({ effects: clearTabstopsEffect.of(null) });
+    clearTabstopsOnDispatch = true;
   }
 
   const mathSource = analyzed.tree.source;
@@ -297,6 +338,7 @@ function tryDispatchTriggerJump(
     view.dispatch({
       changes: { from: trigFrom, to: trigTo, insert: unmatchedPrefix },
       selection: { anchor: contentFrom + targetCleanRelPos },
+      ...(clearTabstopsOnDispatch ? { effects: clearTabstopsEffect.of(null) } : {}),
       scrollIntoView: true,
       annotations: [isolateHistory.of("full")],
       userEvent: "struct-latex.jump",
@@ -323,6 +365,7 @@ function tryDispatchTriggerJump(
   view.dispatch({
     changes,
     selection: { anchor: finalAnchor },
+    ...(clearTabstopsOnDispatch ? { effects: clearTabstopsEffect.of(null) } : {}),
     scrollIntoView: true,
     annotations: [isolateHistory.of("full")],
     userEvent: "struct-latex.jump",

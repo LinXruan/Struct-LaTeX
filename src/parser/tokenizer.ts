@@ -86,20 +86,29 @@ function isAsciiLetter(ch: string): boolean {
 }
 
 /**
- * Returns true when `text` ends with an unescaped alphabetical LaTeX control word
- * (`\cmd` preceded by an odd number of backslashes; ignores `\\cmd`, `\{`, `\|`, etc.).
+ * Extracts the trailing unescaped alphabetical LaTeX control word (`\cmd` preceded by an odd
+ * number of backslashes) at the end of `text`, or `null` if none exists.
  */
-export function endsWithControlWord(text: string): boolean {
+export function extractTrailingControlWord(text: string): string | null {
   let i = text.length - 1;
-  if (i < 1 || !isAsciiLetter(text[i])) return false;
+  if (i < 1 || !isAsciiLetter(text[i])) return null;
   while (i >= 0 && isAsciiLetter(text[i])) i--;
-  if (i < 0 || text[i] !== "\\") return false;
+  if (i < 0 || text[i] !== "\\") return null;
+  const cmdStart = i;
   let backslashes = 0;
   while (i >= 0 && text[i] === "\\") {
     backslashes++;
     i--;
   }
-  return backslashes % 2 === 1;
+  return backslashes % 2 === 1 ? text.slice(cmdStart) : null;
+}
+
+/**
+ * Returns true when `text` ends with an unescaped alphabetical LaTeX control word
+ * (`\cmd` preceded by an odd number of backslashes; ignores `\\cmd`, `\{`, `\|`, etc.).
+ */
+export function endsWithControlWord(text: string): boolean {
+  return extractTrailingControlWord(text) !== null;
 }
 
 /**

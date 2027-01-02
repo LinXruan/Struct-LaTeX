@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { history, redo, undo } from "@codemirror/commands";
 import { defineLanguageFacet, Language, language } from "@codemirror/language";
-import { EditorState, TransactionSpec } from "@codemirror/state";
+import { EditorState, StateEffect, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import { adaptTopLevelBlockMathInsert } from "../../src/editor/blockMathContainer";
@@ -21,8 +21,12 @@ import {
   createTabstopExtension,
   getActiveTabstops,
   hasActiveTabstops,
+  setTabstopsEffect,
 } from "../../src/editor/tabstopField";
+import { enterVisualSourceModeEffect } from "../../src/editor/editorRefresh";
 import { createVimModeExtension, setVimModeEffect } from "../../src/editor/vimMode";
+import { consumePendingVisualClick } from "../../src/editor/visual/visualPendingClick";
+import { VisualMathRuntime } from "../../src/editor/visual/visualMathRuntime";
 import { createDefaultRules } from "../../src/input/defaultRules";
 import { compileRules } from "../../src/input/ruleCompiler";
 import { compileTriggerRules } from "../../src/input/triggerEngine";
@@ -374,9 +378,9 @@ describe("Tabstop Session — Ephemeral Runtime Jump Overlay", () => {
     typeChars(del.view, "msu", provider);
     const s0 = getActiveTabstops(del.getState())!;
     assert.equal(s0.stops.length, 3);
-    // Delete `=}^{}` (7..12) strictly crossing stops[0] (8) and stops[1] (11), leaving trailing stop (12)
-    del.view.dispatch({ changes: { from: 7, to: 12, insert: "" }, selection: { anchor: 7 } });
-    assert.equal(getActiveTabstops(del.getState())?.stops.length, 1);
+    // Delete `=}^{` (7..11) strictly crossing stop 8 while keeping 11->7 and trailing 12->8
+    del.view.dispatch({ changes: { from: 7, to: 11, insert: "" }, selection: { anchor: 7 } });
+    assert.equal(getActiveTabstops(del.getState())?.stops.length, 2);
     // Delete remaining template content
     const cur = getActiveTabstops(del.getState())!;
     del.view.dispatch({
@@ -493,5 +497,311 @@ describe("Tabstop Session — Ephemeral Runtime Jump Overlay", () => {
     assert.equal(adapted.insert, "\n$$\n+\n$$");
     assert.equal(adapted.cursorOffset, 4);
     assert.deepEqual(adapted.extraOffsets, [5, 8]);
+  });
+
+  it("PLAN 118 — BUG-08, 29, 30, 31, 52, 75, 76, 97, 98 tabstop invariants & visual handoff", () => {
+    const extraRules: InputRule[] = [
+      ...MULTI_STOP_RULES,
+      {
+        id: "t-mfr",
+        name: "mfr",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "mfr",
+        replacement: "\\frac{$0}{${1}}${2}",
+      },
+      {
+        id: "t-bfr",
+        name: "bfr",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "bfr",
+        replacement: "\\frac{${2}}{${1}}${3}",
+      },
+      {
+        id: "t-tcol",
+        name: "textcolor",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "tcol",
+        replacement: "\\textcolor{${1}}{$0}${2}",
+      },
+      {
+        id: "t-opn",
+        name: "operatorname",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "opn",
+        replacement: "\\operatorname{${1}}${2}",
+      },
+      {
+        id: "t-left-edge",
+        name: "left-edge",
+        group: "test",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "auto",
+        trigger: "ledg",
+        replacement: "$0+${1}",
+      },
+    ];
+    const provider = makeProvider(extraRules);
+
+    // BUG-08: skipping `${1}` in `msu` then expanding `mfr` inside `^{|}` must NOT yank back to `=` or duplicate stops
+    const nest = makeMockView("$$", 1);
+    typeChars(nest.view, "msu", provider);
+    // Jump directly to `^{|}` skipping `=`
+    const expPos = nest.getState().doc.toString().indexOf("^{") + 2;
+    nest.view.dispatch({ selection: { anchor: expPos }, userEvent: "select" });
+    typeChars(nest.view, "mfr", provider);
+    assert.equal(nest.getState().doc.toString(), "$\\sum_{=}^{\\frac{}{}}$");
+    const stopsAfterMerge = getActiveTabstops(nest.getState())!.stops;
+    // No duplicate adjacent pos and no backward stop at `=` (pos 8)
+    for (let i = 1; i < stopsAfterMerge.length; i++) {
+      assert.notEqual(stopsAfterMerge[i].pos, stopsAfterMerge[i - 1].pos);
+    }
+    assert.equal(stopsAfterMerge.some((s) => s.pos === 8), false);
+    // Step through inner denom -> inner exit -> outer exit cleanly
+    assert.equal(executeSmartJump(nest.view, true, "rightSingle"), true);
+    assert.equal(nest.getState().selection.main.head, "$\\sum_{=}^{\\frac{}{".length);
+    assert.equal(executeSmartJump(nest.view, true, "rightSingle"), true);
+    assert.equal(nest.getState().selection.main.head, "$\\sum_{=}^{\\frac{}{}".length);
+    assert.equal(executeSmartJump(nest.view, true, "rightSingle"), true);
+    assert.equal(nest.getState().selection.main.head, "$\\sum_{=}^{\\frac{}{}}".length);
+    assert.equal(hasActiveTabstops(nest.getState()), false);
+
+    // BUG-08 preservation: nested `mfr` inside `bfr` denominator STILL jumps back to outer numerator
+    const revNest = makeMockView("$$", 1);
+    typeChars(revNest.view, "bfr", provider);
+    typeChars(revNest.view, "mfr", provider);
+    assert.equal(executeSmartJump(revNest.view, true, "rightSingle"), true); // inner denom
+    assert.equal(executeSmartJump(revNest.view, true, "rightSingle"), true); // inner exit
+    assert.equal(executeSmartJump(revNest.view, true, "rightSingle"), true); // outer numerator!
+    assert.equal(revNest.getState().selection.main.head, "$\\frac{".length);
+
+    // BUG-29 & BUG-97: `bfr` reaching `scopeTo` via `rightMulti` immediately clears session
+    const bfr = makeMockView("$$", 1);
+    typeChars(bfr.view, "bfr", provider);
+    assert.equal(executeSmartJump(bfr.view, true, "rightMulti"), true);
+    assert.equal(bfr.getState().selection.main.head, "$\\frac{}{}".length);
+    assert.equal(hasActiveTabstops(bfr.getState()), false);
+
+    // BUG-29: typing outside right/left edges does NOT get swallowed into old session, while `$0+${1}` left-edge works
+    const edge = makeMockView("$$", 1);
+    typeChars(edge.view, "ledg", provider);
+    assert.equal(hasActiveTabstops(edge.getState()), true);
+    typeChars(edge.view, "a", provider);
+    assert.equal(edge.getState().doc.toString(), "$a+$");
+    assert.equal(executeSmartJump(edge.view, true, "rightSingle"), true);
+    assert.equal(edge.getState().selection.main.head, "$a+".length);
+
+    // BUG-52: `select.undo` and `select.redo` clear active tabstops
+    const selUndo = makeMockView("$$", 1);
+    typeChars(selUndo.view, "msu", provider);
+    selUndo.view.dispatch({ selection: { anchor: 8 }, userEvent: "select.undo" });
+    assert.equal(hasActiveTabstops(selUndo.getState()), false);
+
+    const selRedo = makeMockView("$$", 1);
+    typeChars(selRedo.view, "msu", provider);
+    selRedo.view.dispatch({ selection: { anchor: 8 }, userEvent: "select.redo" });
+    assert.equal(hasActiveTabstops(selRedo.getState()), false);
+
+    // BUG-75: single-tx full replacement covering `[scopeFrom, scopeTo]` clears session (no ghost boundary stops)
+    const fullRep = makeMockView("$$", 1);
+    typeChars(fullRep.view, "msu", provider);
+    const sRep = getActiveTabstops(fullRep.getState())!;
+    fullRep.view.dispatch({
+      changes: { from: sRep.scopeFrom, to: sRep.scopeTo, insert: "abc" },
+      selection: { anchor: sRep.scopeFrom + 1 },
+    });
+    assert.equal(hasActiveTabstops(fullRep.getState()), false);
+
+    // BUG-30 & BUG-98: expired tabstops dispatch 0 times when trigger fallback fails, and 1 single tx when fallback succeeds
+    const expired = makeMockView("$x$", 1);
+    const dispatches: TransactionSpec[] = [];
+    const origDispatch = expired.view.dispatch.bind(expired.view);
+    const countingView = {
+      get state() { return expired.view.state; },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        dispatches.push(spec);
+        origDispatch(spec);
+      },
+    } as unknown as EditorView;
+    typeChars(countingView, "msu", provider);
+    // Move past last stop inside scope? Put cursor right before scopeTo after consuming manually via state
+    // Set an expired stop at pos 3 while cursor is at pos 11 inside `$\sum_{=}^{|}$`
+    expired.view.dispatch({ selection: { anchor: 11 }, userEvent: "select" });
+    dispatches.length = 0;
+    // Consume `12` leaves none; instead simulate a forward stop at 5 while head is 11
+    expired.view.dispatch({
+      effects: clearTabstopsEffect.of(null),
+    });
+    // Set an explicit session with forward stop behind head (pos 5, head 11, scope 1..12)
+    expired.view.dispatch({
+      effects: setTabstopsEffect.of({
+        scopeFrom: 1,
+        scopeTo: 12,
+        stops: [{ pos: 5, expectForward: true }],
+      }),
+    });
+    dispatches.length = 0;
+    assert.equal(executeSmartJump(countingView, true, "rightSingle"), true);
+    assert.equal(dispatches.length, 1); // single atomic fallback + clear!
+    assert.equal(hasActiveTabstops(expired.getState()), false);
+
+    // BUG-30: unclosed `$` trigger fallback returns false with 0 dispatches
+    const unclosed = makeMockView("$\\sum_{=}^{}", 11);
+    unclosed.view.dispatch({
+      effects: setTabstopsEffect.of({
+        scopeFrom: 1,
+        scopeTo: 12,
+        stops: [{ pos: 5, expectForward: true }],
+      }),
+    });
+    const unclosedDispatches: TransactionSpec[] = [];
+    const unclosedView = {
+      get state() { return unclosed.view.state; },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        unclosedDispatches.push(spec);
+        unclosed.view.dispatch(spec);
+      },
+    } as unknown as EditorView;
+    const jumpTrigOpts: SmartJumpOptions = {
+      isEnabled: () => true,
+      getTriggerRules: () =>
+        compileTriggerRules([{ id: "jt", name: "jt", group: "g", type: "text", enabled: true, trigger: "jj" }]),
+    };
+    assert.equal(tryExecuteSmartJumpTrigger(unclosedView, 11, "jj", jumpTrigOpts), false);
+    assert.equal(unclosedDispatches.length, 0);
+    assert.equal(hasActiveTabstops(unclosed.getState()), true);
+
+    // BUG-31: VisualMath raw-slot tabstop (`\textcolor{${1}}{$0}${2}`) emits enterVisualSourceModeEffect and lands at exact raw offset
+    const rawVis = makeMockView("$$", 1);
+    const rawSpecs: TransactionSpec[] = [];
+    const rawView = {
+      get state() { return rawVis.view.state; },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        rawSpecs.push(spec);
+        rawVis.view.dispatch(spec);
+      },
+    } as unknown as EditorView;
+    typeChars(rawView, "tcol", provider);
+    assert.equal(rawVis.getState().doc.toString(), "$\\textcolor{}{}$");
+    rawSpecs.length = 0;
+    assert.equal(executeSmartJump(rawView, true, "rightSingle", true), true);
+    assert.equal(rawVis.getState().selection.main.head, "$\\textcolor{".length);
+    const toEffects = (spec: TransactionSpec): readonly StateEffect<unknown>[] => {
+      const fx = spec.effects;
+      if (!fx) return [];
+      return Array.isArray(fx) ? (fx as readonly StateEffect<unknown>[]) : [fx as StateEffect<unknown>];
+    };
+    const rawEffects = toEffects(rawSpecs[0]);
+    assert.equal(rawEffects.some((e) => e.is(enterVisualSourceModeEffect)), true);
+    // Remaining stop `${2}` stays alive!
+    assert.equal(hasActiveTabstops(rawVis.getState()), true);
+
+    // `\operatorname{${1}}${2}` stays in VisualMath without emitting enterVisualSourceModeEffect
+    const opnVis = makeMockView("$$", 1);
+    const opnSpecs: TransactionSpec[] = [];
+    const opnView = {
+      get state() { return opnVis.view.state; },
+      composing: false,
+      dispatch(spec: TransactionSpec) {
+        opnSpecs.push(spec);
+        opnVis.view.dispatch(spec);
+      },
+    } as unknown as EditorView;
+    typeChars(opnView, "opn", provider);
+    opnSpecs.length = 0;
+    assert.equal(executeSmartJump(opnView, true, "rightSingle", true), true);
+    const opnEffects = toEffects(opnSpecs[0]);
+    assert.equal(opnEffects.some((e) => e.is(enterVisualSourceModeEffect)), false);
+
+    // BUG-76: VisualMathRuntime.enterSourceMode and consumePendingVisualClick clear active tabstops
+    const rtHost = makeMockView("$x$()", 4);
+    rtHost.view.dispatch({
+      effects: setTabstopsEffect.of({
+        scopeFrom: 0,
+        scopeTo: 5,
+        stops: [{ pos: 4, expectForward: true }],
+      }),
+    });
+    assert.equal(hasActiveTabstops(rtHost.getState()), true);
+    const runtime = new VisualMathRuntime({
+      isEnabled: () => true,
+      bridgeConfig: {
+        getParseAmbiguousBars: () => true,
+        smartInput: { isEnabled: () => false, getCompiledRules: () => compileRules([]), getDialect: () => "latex" },
+        smartJumps: [],
+        smartBackspace: { isEnabled: () => false },
+      },
+    });
+    runtime.attachView(rtHost.view, {
+      scheduleFocusSync: () => {},
+      focusContentDom: () => {},
+    });
+    runtime.enterSourceMode(rtHost.view, {
+      blockFrom: 0,
+      blockTo: 3,
+      contentFrom: 1,
+      contentTo: 2,
+      isBlock: false,
+      isClosed: true,
+    });
+    assert.equal(hasActiveTabstops(rtHost.getState()), false);
+
+    // consumePendingVisualClick clears tabstops even on same-stop click
+    const pcHost = makeMockView("$x$()", 1);
+    pcHost.view.dispatch({
+      effects: setTabstopsEffect.of({
+        scopeFrom: 0,
+        scopeTo: 5,
+        stops: [{ pos: 4, expectForward: true }],
+      }),
+    });
+    runtime.setPendingClick(pcHost.view, {
+      clientX: 5,
+      clientY: 10,
+      at: Date.now(),
+      pointerDown: false,
+      regionBlockFrom: 0,
+    });
+    const outcome = consumePendingVisualClick({
+      view: pcHost.view,
+      runtime,
+      region: { blockFrom: 0, blockTo: 3, contentFrom: 1, contentTo: 2, isBlock: false, isClosed: true },
+      stops: [{ offset: 0, leftMarkers: [], slotKey: "root" }],
+      caretStopIdx: 0,
+      geom: {
+        rects: new Map(),
+        contentRect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20, fontPx: 16 },
+        baseFontPx: 16,
+        scaleX: 1,
+        scaleY: 1,
+        atomicBoxes: [],
+      },
+      getOriginRect: () => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 } as DOMRect),
+      positionCaret: () => {},
+      revealTouchCaretHandle: () => {},
+      startMouseDrag: () => {},
+    });
+    assert.equal(outcome, "resolved");
+    assert.equal(hasActiveTabstops(pcHost.getState()), false);
   });
 });

@@ -11,9 +11,16 @@ import {
   isTextModeCommand,
 } from "../../src/parser/commandTable";
 import { resolveStructuralDelete } from "../../src/parser/deleteResolver";
+import {
+  applyControlWordSeamSpacing,
+  isEndingInMathComment,
+  isPosInNonMathScope,
+  isPosInRawSlot,
+} from "../../src/parser/lexicalSeam";
 import { collectRainbowBracketSpans } from "../../src/parser/rainbowResolver";
 import {
   endsWithControlWord,
+  extractTrailingControlWord,
   hasRenderableMathContent,
   tokenizeMath,
   wouldMergeControlWord,
@@ -554,5 +561,42 @@ describe("PLAN 115 — \\tag/\\tag* Signatures (BUG-79) & Renderable Content Det
     for (const renderable of ["x", "  x + 1  ", "\\%", "\\text{100%}", "a % note", "% head\nx", "\\tag{100%}"]) {
       assert.equal(hasRenderableMathContent(renderable), true, `Expected true for ${JSON.stringify(renderable)}`);
     }
+  });
+});
+
+describe("PLAN 118 — Unified lexicalSeam primitives (BUG-18, BUG-39, BUG-87)", () => {
+  it("extracts trailing control words and detects math comments accurately", () => {
+    assert.equal(extractTrailingControlWord("a+\\sum"), "\\sum");
+    assert.equal(extractTrailingControlWord("a+\\\\sum"), null);
+    assert.equal(extractTrailingControlWord("a+\\\\\\sin"), "\\sin");
+    assert.equal(extractTrailingControlWord("a+\\{"), null);
+
+    assert.equal(isEndingInMathComment("a % \\sum"), true);
+    assert.equal(isEndingInMathComment("a % \\sum\n\\alpha"), false);
+    assert.equal(isEndingInMathComment("a \\% \\sum"), false);
+    assert.equal(isEndingInMathComment("\\text{100% \\sum"), false);
+  });
+
+  it("detects closed/unclosed non-math scopes, raw slots, and protects empty-insert seams", () => {
+    const rawTree = buildMathTree("\\textcolor{red}{x} + \\href{http://a}{b}");
+    assert.equal(isPosInRawSlot(rawTree, "\\textcolor{r".length), true);
+    assert.equal(isPosInRawSlot(rawTree, "\\textcolor{red}{".length), false);
+    assert.equal(isPosInRawSlot(rawTree, "\\textcolor{red}{x} + \\href{http".length), true);
+
+    const unclosedText = buildMathTree("\\text{\\sum+x");
+    assert.equal(isPosInNonMathScope(unclosedText, "\\text{\\sum".length), true);
+    const unclosedHref = buildMathTree("\\href{http://x");
+    assert.equal(isPosInNonMathScope(unclosedHref, unclosedHref.source.length), true);
+
+    // BUG-87: empty insert still inserts separator when left+right would merge
+    const emptyRes = applyControlWordSeamSpacing("\\sum", "x", "");
+    assert.equal(emptyRes.insert, " ");
+    assert.equal(emptyRes.cursorOffset, 0);
+    assert.equal(emptyRes.changed, true);
+
+    // BUG-39: never inserts space inside % comment
+    const commentRes = applyControlWordSeamSpacing("a % \\sum", "x", "y");
+    assert.equal(commentRes.insert, "y");
+    assert.equal(commentRes.changed, false);
   });
 });

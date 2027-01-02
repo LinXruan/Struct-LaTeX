@@ -311,6 +311,24 @@ function mapOffsetThroughChunks(
   return outLen;
 }
 
+function dedupeMappedOffsets(
+  initial: number,
+  offsets: readonly number[] | undefined,
+  map: (offset: number) => number
+): number[] | undefined {
+  if (!offsets || offsets.length === 0) return undefined;
+  const out: number[] = [];
+  let prev = initial;
+  for (const offset of offsets) {
+    const mapped = map(offset);
+    if (mapped !== prev) {
+      out.push(mapped);
+      prev = mapped;
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Converts a math output snippet between `latex`, `unicode`, and `raw` at the token level,
  * accurately remapping `cursorOffset` and any follow-up `nextCursorOffsets` across UTF-16 length changes.
@@ -323,11 +341,12 @@ export function convertOutputDialectWithOffsets(
 ): { insert: string; cursorOffset: number; nextCursorOffsets?: number[] } {
   const clampedCursor = Math.max(0, Math.min(cursorOffset, insert.length));
   if (dialect === "raw" || insert.length === 0) {
-    if (!nextCursorOffsets || nextCursorOffsets.length === 0) {
-      return { insert, cursorOffset: clampedCursor };
-    }
-    const clampedNext = nextCursorOffsets.map((pos) => Math.max(0, Math.min(pos, insert.length)));
-    return { insert, cursorOffset: clampedCursor, nextCursorOffsets: clampedNext };
+    const mappedNext = dedupeMappedOffsets(clampedCursor, nextCursorOffsets, (pos) =>
+      Math.max(0, Math.min(pos, insert.length))
+    );
+    return mappedNext
+      ? { insert, cursorOffset: clampedCursor, nextCursorOffsets: mappedNext }
+      : { insert, cursorOffset: clampedCursor };
   }
 
   const chunks = buildConvertedChunks(insert, dialect);
@@ -335,20 +354,10 @@ export function convertOutputDialectWithOffsets(
   for (const chunk of chunks) out += chunk.text;
 
   const mappedCursor = mapOffsetThroughChunks(insert, chunks, clampedCursor);
-  if (!nextCursorOffsets || nextCursorOffsets.length === 0) {
-    return { insert: out, cursorOffset: mappedCursor };
-  }
-
-  const mappedNext: number[] = [];
-  let prev = mappedCursor;
-  for (const offset of nextCursorOffsets) {
-    const mapped = mapOffsetThroughChunks(insert, chunks, offset);
-    if (mapped !== prev) {
-      mappedNext.push(mapped);
-      prev = mapped;
-    }
-  }
-  return mappedNext.length > 0
+  const mappedNext = dedupeMappedOffsets(mappedCursor, nextCursorOffsets, (offset) =>
+    mapOffsetThroughChunks(insert, chunks, offset)
+  );
+  return mappedNext
     ? { insert: out, cursorOffset: mappedCursor, nextCursorOffsets: mappedNext }
     : { insert: out, cursorOffset: mappedCursor };
 }

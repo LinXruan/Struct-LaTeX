@@ -1,4 +1,4 @@
-import { wouldMergeControlWord } from "../parser/tokenizer";
+import { applyControlWordSeamSpacing } from "../parser/lexicalSeam";
 import {
   expandTemplate,
   finalizeExpandedStops,
@@ -200,33 +200,25 @@ function applyControlWordBoundarySpacing(
 ): ResolvedRuleAction {
   if (!ctx.inMath || ctx.inCode || ctx.inTextMode || ctx.inEnvName) return action;
 
-  const leftBefore = ctx.text.slice(0, Math.max(0, ctx.text.length - action.replaceLength));
+  const matchStart = Math.max(0, ctx.text.length - action.replaceLength);
+  const leftBefore = ctx.text.slice(0, matchStart);
   const rightAfter = ctx.after.slice(action.deleteAfter);
+  const allowLeftSpace =
+    rule.guards?.excludeInCommand !== false && !slicesBackslashToken(ctx.before, matchStart);
 
-  let { insert, cursorOffset, nextCursorOffsets } = action;
-  let changed = false;
+  const spaced = applyControlWordSeamSpacing(leftBefore, rightAfter, action.insert, {
+    cursorOffset: action.cursorOffset,
+    nextCursorOffsets: action.nextCursorOffsets,
+    allowLeftSpace,
+  });
 
-  if (isExcludedInCommand(rule) && wouldMergeControlWord(leftBefore, insert)) {
-    insert = " " + insert;
-    cursorOffset += 1;
-    if (nextCursorOffsets) {
-      nextCursorOffsets = nextCursorOffsets.map((pos) => pos + 1);
-    }
-    changed = true;
-  }
-
-  if (wouldMergeControlWord(leftBefore + insert, rightAfter)) {
-    insert = insert + " ";
-    changed = true;
-  }
-
-  return changed
+  return spaced.changed
     ? {
         replaceLength: action.replaceLength,
         deleteAfter: action.deleteAfter,
-        insert,
-        cursorOffset,
-        ...(nextCursorOffsets ? { nextCursorOffsets } : {}),
+        insert: spaced.insert,
+        cursorOffset: spaced.cursorOffset,
+        ...(spaced.nextCursorOffsets ? { nextCursorOffsets: spaced.nextCursorOffsets } : {}),
       }
     : action;
 }

@@ -1174,7 +1174,7 @@ describe("Multi-Stop Template Placeholders (${1}, ${2}, ...)", () => {
     assert.ok(hk);
     assert.equal(hk.action.insert, " f(,)\\sum ");
     assert.equal(hk.action.cursorOffset, 3);
-    assert.deepEqual(hk.action.nextCursorOffsets, [4, 9]);
+    assert.deepEqual(hk.action.nextCursorOffsets, [4, 10]);
 
     const jsHit = evaluateAutoInput(compiled, makeMathCtx("j", "m", ""), "latex");
     assert.ok(jsHit);
@@ -1203,5 +1203,120 @@ describe("Multi-Stop Template Placeholders (${1}, ${2}, ...)", () => {
     assert.equal(preview.error, undefined);
     assert.equal(preview.rawOutput, "\\sum_{=}^{}");
     assert.ok(!preview.tex.includes("${"));
+  });
+
+  it("PLAN 118 — BUG-16, BUG-39, BUG-53, BUG-54, BUG-96 lexical seam, dialect dedupe, and regex preview parity", () => {
+    // BUG-16: scope "any" hotkey without explicit excludeInCommand separates after `\sin`,
+    // while scope "any" chain rule does not slice `\sin` in `\sin\leftarrow>`
+    const anyRules: InputRule[] = [
+      {
+        id: "any-dx",
+        name: "any dx",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "any",
+        triggerMode: "hotkey",
+        hotkey: "Alt+D",
+        trigger: "",
+        replacement: "dx",
+      },
+      {
+        id: "any-chain-lr",
+        name: "any chain",
+        group: "g",
+        type: "regex",
+        enabled: true,
+        scope: "any",
+        triggerMode: "auto",
+        trigger: "(^|[^\\\\])\\\\leftarrow>$",
+        replacement: "$1\\leftrightarrow",
+      },
+      {
+        id: "to-stop",
+        name: "to stop",
+        group: "g",
+        type: "text",
+        enabled: true,
+        scope: "math",
+        triggerMode: "hotkey",
+        hotkey: "Alt+T",
+        trigger: "",
+        replacement: "f($0)\\to${1}",
+      },
+    ];
+    const compiled = compileRules(anyRules);
+
+    const dxHit = evaluateHotkey(compiled, makeMathCtx("\\sin", "", ""), "Alt+D", "latex");
+    assert.ok(dxHit);
+    assert.equal(dxHit.action.insert, " dx");
+    assert.equal(dxHit.action.cursorOffset, 3);
+
+    // Must NOT insert a leading space slicing `\sin` when matchStart falls inside `\sin` (`n` captured by $1)
+    const chainHit = evaluateAutoInput(compiled, makeMathCtx("\\sin\\leftarrow", ">", "x"), "latex");
+    assert.ok(chainHit);
+    assert.equal(chainHit.action.insert, "n\\leftrightarrow ");
+
+    // BUG-39: % comment lines never get boundary spaces, whereas after newline they do
+    const commentHit = evaluateHotkey(compiled, makeMathCtx("a % \\sin", "", "x"), "Alt+D", "latex");
+    assert.ok(commentHit);
+    assert.equal(commentHit.action.insert, "dx");
+    const afterNewlineHit = evaluateHotkey(compiled, makeMathCtx("a % c\n\\sin", "", "x"), "Alt+D", "latex");
+    assert.ok(afterNewlineHit);
+    assert.equal(afterNewlineHit.action.insert, " dx");
+
+    // BUG-53: right-seam trailing space shifts final nextCursorOffsets past the space
+    const toHit = evaluateHotkey(compiled, makeMathCtx("", "", "x"), "Alt+T", "latex");
+    assert.ok(toHit);
+    assert.equal(toHit.action.insert, "f()\\to ");
+    assert.equal(toHit.action.cursorOffset, 2);
+    assert.deepEqual(toHit.action.nextCursorOffsets, [7]);
+
+    // BUG-54: dialectConverter early-return dedupes and omits empty nextCursorOffsets
+    assert.deepEqual(convertOutputDialectWithOffsets("", 0, [1, 2], "raw"), {
+      insert: "",
+      cursorOffset: 0,
+    });
+    assert.deepEqual(convertOutputDialectWithOffsets("ab", 2, [2, 5, 10], "raw"), {
+      insert: "ab",
+      cursorOffset: 2,
+    });
+    assert.deepEqual(convertOutputDialectWithOffsets("ab", 0, [1, 1, 5, 9], "raw"), {
+      insert: "ab",
+      cursorOffset: 0,
+      nextCursorOffsets: [1, 2],
+    });
+
+    // BUG-96: empty-trigger regex hotkey preview keeps literal `$1` just like runtime `evaluateHotkey`
+    const emptyRegexRule: InputRule = {
+      id: "rx-empty-hk",
+      name: "empty regex hk",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "hotkey",
+      hotkey: "Alt+R",
+      trigger: "",
+      replacement: "$1 + \\frac{$0}{}",
+    };
+    const runtimeEmpty = evaluateHotkey(compileRules([emptyRegexRule]), makeMathCtx("", "", ""), "Alt+R", "latex");
+    const previewEmpty = evaluateRulePreview(emptyRegexRule, "latex");
+    assert.equal(runtimeEmpty?.action.insert, "$1 + \\frac{}{}");
+    assert.equal(previewEmpty.rawOutput, "$1 + \\frac{}{}");
+
+    // Non-empty regex without exampleInput still uses mock capture groups x/n/k
+    const samplelessRegex: InputRule = {
+      id: "rx-sampleless",
+      name: "sampleless",
+      group: "g",
+      type: "regex",
+      enabled: true,
+      scope: "math",
+      triggerMode: "auto",
+      trigger: "([a-z])2$",
+      replacement: "$1^{2}",
+    };
+    assert.equal(evaluateRulePreview(samplelessRegex, "latex").rawOutput, "x^{2}");
   });
 });

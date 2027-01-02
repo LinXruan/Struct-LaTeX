@@ -3,11 +3,17 @@ import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Notice } from "obsidian";
 import { t } from "../../i18n";
+import { isCommandPrefix, isKnownCommand } from "../../input/commandCatalog";
 import {
   resolveDeleteBoundarySeparator,
   resolveForwardStructuralDelete,
+  resolveStructuralDeleteEdit,
 } from "../../parser/deleteResolver";
-import { wouldMergeControlWord } from "../../parser/tokenizer";
+import {
+  applyControlWordSeamSpacing,
+  extractLeadingAsciiLetters,
+} from "../../parser/lexicalSeam";
+import { extractTrailingControlWord } from "../../parser/tokenizer";
 import { MathTree } from "../../parser/types";
 import {
   isPosInTextOrRawSlot,
@@ -130,31 +136,6 @@ function getRelativeSelectionInsideRegion(
     from: sel.from - region.contentFrom,
     to: sel.to - region.contentFrom,
   };
-}
-
-function applyMathBoundarySpacing(
-  source: string,
-  relFrom: number,
-  relTo: number,
-  insertText: string,
-  inTextOrRaw: boolean
-): { insert: string; cursorOffset: number } {
-  if (inTextOrRaw || insertText.length === 0) {
-    return { insert: insertText, cursorOffset: insertText.length };
-  }
-  const left = source.slice(0, relFrom);
-  const right = source.slice(relTo);
-  let insert = insertText;
-  let cursorOffset = insertText.length;
-
-  if (wouldMergeControlWord(left, insert)) {
-    insert = " " + insert;
-    cursorOffset += 1;
-  }
-  if (wouldMergeControlWord(left + insert, right)) {
-    insert = insert + " ";
-  }
-  return { insert, cursorOffset };
 }
 
 /**
@@ -291,14 +272,12 @@ export class VisualEditSession {
     );
     if (text.length > 0 && insertText.length === 0) return false;
 
-    const inTextOrRaw =
-      region.contentFrom < region.contentTo && isPosInTextOrRawSlot(tree, span.from);
-    const spaced = applyMathBoundarySpacing(
-      tree.source,
-      span.from,
-      span.to,
+    const inTextOrRaw = isPosInTextOrRawSlot(tree, span.from);
+    const spaced = applyControlWordSeamSpacing(
+      tree.source.slice(0, span.from),
+      tree.source.slice(span.to),
       insertText,
-      inTextOrRaw
+      { skip: inTextOrRaw }
     );
 
     const absFrom = region.contentFrom + span.from;
@@ -443,10 +422,47 @@ export class VisualEditSession {
     if (this.deleteEmptyRegionIfApplicable()) return;
     const { state } = this.view;
     const head = state.selection.main.head;
-    const minPos = this.active.region.contentFrom;
+    const { region } = this.active;
+    const minPos = region.contentFrom;
     if (head <= minPos) return;
     const from = Math.max(minPos, prevCodePointPos(state.doc, head));
     if (from >= head) return;
+
+    if (region.contentFrom < region.contentTo) {
+      const tree = analyzeMathRegion(state, region, {
+        parseAmbiguousBars: this.parseBars(),
+      }).tree;
+      const relFrom = from - region.contentFrom;
+      const relTo = head - region.contentFrom;
+      const sep = resolveDeleteBoundarySeparator(tree, { from: relFrom, to: relTo });
+      if (sep === " ") {
+        const deletedText = state.doc.sliceString(from, head);
+        if (deletedText === " ") {
+          const structEdit = resolveStructuralDeleteEdit(tree, relTo, {
+            promotePostfixModifiers: true,
+          });
+          if (!structEdit) return;
+          const absFrom = region.contentFrom + structEdit.from;
+          const absTo = region.contentFrom + structEdit.to;
+          this.view.dispatch({
+            changes: { from: absFrom, to: absTo, insert: structEdit.insert },
+            selection: { anchor: absFrom },
+            scrollIntoView: true,
+            annotations: [isolateHistory.of("full")],
+            userEvent: "delete.struct-latex",
+          });
+          return;
+        }
+        this.view.dispatch({
+          changes: { from, to: head, insert: " " },
+          selection: { anchor: from },
+          scrollIntoView: true,
+          userEvent: "delete.backward",
+        });
+        return;
+      }
+    }
+
     this.view.dispatch({
       changes: { from, to: head, insert: "" },
       selection: { anchor: from },
@@ -538,7 +554,12 @@ export class VisualEditSession {
       if (!insertText) return;
       const inTextOrRaw = tree ? isPosInTextOrRawSlot(tree, relPos) : false;
       const spaced = tree
-        ? applyMathBoundarySpacing(tree.source, relPos, relPos, insertText, inTextOrRaw)
+        ? applyControlWordSeamSpacing(
+            tree.source.slice(0, relPos),
+            tree.source.slice(relPos),
+            insertText,
+            { skip: inTextOrRaw }
+          )
         : { insert: insertText, cursorOffset: insertText.length };
       this.dispatchPlainInsert(sel.head, spaced.insert, "input.paste", spaced.cursorOffset);
       return;
@@ -558,8 +579,31 @@ export class VisualEditSession {
 
     if (text === "$" && this.tryExitInlineMathOnDollar(sel.head, parseBars)) return;
 
-    const insertText = this.prepareCommittedText(text, relPos, text.length > 2);
+    const region = this.active.region;
+    const tree =
+      region.contentFrom < region.contentTo
+        ? analyzeMathRegion(state, region, { parseAmbiguousBars: parseBars }).tree
+        : undefined;
+    const insertText = this.prepareCommittedText(text, relPos, text.length > 2, tree);
     if (!insertText) return;
+
+    if (tree && (insertText.length > 1 || insertText.includes("\\"))) {
+      const left = tree.source.slice(0, relPos);
+      const right = tree.source.slice(relPos);
+      const cmd = extractTrailingControlWord(left);
+      const lead = extractLeadingAsciiLetters(insertText);
+      const helpers = this.config.smartInput.getCompiledRules().helpers;
+      const isKnown = (c: string): boolean => (helpers ? helpers.isKnownCommand(c) : isKnownCommand(c));
+      const isPrefix = (c: string): boolean => (helpers ? helpers.isCommandPrefix(c) : isCommandPrefix(c));
+      const allowLeftSpace = !(cmd && lead && !isKnown(cmd) && isPrefix(cmd + lead));
+      const spaced = applyControlWordSeamSpacing(left, right, insertText, {
+        allowLeftSpace,
+        skip: isPosInTextOrRawSlot(tree, relPos),
+      });
+      this.dispatchPlainInsert(sel.head, spaced.insert, "input.type", spaced.cursorOffset);
+      return;
+    }
+
     this.dispatchPlainInsert(sel.head, insertText, "input.type");
   }
 

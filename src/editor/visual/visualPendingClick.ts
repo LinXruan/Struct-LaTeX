@@ -1,6 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import type { CaretStop } from "../../visual/caretModel";
 import type { MathRegion } from "../mathRegion";
+import { clearTabstopsEffect, hasActiveTabstops } from "../tabstopField";
 import { hitTestCaretStop } from "./caretGeometry";
 import type { MeasuredGeometry } from "./geometryMap";
 import type { VisualMathRuntime } from "./visualMathRuntime";
@@ -93,13 +94,21 @@ export function consumePendingVisualClick(
   if (idx < 0) return "fallback";
 
   const stop = host.stops[idx];
+  const hasTabstops = hasActiveTabstops(host.view.state);
   if (idx !== host.caretStopIdx) {
     host.view.dispatch({
       selection: { anchor: host.region.contentFrom + stop.offset },
+      ...(hasTabstops ? { effects: clearTabstopsEffect.of(null) } : {}),
       scrollIntoView: true,
       userEvent: "select.struct-latex",
     });
   } else {
+    if (hasTabstops) {
+      host.view.dispatch({
+        effects: clearTabstopsEffect.of(null),
+        userEvent: "select.pointer",
+      });
+    }
     host.positionCaret();
   }
 

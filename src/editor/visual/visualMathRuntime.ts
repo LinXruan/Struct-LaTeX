@@ -1,7 +1,9 @@
 import { EditorState, StateEffect, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { MathNormalizationConfig } from "../../input/types";
+import { enterVisualSourceModeEffect } from "../editorRefresh";
 import { MathRegion } from "../mathRegion";
+import { clearTabstopsEffect, hasActiveTabstops } from "../tabstopField";
 import { isVisualProxyFocusedInEditor } from "./visualEditorFocusBridge";
 import { VisualBridgeConfig } from "./visualEditSession";
 import {
@@ -9,10 +11,10 @@ import {
   VisualActiveSessionHandle,
   VisualWidgetRuntime,
 } from "./visualMathWidget";
-import { isVisualMathActive, VisualSourceRange } from "./visualRegionLocator";
+import { isVisualMathActive } from "./visualRegionLocator";
 
+export { enterVisualSourceModeEffect } from "../editorRefresh";
 export const refreshVisualMathEffect = StateEffect.define<null>();
-export const enterVisualSourceModeEffect = StateEffect.define<VisualSourceRange>();
 export const releasePassiveHoldEffect = StateEffect.define<null>();
 
 export interface VisualMathExtensionOptions {
@@ -149,9 +151,15 @@ export class VisualMathRuntime implements VisualWidgetRuntime {
     this.setWantsFocus(view, false);
     this.focusContentDom(view);
     const selection = anchorPos !== undefined ? { anchor: anchorPos } : view.state.selection;
+    const effects: StateEffect<unknown>[] = [
+      enterVisualSourceModeEffect.of({ from: region.blockFrom, to: region.blockTo }),
+    ];
+    if (hasActiveTabstops(view.state)) {
+      effects.push(clearTabstopsEffect.of(null));
+    }
     view.dispatch({
       selection,
-      effects: enterVisualSourceModeEffect.of({ from: region.blockFrom, to: region.blockTo }),
+      effects,
       scrollIntoView: anchorPos !== undefined,
       annotations: [Transaction.addToHistory.of(false)],
       userEvent: "select.struct-latex",

@@ -568,4 +568,66 @@ describe("VisualEditSession — Control-Word Boundary Protection (PLAN 107)", ()
     assert.equal(hFwd2.getState().doc.toString(), "$\\sum$");
     assert.equal(hFwd2.getState().selection.main.head, 5);
   });
+
+  it("PLAN 118 — BUG-17, BUG-18, BUG-19, BUG-87 visual non-paste spacing, unclosed text scope, fallback backspace & empty replace", () => {
+    // BUG-17: non-paste multi-char / backslash commits separate seams without breaking single-letter command typing
+    const hCmd = createSessionHarness("$a+x$", 3);
+    hCmd.session.commitTextInput("\\sum", false);
+    assert.equal(hCmd.getState().doc.toString(), "$a+\\sum x$");
+    assert.equal(hCmd.getState().selection.main.head, 7);
+
+    const hDx = createSessionHarness("$\\sin$", 5);
+    hDx.session.commitTextInput("dx", false);
+    assert.equal(hDx.getState().doc.toString(), "$\\sin dx$");
+
+    // Single letters and unfinished command prefixes must NEVER get blind leading spaces
+    const hSingleL = createSessionHarness("$\\a$", 3);
+    hSingleL.session.commitTextInput("l", false);
+    assert.equal(hSingleL.getState().doc.toString(), "$\\al$");
+    const hSingleH = createSessionHarness("$\\sin$", 5);
+    hSingleH.session.commitTextInput("h", false);
+    assert.equal(hSingleH.getState().doc.toString(), "$\\sinh$");
+    const hPrefix = createSessionHarness("$\\a$", 3);
+    hPrefix.session.commitTextInput("lpha", false);
+    assert.equal(hPrefix.getState().doc.toString(), "$\\alpha$");
+
+    // BUG-18: unclosed `\text{` skips boundary spacing, script normalization, and `$` exit
+    const hUnclosedPaste = createSessionHarness("$\\text{\\sum+x$", 11);
+    hUnclosedPaste.session.commitTextInput("y", true);
+    assert.equal(hUnclosedPaste.getState().doc.toString(), "$\\text{\\sumy+x$");
+
+    const hUnclosedReplace = makeSelectionHarness("$\\text{\\sum+x$", 11, 12);
+    hUnclosedReplace.session.replaceSelection("y", false);
+    assert.equal(hUnclosedReplace.getState().doc.toString(), "$\\text{\\sumyx$");
+
+    const hUnclosedScript = createSessionHarness("$\\text{a$", 8);
+    hUnclosedScript.session.commitTextInput("x_1", true);
+    assert.equal(hUnclosedScript.getState().doc.toString(), "$\\text{ax_1$");
+
+    const hUnclosedDollar = createSessionHarness("$\\text{a$", 8);
+    hUnclosedDollar.session.commitTextInput("$", false);
+    assert.equal(hUnclosedDollar.getState().doc.toString(), "$\\text{a$$");
+
+    // BUG-19: deleteBackwardFallback protects `\sum+|x`, `$$\n\sum\n|x\n$$`, and `\sum |x`
+    const hFbPlus = createSessionHarness("$\\sum+x$", 6);
+    hFbPlus.session.deleteBackwardFallback();
+    assert.equal(hFbPlus.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hFbPlus.getState().selection.main.head, 5);
+
+    const hFbNewline = createSessionHarness("$$\n\\sum\nx\n$$", 8, true);
+    hFbNewline.session.deleteBackwardFallback();
+    assert.equal(hFbNewline.getState().doc.toString(), "$$\n\\sum x\n$$");
+    assert.equal(hFbNewline.getState().selection.main.head, 7);
+
+    const hFbSpace = createSessionHarness("$\\sum x$", 6);
+    hFbSpace.session.deleteBackwardFallback();
+    assert.equal(hFbSpace.getState().doc.toString(), "$x$");
+    assert.equal(hFbSpace.getState().selection.main.head, 1);
+
+    // BUG-87: replaceSelection("", false) still preserves boundary space
+    const hEmptyRep = makeSelectionHarness("$\\sum\\alpha x$", 5, 11);
+    hEmptyRep.session.replaceSelection("", false);
+    assert.equal(hEmptyRep.getState().doc.toString(), "$\\sum x$");
+    assert.equal(hEmptyRep.getState().selection.main.head, 5);
+  });
 });

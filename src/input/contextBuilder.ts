@@ -1,3 +1,4 @@
+import { isPosInClosedNonMathSlot } from "../parser/lexicalSeam";
 import { isInsideUnclosedNonMathScope, tokenizeMath } from "../parser/tokenizer";
 import { LatexObject, MathTree, Slot } from "../parser/types";
 import { isCommandPrefix, isKnownCommand } from "./commandCatalog";
@@ -120,7 +121,7 @@ export function expandTemplate(tpl: string): ExpandedTemplate {
   return finalizeExpandedStops(out, stops);
 }
 
-const DEFAULT_HELPERS: InputRuleHelpers = {
+export const DEFAULT_HELPERS: InputRuleHelpers = {
   isKnownCommand,
   isCommandPrefix,
   expandTemplate,
@@ -166,22 +167,13 @@ function findPrevObject(list: readonly LatexObject[], relPos: number): LatexObje
 }
 
 function isInNonMathSlot(before: string, tree: MathTree | null, relPos: number): boolean {
-  if (tree) {
-    for (const obj of tree.allObjects) {
-      if (obj.kind !== "bracket") continue;
-      for (const slot of obj.slots) {
-        if (slot.mode !== "math" && relPos >= slot.bodyFrom && relPos <= slot.bodyTo) {
-          return true;
-        }
-      }
-    }
-  }
+  if (tree && isPosInClosedNonMathSlot(tree.roots, relPos)) return true;
   return isInsideUnclosedNonMathScope(before);
 }
 
 const UNESCAPED_CMD_TAIL_RE = /(?:^|[^\\])(?:\\\\)*\\([a-zA-Z]*)$/;
 
-function isTypingEnvName(before: string): boolean {
+export function isTypingEnvName(before: string): boolean {
   return /\\(?:begin|end)\s*\{[a-zA-Z0-9*]*$/.test(before);
 }
 

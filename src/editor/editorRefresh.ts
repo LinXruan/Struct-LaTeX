@@ -9,6 +9,13 @@ export type EditorRefreshScope =
   | "blockMathPreview"
   | "visualMath";
 
+export interface VisualSourceRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+export const enterVisualSourceModeEffect = StateEffect.define<VisualSourceRange>();
+
 export const ALL_EDITOR_REFRESH_SCOPES: readonly EditorRefreshScope[] = [
   "oddBars",
   "rainbowBrackets",
