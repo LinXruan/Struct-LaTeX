@@ -67,6 +67,7 @@ export class MathPreviewStage {
   private expectingAnnotated = false;
   private pendingNotified = false;
   private renderRafId: number | null = null;
+  private renderRafWin: Window | null = null;
   private fallbackSeq = 0;
   private destroyed = false;
 
@@ -78,6 +79,7 @@ export class MathPreviewStage {
         root: this.dom.canvasEl,
         contentEl: this.dom.contentEl,
         isBlockWidget: true,
+        getWindow: () => this.getWindow() ?? window,
         getOriginEl: () => this.dom.selectionLayerEl,
         getObserveTargets: () => [this.dom.canvasEl, this.dom.viewportEl, ...(options.observeTargets ?? [])],
         onGeometryUpdated: () => {
@@ -225,8 +227,10 @@ export class MathPreviewStage {
       this.notifyRenderPending();
       return;
     }
+    this.renderRafWin = win;
     this.renderRafId = win.requestAnimationFrame(() => {
       this.renderRafId = null;
+      this.renderRafWin = null;
       if (!this.destroyed) this.commitRender();
     });
   }
@@ -239,8 +243,9 @@ export class MathPreviewStage {
 
   private cancelScheduledRender(): void {
     if (this.renderRafId === null) return;
-    this.getWindow()?.cancelAnimationFrame?.(this.renderRafId);
+    (this.renderRafWin ?? this.getWindow())?.cancelAnimationFrame?.(this.renderRafId);
     this.renderRafId = null;
+    this.renderRafWin = null;
   }
 
   private toggleInteractiveClass(active: boolean): void {

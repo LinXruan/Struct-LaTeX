@@ -3,6 +3,7 @@ import {
   Decoration,
   DecorationSet,
   EditorView,
+  Rect,
   showTooltip,
   Tooltip,
   tooltips,
@@ -13,6 +14,7 @@ import { editorLivePreviewField } from "obsidian";
 import { setTableCellEditorEffect } from "./editorHostContext";
 import { resolveTableTooltipPortalParent } from "./editorHostScroll";
 import { didSyntaxTreeChange } from "./editorRefresh";
+import { resolveViewportRectSpace } from "./inlineMathPreviewLayout";
 import {
   classifyInlinePreviewTransition,
   InlineMathPreviewResolveConfig,
@@ -21,11 +23,18 @@ import {
   resolveInlinePreviewStrutRange,
 } from "./inlineMathPreviewState";
 import { InlinePreviewTooltipController } from "./inlineMathPreviewView";
+import { isVimCommandModeState, setVimModeEffect } from "./vimMode";
+import { getVisibleViewportRect } from "./visual/selectionGeometry";
 import { isVisualMathActive } from "./visual/visualRegionLocator";
 
 export const refreshInlineMathPreviewEffect = StateEffect.define<null>();
 
-const setEditorFocusEffect = StateEffect.define<boolean>();
+interface EditorViewFlags {
+  readonly focused: boolean;
+  readonly composing: boolean;
+}
+
+const setEditorViewFlagsEffect = StateEffect.define<EditorViewFlags>();
 
 const STRUT_BELOW_MARK = Decoration.mark({ class: "struct-latex-inline-preview-strut-below" });
 const STRUT_ABOVE_MARK = Decoration.mark({ class: "struct-latex-inline-preview-strut-above" });
@@ -75,19 +84,30 @@ function buildStrutDecorations(
   return Decoration.set([mark.range(strut.from, strut.to)]);
 }
 
+function resolveTooltipViewportSpace(view: EditorView): Rect {
+  const win = view.dom.ownerDocument?.defaultView ?? window;
+  const docEl = win.document?.documentElement;
+  return resolveViewportRectSpace(
+    getVisibleViewportRect(win),
+    docEl?.clientWidth ?? 0,
+    docEl?.clientHeight ?? 0
+  );
+}
+
 /**
  * Displays a live MathJax preview above or below inline `$...$` / `\(...\)` formulas
  * in Obsidian Live Preview, with single-line centering, wrapped flush-left alignment,
- * optional visual-line space reservation, and continuous display during selections.
+ * conserved visual-line space reservation, mobile visualViewport clipping, Vim/IME guards,
+ * and nested table portal support.
  */
 export function createInlineMathPreviewExtension(options: InlineMathPreviewOptions): Extension {
   const tooltipPortalCompartment = new Compartment();
 
-  const editorFocusField = StateField.define<boolean>({
-    create: () => false,
+  const editorViewFlagsField = StateField.define<EditorViewFlags>({
+    create: () => ({ focused: false, composing: false }),
     update(value, tr) {
       for (const effect of tr.effects) {
-        if (effect.is(setEditorFocusEffect)) return effect.value;
+        if (effect.is(setEditorViewFlagsEffect)) return effect.value;
       }
       return value;
     },
@@ -126,9 +146,12 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
   };
 
   const computeState = (state: EditorState): PreviewFieldState => {
-    if (!state.field(editorFocusField, false)) return EMPTY_FIELD_STATE;
+    const flags = state.field(editorViewFlagsField, false);
+    if (!flags?.focused || flags.composing) return EMPTY_FIELD_STATE;
     if (!state.field(editorLivePreviewField, false)) return EMPTY_FIELD_STATE;
-    if (state.readOnly || isVisualMathActive(state)) return EMPTY_FIELD_STATE;
+    if (state.readOnly || isVisualMathActive(state) || isVimCommandModeState(state)) {
+      return EMPTY_FIELD_STATE;
+    }
     const target = resolveInlineMathPreviewTarget(state, options.getConfig());
     if (!target) return EMPTY_FIELD_STATE;
     return {
@@ -140,6 +163,8 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
   const previewStateField = StateField.define<PreviewFieldState>({
     create: (state) => computeState(state),
     update(prev, tr) {
+      const prevFlags = tr.startState.field(editorViewFlagsField, false);
+      const nextFlags = tr.state.field(editorViewFlagsField, false);
       const transition = classifyInlinePreviewTransition({
         docChanged: tr.docChanged,
         selectionChanged: Boolean(tr.selection),
@@ -147,8 +172,9 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
         relevantEffect: tr.effects.some(
           (e) =>
             e.is(refreshInlineMathPreviewEffect) ||
-            e.is(setEditorFocusEffect) ||
-            e.is(setTableCellEditorEffect)
+            e.is(setEditorViewFlagsEffect) ||
+            e.is(setTableCellEditorEffect) ||
+            e.is(setVimModeEffect)
         ),
         prevLivePreview: Boolean(tr.startState.field(editorLivePreviewField, false)),
         nextLivePreview: Boolean(tr.state.field(editorLivePreviewField, false)),
@@ -156,7 +182,11 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
         nextVisual: isVisualMathActive(tr.state),
         prevReadOnly: tr.startState.readOnly,
         nextReadOnly: tr.state.readOnly,
-        hasFocus: Boolean(tr.state.field(editorFocusField, false)),
+        prevVimCommand: isVimCommandModeState(tr.startState),
+        nextVimCommand: isVimCommandModeState(tr.state),
+        prevComposing: Boolean(prevFlags?.composing),
+        nextComposing: Boolean(nextFlags?.composing),
+        hasFocus: Boolean(nextFlags?.focused),
       });
 
       if (transition === "keep") return prev;
@@ -189,8 +219,11 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
       }
 
       update(update: ViewUpdate): void {
+        const flags = update.state.field(editorViewFlagsField, false);
+        const composingChanged = Boolean(flags?.composing) !== update.view.composing;
         if (
           update.focusChanged ||
+          composingChanged ||
           this.computeNextPortalParent() !== this.portalParent
         ) {
           this.scheduleHostSync();
@@ -201,28 +234,24 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
         this.destroyed = true;
       }
 
-      private computeNextPortalParent(): HTMLElement | null {
-        const desired = resolveTableTooltipPortalParent(this.view.dom);
-        if (!desired && this.portalParent && this.view.dom.isConnected === false) {
-          return this.portalParent;
-        }
-        return desired;
-      }
-
-      private scheduleHostSync(): void {
+      scheduleHostSync(): void {
         if (this.destroyed || this.syncScheduled) return;
-        const focusDiffers =
-          this.view.hasFocus !== this.view.state.field(editorFocusField, false);
+        const curFlags = this.view.state.field(editorViewFlagsField, false);
+        const flagsDiffer =
+          Boolean(curFlags?.focused) !== this.view.hasFocus ||
+          Boolean(curFlags?.composing) !== this.view.composing;
         const portalDiffers = this.computeNextPortalParent() !== this.portalParent;
-        if (!focusDiffers && !portalDiffers) return;
+        if (!flagsDiffer && !portalDiffers) return;
         this.syncScheduled = true;
         queueMicrotask(() => {
           this.syncScheduled = false;
           if (this.destroyed) return;
           const effects: StateEffect<unknown>[] = [];
-          const currentFocus = this.view.hasFocus;
-          if (currentFocus !== this.view.state.field(editorFocusField, false)) {
-            effects.push(setEditorFocusEffect.of(currentFocus));
+          const flags = this.view.state.field(editorViewFlagsField, false);
+          const nextFocused = this.view.hasFocus;
+          const nextComposing = this.view.composing;
+          if (Boolean(flags?.focused) !== nextFocused || Boolean(flags?.composing) !== nextComposing) {
+            effects.push(setEditorViewFlagsEffect.of({ focused: nextFocused, composing: nextComposing }));
           }
           const nextPortal = this.computeNextPortalParent();
           if (nextPortal !== this.portalParent) {
@@ -241,12 +270,27 @@ export function createInlineMathPreviewExtension(options: InlineMathPreviewOptio
           }
         });
       }
+
+      private computeNextPortalParent(): HTMLElement | null {
+        const desired = resolveTableTooltipPortalParent(this.view.dom);
+        if (!desired && this.portalParent && this.view.dom.isConnected === false) {
+          return this.portalParent;
+        }
+        return desired;
+      }
+    },
+    {
+      eventHandlers: {
+        compositionstart() { this.scheduleHostSync(); },
+        compositionend() { this.scheduleHostSync(); },
+      },
     }
   );
 
   return [
+    tooltips({ tooltipSpace: resolveTooltipViewportSpace }),
     tooltipPortalCompartment.of([]),
-    editorFocusField,
+    editorViewFlagsField,
     previewStateField,
     hostSyncPlugin,
   ];

@@ -1,3 +1,4 @@
+import { syntaxTree } from "@codemirror/language";
 import { EditorState, Text } from "@codemirror/state";
 import { convertSourceForMathJaxRender } from "../input/dialectConverter";
 import {
@@ -9,6 +10,7 @@ import { hasRenderableMathContent } from "../parser/tokenizer";
 import { getBlockquoteDepth, maskContinuationQuotePrefixes } from "./blockquoteContext";
 import { isTableCellEditorState } from "./editorHostContext";
 import { findMathRegion, isExcludedMarkdownRegion, MathRegion } from "./mathRegion";
+import { isVimCommandModeState } from "./vimMode";
 
 export interface InlineMathPreviewResolveConfig extends InlineMathPreviewConfig {
   inlinePreviewCursorEnabled?: boolean;
@@ -30,39 +32,10 @@ export interface InlineMathPreviewTarget {
   parseAmbiguousBars: boolean;
 }
 
-export interface PreviewAnchorRect {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-export interface HorizontalClampBounds {
-  left: number;
-  right: number;
-}
-
-export interface InlinePreviewAnchorInput {
-  startCoords: PreviewAnchorRect | null;
-  endCoords: PreviewAnchorRect | null;
-  firstLineStartCoords: PreviewAnchorRect | null;
-  lastLineStartCoords: PreviewAnchorRect | null;
-  position: "above" | "below";
-  align: InlineMathPreviewAlign;
-  tooltipWidth: number;
-  clampBounds?: HorizontalClampBounds | null;
-  fallbackClampBounds?: HorizontalClampBounds | null;
-}
-
 export interface InlinePreviewStrutRange {
   from: number;
   to: number;
   side: "above" | "below";
-}
-
-export interface AboveScrollCompensationResult {
-  scrollDelta: number;
-  nextApplied: number;
 }
 
 export interface InlinePreviewUpdateContext {
@@ -76,6 +49,10 @@ export interface InlinePreviewUpdateContext {
   readonly nextVisual: boolean;
   readonly prevReadOnly: boolean;
   readonly nextReadOnly: boolean;
+  readonly prevVimCommand?: boolean;
+  readonly nextVimCommand?: boolean;
+  readonly prevComposing?: boolean;
+  readonly nextComposing?: boolean;
   readonly hasFocus: boolean;
 }
 
@@ -87,6 +64,11 @@ export type InlinePreviewTransition = "keep" | "clear" | "recompute";
 export function classifyInlinePreviewTransition(
   ctx: InlinePreviewUpdateContext
 ): InlinePreviewTransition {
+  const prevVim = Boolean(ctx.prevVimCommand);
+  const nextVim = Boolean(ctx.nextVimCommand);
+  const prevComp = Boolean(ctx.prevComposing);
+  const nextComp = Boolean(ctx.nextComposing);
+
   if (
     !ctx.docChanged &&
     !ctx.selectionChanged &&
@@ -94,142 +76,25 @@ export function classifyInlinePreviewTransition(
     !ctx.relevantEffect &&
     ctx.prevLivePreview === ctx.nextLivePreview &&
     ctx.prevVisual === ctx.nextVisual &&
-    ctx.prevReadOnly === ctx.nextReadOnly
+    ctx.prevReadOnly === ctx.nextReadOnly &&
+    prevVim === nextVim &&
+    prevComp === nextComp
   ) {
     return "keep";
   }
 
-  if (!ctx.hasFocus || !ctx.nextLivePreview || ctx.nextVisual || ctx.nextReadOnly) {
+  if (
+    !ctx.hasFocus ||
+    !ctx.nextLivePreview ||
+    ctx.nextVisual ||
+    ctx.nextReadOnly ||
+    nextVim ||
+    nextComp
+  ) {
     return "clear";
   }
 
   return "recompute";
-}
-
-/**
- * Returns true when the formula end coordinate sits on a lower visual line than its start.
- */
-export function isMultiLinePreviewSpan(
-  startCoords: PreviewAnchorRect,
-  endCoords: PreviewAnchorRect
-): boolean {
-  const lineHeight = Math.max(1, startCoords.bottom - startCoords.top);
-  return endCoords.bottom - startCoords.bottom > lineHeight * 0.5;
-}
-
-function selectEffectiveBounds(
-  tooltipWidth: number,
-  primary?: HorizontalClampBounds | null,
-  fallback?: HorizontalClampBounds | null
-): HorizontalClampBounds | null {
-  if (primary && primary.right > primary.left) {
-    if (tooltipWidth <= 0 || primary.right - primary.left >= tooltipWidth) {
-      return primary;
-    }
-    if (fallback && fallback.right > fallback.left) {
-      return fallback;
-    }
-    return primary;
-  }
-  return fallback && fallback.right > fallback.left ? fallback : null;
-}
-
-function clampHorizontalLeft(
-  rawLeft: number,
-  tooltipWidth: number,
-  bounds: HorizontalClampBounds | null
-): number {
-  if (!bounds) return rawLeft;
-  const maxLeft = Math.max(bounds.left, bounds.right - Math.max(0, tooltipWidth));
-  return Math.max(bounds.left, Math.min(rawLeft, maxLeft));
-}
-
-function clampFlushLeft(
-  flushLeft: number,
-  tooltipWidth: number,
-  bounds: HorizontalClampBounds | null
-): number {
-  if (!bounds || tooltipWidth <= 0) return flushLeft;
-  if (flushLeft + tooltipWidth <= bounds.right) return flushLeft;
-  return Math.max(bounds.left, bounds.right - tooltipWidth);
-}
-
-/**
- * Composes a combined anchor rect across `[blockFrom, blockTo]`:
- * - Vertical: spans `[min(top), max(bottom)]` so `"below"` sits under the last visual line
- *   and `"above"` sits above the first visual line.
- * - Horizontal: single visual line obeys `align` (`"center"` centered over `[start.left, end.right]`
- *   with container clamping, `"left"` aligned to `start.left`); wrapped/multi-line formulas always
- *   align flush-left to the target visual line start for both `"above"` and `"below"`.
- */
-export function computeInlineMathPreviewAnchorRect(
-  input: InlinePreviewAnchorInput
-): PreviewAnchorRect | null {
-  const {
-    startCoords,
-    endCoords,
-    firstLineStartCoords,
-    lastLineStartCoords,
-    position,
-    align,
-    tooltipWidth,
-    clampBounds,
-    fallbackClampBounds,
-  } = input;
-
-  if (!startCoords && !endCoords) return null;
-
-  const width = Math.max(0, tooltipWidth);
-  const bounds = selectEffectiveBounds(width, clampBounds, fallbackClampBounds);
-
-  if (!startCoords && endCoords) {
-    if (position === "above") return null;
-    const rawLeft = lastLineStartCoords?.left ?? endCoords.left;
-    const left = clampFlushLeft(rawLeft, width, bounds);
-    return {
-      left,
-      right: Math.max(left + width, endCoords.right),
-      top: endCoords.top,
-      bottom: endCoords.bottom,
-    };
-  }
-
-  if (startCoords && !endCoords) {
-    if (position === "below") return null;
-    const rawLeft = firstLineStartCoords?.left ?? startCoords.left;
-    const left = clampFlushLeft(rawLeft, width, bounds);
-    return {
-      left,
-      right: Math.max(left + width, startCoords.right),
-      top: startCoords.top,
-      bottom: startCoords.bottom,
-    };
-  }
-
-  const start = startCoords!;
-  const end = endCoords!;
-  const multiLine = isMultiLinePreviewSpan(start, end);
-
-  let left: number;
-  if (multiLine) {
-    const flushLeft =
-      position === "above"
-        ? (firstLineStartCoords?.left ?? Math.min(start.left, end.left))
-        : (lastLineStartCoords?.left ?? Math.min(start.left, end.left));
-    left = clampFlushLeft(flushLeft, width, bounds);
-  } else if (align === "center") {
-    const centeredLeft = (start.left + end.right - width) / 2;
-    left = clampHorizontalLeft(centeredLeft, width, bounds);
-  } else {
-    left = clampHorizontalLeft(start.left, width, bounds);
-  }
-
-  return {
-    left,
-    right: Math.max(left + width, start.right, end.right),
-    top: Math.min(start.top, end.top),
-    bottom: Math.max(start.bottom, end.bottom),
-  };
 }
 
 /**
@@ -259,41 +124,6 @@ export function resolveInlinePreviewStrutRange(
   return { from: target.blockFrom, to, side: "above" };
 }
 
-/**
- * Computes exact pixel reserve margin for the visual-line strut.
- */
-export function computeInlinePreviewReservePx(
-  tooltipHeight: number,
-  gapY: number,
-  trailingMargin: number
-): number {
-  return tooltipHeight > 0 ? Math.ceil(tooltipHeight + gapY + trailingMargin) : 0;
-}
-
-/**
- * Computes safe scrollTop compensation from the actual measured vertical shift `actualShiftPx`
- * of the edited line in `"above"` line-occupancy mode, keeping the line visually pinned when
- * viewport space permits without ever pushing the preview pocket above the viewport top.
- */
-export function computeAboveScrollCompensation(
-  actualShiftPx: number,
-  requiredTopRoomPx: number,
-  roomAboveBeforeShift: number,
-  appliedCompensation: number,
-  currentScrollTop: number
-): AboveScrollCompensationResult {
-  if (actualShiftPx > 0.5) {
-    const maxSafeScroll = Math.max(0, roomAboveBeforeShift + actualShiftPx - requiredTopRoomPx);
-    const scrollDelta = Math.min(actualShiftPx, maxSafeScroll);
-    return { scrollDelta, nextApplied: appliedCompensation + scrollDelta };
-  }
-  if (actualShiftPx < -0.5) {
-    const revert = Math.min(appliedCompensation, -actualShiftPx, Math.max(0, currentScrollTop));
-    return { scrollDelta: -revert, nextApplied: appliedCompensation - revert };
-  }
-  return { scrollDelta: 0, nextApplied: appliedCompensation };
-}
-
 function findInlineRegionAt(state: EditorState, pos: number): MathRegion | null {
   if (pos < 0 || pos > state.doc.length || isExcludedMarkdownRegion(state, pos)) {
     return null;
@@ -302,13 +132,45 @@ function findInlineRegionAt(state: EditorState, pos: number): MathRegion | null 
   return region && !region.isBlock ? region : null;
 }
 
+function hasMathDelimiterInRange(state: EditorState, from: number, to: number): boolean {
+  if (to <= from) return false;
+  let found = false;
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter(node) {
+      if (node.to <= from || node.from >= to) return false;
+      const name = node.name;
+      if (name.includes("formatting-math") || name.includes("math")) {
+        found = true;
+        return false;
+      }
+      return undefined;
+    },
+  });
+  return found;
+}
+
 function resolveInlineRegionForSelection(state: EditorState): MathRegion | null {
   const { selection } = state;
   if (selection.ranges.length !== 1) return null;
 
   const main = selection.main;
   const direct = findInlineRegionAt(state, main.head);
-  if (direct) return direct;
+  if (direct) {
+    if (!main.empty) {
+      if (!direct.isClosed && (main.from < direct.contentFrom || main.to > direct.contentTo)) {
+        return null;
+      }
+      if (
+        (main.from < direct.blockFrom && hasMathDelimiterInRange(state, main.from, direct.blockFrom)) ||
+        (main.to > direct.blockTo && hasMathDelimiterInRange(state, direct.blockTo, main.to))
+      ) {
+        return null;
+      }
+    }
+    return direct;
+  }
   if (main.empty) return null;
 
   // Selection endpoints may sit right on outer delimiters (`$...$` or `\(...\)`);
@@ -325,49 +187,18 @@ function resolveInlineRegionForSelection(state: EditorState): MathRegion | null 
 }
 
 /**
- * Computes the visible intersection between the host scroll viewport and an optional
- * enclosing `.cm-table-widget` rect (returning `null` if the intersection is empty).
- */
-export function computeHostVisibleClipRect(
-  hostRect: PreviewAnchorRect,
-  tableRect: PreviewAnchorRect | null
-): PreviewAnchorRect | null {
-  const left = tableRect ? Math.max(hostRect.left, tableRect.left) : hostRect.left;
-  const right = tableRect ? Math.min(hostRect.right, tableRect.right) : hostRect.right;
-  const top = tableRect ? Math.max(hostRect.top, tableRect.top) : hostRect.top;
-  const bottom = tableRect ? Math.min(hostRect.bottom, tableRect.bottom) : hostRect.bottom;
-  return right > left && bottom > top ? { left, right, top, bottom } : null;
-}
-
-/**
- * Returns true when at least one formula endpoint intersects `clip` both horizontally and vertically.
- */
-export function isAnchorIntersectingClip(
-  start: PreviewAnchorRect | null,
-  end: PreviewAnchorRect | null,
-  clip: PreviewAnchorRect
-): boolean {
-  const intersects = (r: PreviewAnchorRect | null): boolean =>
-    Boolean(
-      r &&
-        r.right >= clip.left - 0.5 &&
-        r.left <= clip.right + 0.5 &&
-        r.bottom >= clip.top - 0.5 &&
-        r.top <= clip.bottom + 0.5
-    );
-  return intersects(start) || intersects(end);
-}
-
-/**
  * Resolves whether an inline math live preview should be shown for `state`
- * (keeping the preview active across non-empty selections inside the formula)
+ * (keeping the preview active across non-empty selections inside or leading into a closed
+ * formula, while rejecting Vim command mode, unclosed Ctrl+A, and cross-formula selections)
  * and computes the normalized TeX source plus layout options.
  */
 export function resolveInlineMathPreviewTarget(
   state: EditorState,
   config: InlineMathPreviewResolveConfig
 ): InlineMathPreviewTarget | null {
-  if (config.inlineMathPreview === "off" || state.readOnly) return null;
+  if (config.inlineMathPreview === "off" || state.readOnly || isVimCommandModeState(state)) {
+    return null;
+  }
 
   const region = resolveInlineRegionForSelection(state);
   if (!region) return null;

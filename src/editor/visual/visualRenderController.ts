@@ -32,10 +32,15 @@ const DEFAULT_MATHJAX_DEPS: VisualRenderMathJaxDeps = {
   flushFinishRenderMath,
 };
 
+interface WindowWithResizeObserver extends Window {
+  ResizeObserver?: typeof ResizeObserver;
+}
+
 export interface VisualRenderHost {
   readonly root: HTMLElement;
   readonly contentEl: HTMLElement;
   readonly isBlockWidget: boolean;
+  getWindow?: () => Window;
   getOriginEl: () => HTMLElement;
   getObserveTargets: () => readonly (Element | null | undefined)[];
   onGeometryUpdated: (allowConsumeClick: boolean) => void;
@@ -61,12 +66,14 @@ function hasMerror(node: HTMLElement | null): boolean {
  * zero-rect geometry protection for a single mounted visual/preview stage.
  */
 export class VisualRenderController {
-  private readonly resizeObserver: ResizeObserver | null;
+  private resizeObserver: ResizeObserver | null = null;
+  private observedWin: Window | null = null;
   private renderedTex: string | null = null;
   private renderedDisplay: boolean | null = null;
   private geom: MeasuredGeometry | null = null;
   private measuredScroll = { left: 0, top: 0 };
   private relayoutRafId: number | null = null;
+  private relayoutRafWin: Window | null = null;
   private pendingRelayout: "scroll" | "full" | null = null;
   private renderSeq = 0;
   private hasSettledOnce = false;
@@ -76,7 +83,7 @@ export class VisualRenderController {
     private readonly host: VisualRenderHost,
     private readonly mathJax: VisualRenderMathJaxDeps = DEFAULT_MATHJAX_DEPS
   ) {
-    this.resizeObserver = this.createResizeObserver();
+    this.ensureResizeObserver();
   }
 
   hasSameRender(annotatedTex: string, isBlock: boolean): boolean {
@@ -122,8 +129,11 @@ export class VisualRenderController {
     if (this.pendingRelayout === "full") return;
     this.pendingRelayout = kind;
     if (this.relayoutRafId !== null) return;
-    this.relayoutRafId = this.getWindow().requestAnimationFrame(() => {
+    const win = this.getWindow();
+    this.relayoutRafWin = win;
+    this.relayoutRafId = win.requestAnimationFrame(() => {
       this.relayoutRafId = null;
+      this.relayoutRafWin = null;
       const pending = this.pendingRelayout;
       this.pendingRelayout = null;
       if (this.destroyed || !this.host.root.isConnected || !pending) return;
@@ -139,6 +149,7 @@ export class VisualRenderController {
   render(annotatedTex: string, isBlock: boolean): void {
     const seq = ++this.renderSeq;
     const isCurrent = (): boolean => !this.destroyed && seq === this.renderSeq;
+    this.ensureResizeObserver();
     this.resetRenderState();
 
     const apply = (): void => {
@@ -231,6 +242,8 @@ export class VisualRenderController {
     this.renderSeq++;
     this.resetRenderState();
     this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.observedWin = null;
   }
 
   private resetRenderState(): void {
@@ -260,13 +273,14 @@ export class VisualRenderController {
   }
 
   private getWindow(): Window {
-    return this.host.root.ownerDocument.defaultView ?? window;
+    return this.host.getWindow?.() ?? this.host.root.ownerDocument?.defaultView ?? window;
   }
 
   private cancelScheduledRelayout(): void {
     if (this.relayoutRafId !== null) {
-      this.getWindow().cancelAnimationFrame(this.relayoutRafId);
+      (this.relayoutRafWin ?? this.getWindow()).cancelAnimationFrame(this.relayoutRafId);
       this.relayoutRafId = null;
+      this.relayoutRafWin = null;
     }
     this.pendingRelayout = null;
   }
@@ -282,14 +296,22 @@ export class VisualRenderController {
     this.geom = translateMeasuredGeometry(this.geom, dx, dy);
   }
 
-  private createResizeObserver(): ResizeObserver | null {
-    if (typeof ResizeObserver === "undefined") return null;
-    const ro = new ResizeObserver(() => {
+  private ensureResizeObserver(): void {
+    if (this.destroyed) return;
+    const win = this.getWindow() as WindowWithResizeObserver;
+    if (this.resizeObserver && this.observedWin === win) return;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.observedWin = null;
+    const RoCtor = win.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : undefined);
+    if (!RoCtor) return;
+    const ro = new RoCtor(() => {
       this.scheduleRelayout("full");
     });
     for (const target of this.host.getObserveTargets()) {
       if (target) ro.observe(target);
     }
-    return ro;
+    this.resizeObserver = ro;
+    this.observedWin = win;
   }
 }

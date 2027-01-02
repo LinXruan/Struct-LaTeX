@@ -11,7 +11,7 @@
 .cm-tooltip.struct-latex-inline-preview-tooltip {
   pointer-events: none;
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-start;
   font-size: var(--font-text-size, 1em);
   line-height: 1;
@@ -21,8 +21,9 @@
   background-color: var(--background-primary);
   color: var(--text-normal);
   box-shadow: var(--shadow-s, 0 4px 14px rgba(0, 0, 0, 0.14));
-  max-width: min(48em, calc(100vw - 24px));
-  overflow: hidden;
+  max-width: min(48em, var(--struct-latex-inline-preview-max-width, calc(100vw - 24px)));
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: var(--layer-popover, 30);
 }
 
@@ -203,7 +204,7 @@
   content: "";
   display: inline-block;
   width: 0;
-  height: 1em;
+  height: 0;
   vertical-align: text-top;
   margin-bottom: var(--struct-latex-inline-preview-reserve, 0px);
   pointer-events: none;
@@ -213,7 +214,7 @@
   content: "";
   display: inline-block;
   width: 0;
-  height: 1em;
+  height: 0;
   vertical-align: text-bottom;
   margin-top: var(--struct-latex-inline-preview-reserve, 0px);
   pointer-events: none;

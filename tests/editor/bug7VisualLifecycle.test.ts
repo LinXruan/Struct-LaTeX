@@ -1134,4 +1134,66 @@ describe("PLAN 115 — VisualRenderController state reset, error-isolated stagin
     assert.deepEqual(env.updates, [true, true]);
     ctrl.destroy();
   });
+
+  it("[PLAN 117 / BUG-48] rebinds ResizeObserver and cancels rAF on the owning popout window after adoption", () => {
+    const events: string[] = [];
+    const makeWindow = (name: string) => {
+      let nextId = 1;
+      const callbacks = new Map<number, () => void>();
+      class MockRO {
+        observe() { events.push(`${name}:ro:observe`); }
+        disconnect() { events.push(`${name}:ro:disconnect`); }
+      }
+      return {
+        ResizeObserver: MockRO,
+        getComputedStyle: () => ({ fontSize: "16px", paddingLeft: "0px", paddingRight: "0px" }),
+        requestAnimationFrame: (cb: () => void) => {
+          const id = nextId++;
+          events.push(`${name}:raf:${id}`);
+          callbacks.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          events.push(`${name}:caf:${id}`);
+          callbacks.delete(id);
+        },
+      } as unknown as Window;
+    };
+
+    const win1 = makeWindow("win1");
+    const win2 = makeWindow("win2");
+    let currentWin: Window = win1;
+    const env = makeStagingEnv();
+    const ctrl = new VisualRenderController(
+      {
+        ...env.host,
+        getWindow: () => currentWin,
+        getObserveTargets: () => [env.host.root],
+      },
+      {
+        isMathJaxLoaded: () => true,
+        ensureMathJax: () => Promise.resolve(),
+        renderTexToElement: (target, tex) => {
+          target.appendChild(env.mkDomNode(tex, false));
+          return { ok: true, cached: true, hasError: false };
+        },
+        flushFinishRenderMath: () => Promise.resolve(),
+      }
+    );
+
+    assert.ok(events.includes("win1:ro:observe"));
+    ctrl.render("x", true);
+    ctrl.scheduleRelayout("full");
+    assert.ok(events.includes("win1:raf:1"));
+
+    // Node is adopted into popout win2 -> next render disconnects win1 RO, cancels win1 rAF on win1, and binds win2 RO
+    currentWin = win2;
+    ctrl.render("y", true);
+    assert.ok(events.includes("win1:ro:disconnect"));
+    assert.ok(events.includes("win1:caf:1"));
+    assert.ok(events.includes("win2:ro:observe"));
+
+    ctrl.destroy();
+    assert.ok(events.includes("win2:ro:disconnect"));
+  });
 });

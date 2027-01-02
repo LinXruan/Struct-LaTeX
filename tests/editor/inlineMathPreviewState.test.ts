@@ -4,15 +4,24 @@ import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorSelection, EditorState, Text } from "@codemirror/state";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import {
-  computeAboveScrollCompensation,
   computeHostVisibleClipRect,
   computeInlineMathPreviewAnchorRect,
   computeInlinePreviewReservePx,
+  computeInlinePreviewStrutMarginPx,
+  computeInlineTooltipMaxSize,
   isAnchorIntersectingClip,
   isMultiLinePreviewSpan,
+  resolveFloatingEffectiveSide,
+  resolveMarkdownLineContentStartOffset,
+  resolveViewportRectSpace,
+} from "../../src/editor/inlineMathPreviewLayout";
+import { computeAboveScrollCompensation } from "../../src/editor/inlineMathPreviewLedger";
+import {
+  classifyInlinePreviewTransition,
   resolveInlineMathPreviewTarget,
   resolveInlinePreviewStrutRange,
 } from "../../src/editor/inlineMathPreviewState";
+import { setVimModeEffect, vimModeField } from "../../src/editor/vimMode";
 import { InlineMathPreviewConfig } from "../../src/input/types";
 
 interface SpanSpec {
@@ -64,6 +73,11 @@ function tokenizeMarkdownMath(text: string): SpanSpec[] {
         i = end + 1;
         continue;
       }
+      // Unclosed inline `$...` extending to EOF
+      spans.push({ typeId: 2, from: i, to: i + 1 });
+      if (i + 1 < text.length) spans.push({ typeId: 3, from: i + 1, to: text.length });
+      i = text.length;
+      continue;
     }
 
     if (text.startsWith("\\(", i)) {
@@ -569,6 +583,229 @@ describe("Inline Math Preview State Resolver", () => {
     assert.equal(
       computeHostVisibleClipRect(hostRect, { left: 150, right: 700, top: 700, bottom: 900 }),
       null
+    );
+  });
+
+  it("BUG-25: hides horizontally offscreen anchors and clamps left bound on flush-left multiline spans", () => {
+    // Formula completely past right edge of viewport -> returns null instead of clamping onscreen
+    assert.equal(
+      computeInlineMathPreviewAnchorRect({
+        startCoords: { left: 950, right: 1020, top: 100, bottom: 124 },
+        endCoords: { left: 1020, right: 1050, top: 100, bottom: 124 },
+        firstLineStartCoords: null,
+        lastLineStartCoords: null,
+        position: "below",
+        align: "center",
+        tooltipWidth: 80,
+        clampBounds: { left: 100, right: 700 },
+        fallbackClampBounds: { left: 100, right: 700 },
+      }),
+      null
+    );
+
+    // Multiline flush-left with line start left of viewport left bound -> clamped to bounds.left
+    const wrapped = computeInlineMathPreviewAnchorRect({
+      startCoords: { left: 260, right: 280, top: 100, bottom: 124 },
+      endCoords: { left: 180, right: 200, top: 124, bottom: 148 },
+      firstLineStartCoords: { left: 20, right: 20, top: 100, bottom: 124 },
+      lastLineStartCoords: { left: 20, right: 20, top: 124, bottom: 148 },
+      position: "below",
+      align: "center",
+      tooltipWidth: 140,
+      clampBounds: { left: 100, right: 600 },
+      fallbackClampBounds: { left: 100, right: 600 },
+    });
+    assert.equal(wrapped?.left, 100);
+  });
+
+  it("BUG-27: suppresses inline preview in Vim command mode and during IME composition", () => {
+    let vimState = EditorState.create({
+      doc: "A $x^2$ B",
+      selection: EditorSelection.single(4),
+      extensions: [language.of(mockMathLanguage), vimModeField],
+    });
+    assert.equal(resolveInlineMathPreviewTarget(vimState, makeConfig())?.tex, "x^2");
+
+    vimState = vimState.update({ effects: setVimModeEffect.of("command") }).state;
+    assert.equal(resolveInlineMathPreviewTarget(vimState, makeConfig()), null);
+
+    vimState = vimState.update({ effects: setVimModeEffect.of("insert") }).state;
+    assert.equal(resolveInlineMathPreviewTarget(vimState, makeConfig())?.tex, "x^2");
+
+    const baseCtx = {
+      docChanged: false,
+      selectionChanged: false,
+      syntaxTreeChanged: false,
+      relevantEffect: false,
+      prevLivePreview: true,
+      nextLivePreview: true,
+      prevVisual: false,
+      nextVisual: false,
+      prevReadOnly: false,
+      nextReadOnly: false,
+      hasFocus: true,
+    };
+    assert.equal(
+      classifyInlinePreviewTransition({ ...baseCtx, prevVimCommand: false, nextVimCommand: true }),
+      "clear"
+    );
+    assert.equal(
+      classifyInlinePreviewTransition({ ...baseCtx, prevVimCommand: true, nextVimCommand: false }),
+      "recompute"
+    );
+    assert.equal(
+      classifyInlinePreviewTransition({ ...baseCtx, prevComposing: false, nextComposing: true }),
+      "clear"
+    );
+    assert.equal(
+      classifyInlinePreviewTransition({ ...baseCtx, prevComposing: true, nextComposing: false }),
+      "recompute"
+    );
+  });
+
+  it("BUG-28: blocks Ctrl+A on unclosed EOF inline math and cross-formula selections while keeping prose->formula", () => {
+    // Unclosed EOF `$x` -> Ctrl+A returns null, while collapsed typing and inner `x` stay visible
+    const unclosedProse = "Hello $x";
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState(unclosedProse, EditorSelection.single(0, unclosedProse.length)),
+        makeConfig()
+      ),
+      null
+    );
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState("$x", EditorSelection.single(0, 2)),
+        makeConfig()
+      ),
+      null
+    );
+    assert.equal(
+      resolveInlineMathPreviewTarget(makeState(unclosedProse, unclosedProse.length), makeConfig())?.tex,
+      "x"
+    );
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState(unclosedProse, EditorSelection.single(7, 8)),
+        makeConfig()
+      )?.tex,
+      "x"
+    );
+
+    // Cross-formula selections (`$a$ and $b$`) return null in both directions
+    const twoFormulas = "$a$ and $b$";
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState(twoFormulas, EditorSelection.single(1, 10)),
+        makeConfig()
+      ),
+      null
+    );
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState(twoFormulas, EditorSelection.single(10, 1)),
+        makeConfig()
+      ),
+      null
+    );
+    assert.equal(
+      resolveInlineMathPreviewTarget(
+        makeState("lead $a$ and $b$", EditorSelection.single(0, 15)),
+        makeConfig()
+      ),
+      null
+    );
+  });
+
+  it("BUG-47, BUG-49, BUG-50/72, BUG-51, BUG-73, BUG-74: handles floating flip, CJK strut, max-size scaling, markdown prefixes, and visualViewport", () => {
+    // BUG-47: floating flip to above hides if startCoords is offscreen (null)
+    const space = { left: 0, right: 800, top: 0, bottom: 600 };
+    assert.equal(
+      resolveFloatingEffectiveSide({
+        preferredSide: "below",
+        currentDomSide: null,
+        startCoords: { left: 100, right: 200, top: 550, bottom: 574 },
+        endCoords: { left: 100, right: 200, top: 550, bottom: 574 },
+        tooltipHeight: 60,
+        offsetY: 4,
+        space,
+      }),
+      "above"
+    );
+    assert.equal(
+      resolveFloatingEffectiveSide({
+        preferredSide: "below",
+        currentDomSide: null,
+        startCoords: null,
+        endCoords: { left: 100, right: 200, top: 550, bottom: 574 },
+        tooltipHeight: 60,
+        offsetY: 4,
+        space,
+      }),
+      null
+    );
+
+    // BUG-49: exact strut margin adapts to Latin (18px) vs tall CJK (24px) anchor height
+    assert.equal(computeInlinePreviewStrutMarginPx(44, 18), 62);
+    assert.equal(computeInlinePreviewStrutMarginPx(44, 24), 68);
+    assert.equal(computeInlinePreviewStrutMarginPx(0, 24), 0);
+
+    // BUG-50 / BUG-72 / BUG-74: scale-normalized maxWidth/maxHeight for floating & occupyLine
+    const normalFloat = computeInlineTooltipMaxSize({
+      occupyLine: false,
+      effectiveSide: "below",
+      anchorTop: 400,
+      anchorBottom: 424,
+      anchorHeightCss: 20,
+      offsetYViewport: 4,
+      trailingMarginCss: 4,
+      space: { left: 0, right: 800, top: 0, bottom: 520 },
+      hostScrollWidthViewport: 360,
+      hostScrollHeightViewport: 520,
+      editorScaleY: 1,
+      tooltipScaleX: 1,
+      tooltipScaleY: 1,
+    });
+    assert.equal(normalFloat.maxWidthCss, 344);
+    assert.equal(normalFloat.maxHeightCss, 88);
+
+    // Canvas 50% zoom -> tooltipScale = 0.5 doubles local CSS px budget for same viewport width
+    const zoomedOut = computeInlineTooltipMaxSize({
+      occupyLine: true,
+      effectiveSide: "above",
+      anchorTop: 300,
+      anchorBottom: 312,
+      anchorHeightCss: 24,
+      offsetYViewport: 4,
+      trailingMarginCss: 4,
+      space: { left: 0, right: 800, top: 0, bottom: 600 },
+      hostScrollWidthViewport: 400,
+      hostScrollHeightViewport: 300,
+      editorScaleY: 0.5,
+      tooltipScaleX: 0.5,
+      tooltipScaleY: 0.5,
+    });
+    assert.equal(zoomedOut.maxWidthCss, 768);
+    assert.equal(zoomedOut.maxHeightCss, 300);
+
+    // BUG-51: markdown block prefixes on multiline first lines
+    assert.equal(resolveMarkdownLineContentStartOffset("plain text"), 0);
+    assert.equal(resolveMarkdownLineContentStartOffset("    indented"), 0);
+    assert.equal(resolveMarkdownLineContentStartOffset("> quote"), 2);
+    assert.equal(resolveMarkdownLineContentStartOffset("> > nested"), 4);
+    assert.equal(resolveMarkdownLineContentStartOffset("- [x] task item"), 6);
+    assert.equal(resolveMarkdownLineContentStartOffset("  12. ordered"), 6);
+    assert.equal(resolveMarkdownLineContentStartOffset("> - [ ] combo"), 8);
+    assert.equal(resolveMarkdownLineContentStartOffset("> ## heading"), 5);
+
+    // BUG-73: visualViewport excludes mobile soft keyboard and desktop scrollbar
+    assert.deepEqual(
+      resolveViewportRectSpace({ left: 0, top: 0, width: 390, height: 420 }, 390, 844),
+      { left: 0, top: 0, right: 390, bottom: 420 }
+    );
+    assert.deepEqual(
+      resolveViewportRectSpace({ left: 0, top: 0, width: 1200, height: 800 }, 1185, 800),
+      { left: 0, top: 0, right: 1185, bottom: 800 }
     );
   });
 });
