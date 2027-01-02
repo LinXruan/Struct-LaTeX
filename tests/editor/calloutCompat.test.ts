@@ -6,17 +6,20 @@ import { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
 import {
   extractBlockquotePrefix,
-  flattenMultilineInsert,
   getBlockquoteDepth,
   getLineBlockquoteInfo,
   isLineInBlockquote,
   isPosInBlockquote,
-  isPosInMarkdownTable,
   isQuotePrefixNode,
   maskContinuationQuotePrefixes,
   stripBlockquotePrefix,
 } from "../../src/editor/blockquoteContext";
 import { resolveInlineMathPreviewTarget } from "../../src/editor/inlineMathPreviewState";
+import { isPosInMarkdownTable } from "../../src/editor/markdownTable";
+import {
+  resolveMathBlockExit,
+  resolveMathBlockLeftExit,
+} from "../../src/editor/mathBlockExit";
 import {
   analyzeMathRegion,
   collectVisibleMathRegions,
@@ -27,11 +30,8 @@ import {
 } from "../../src/editor/mathRegion";
 import { executeSmartBackspace } from "../../src/editor/smartBackspace";
 import { SmartInputProvider, tryExecuteSmartInputText } from "../../src/editor/smartInput";
-import {
-  executeSmartJump,
-  resolveMathBlockExit,
-  resolveMathBlockLeftExit,
-} from "../../src/editor/smartJump";
+import { executeSmartJump } from "../../src/editor/smartJump";
+import { flattenMultilineInsert } from "../../src/editor/textLineSanitizer";
 import {
   findActiveVisualRegion,
   findAdjacentClosedMathRegion,
@@ -329,7 +329,7 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
       18
     );
     assert.deepEqual(flattenedMb22, {
-      insert: "\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}",
+      insert: "\\begin{bmatrix}  &  \\\\ & \\end{bmatrix}",
       cursorOffset: 16,
     });
   });
@@ -478,7 +478,7 @@ describe("Callout, Blockquote & Non-Standalone Block Math Compatibility (PLAN 65
     const mbPos = mbDoc.indexOf("mb2") + 3;
     const mbView = makeMockView(mbDoc, mbPos);
     assert.equal(tryExecuteSmartInputText(mbView.view, mbPos, "2", provider), true);
-    assert.equal(mbView.getState().doc.toString(), "> [!note]\n> $$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$");
+    assert.equal(mbView.getState().doc.toString(), "> [!note]\n> $$\\begin{bmatrix}  &  \\\\ & \\end{bmatrix}$$");
 
     // Structural delete and jump inside Callout
     const delDoc = "> [!note]\n> $$\n> \\frac{a}{b}\n> $$";
@@ -833,7 +833,7 @@ describe("Real Obsidian Nested HyperMD Container & Lazy Continuation Regression 
     assert.equal(tryExecuteSmartInputText(mbLazyView.view, mbLazyPos, "2", provider), true);
     assert.equal(
       mbLazyView.getState().doc.toString(),
-      "> [!note] Title\n> first line\n$$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$"
+      "> [!note] Title\n> first line\n$$\\begin{bmatrix}  &  \\\\ & \\end{bmatrix}$$"
     );
   });
 

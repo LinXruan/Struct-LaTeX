@@ -9,7 +9,7 @@ import {
   planMathNormalization,
   resolveEffectiveNormalizationOptions,
 } from "../visual/mathNormalizer";
-import { resolveBlockMathNormalizationIndent } from "./blockMathContainer";
+import { resolveBlockMathNormalizationIndent } from "./mathLinePolicy";
 import {
   analyzeMathRegion,
   findMathRegion,

@@ -13,9 +13,11 @@ import { editorLivePreviewField } from "obsidian";
 import {
   getLeadingIndentWidth,
   isLineInMarkdownListContinuation,
+} from "../../src/editor/markdownContainer";
+import {
   isTopLevelBlockEligibleLine,
   resolveBlockMathNormalizationIndent,
-} from "../../src/editor/blockMathContainer";
+} from "../../src/editor/mathLinePolicy";
 import {
   canPromoteBlockMathToVisual,
   MathNormalizationPlugin,

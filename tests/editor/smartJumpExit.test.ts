@@ -6,7 +6,7 @@ import {
   tableCellEditorField,
 } from "../../src/editor/editorHostContext";
 import { analyzeMathRegion, MathRegion } from "../../src/editor/mathRegion";
-import { resolveMathBlockExit, resolveMathBlockLeftExit } from "../../src/editor/smartJump";
+import { resolveMathBlockExit, resolveMathBlockLeftExit } from "../../src/editor/mathBlockExit";
 
 function inlineRegion(blockFrom: number, blockTo: number): MathRegion {
   return {

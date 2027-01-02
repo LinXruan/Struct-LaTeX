@@ -45,7 +45,7 @@ import {
   VISUAL_PROXY_CLASS,
   VisualKeymapScopeManager,
 } from "./editor/visual/visualEditorFocusBridge";
-import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualEditSession";
+import { executeVisualDeleteSelectionIfInsideMath } from "./editor/visual/visualSelectionActions";
 import { shouldBypassObsidianRootScope } from "./editor/visual/visualKeyboardController";
 import {
   createVisualMathExtension,

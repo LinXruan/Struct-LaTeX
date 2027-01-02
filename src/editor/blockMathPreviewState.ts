@@ -4,9 +4,9 @@ import { SourcePreviewCursorConfig, SourcePreviewTokenCaretMode } from "../input
 import { hasRenderableMathContent } from "../parser/tokenizer";
 import {
   getBlockquoteDepth,
-  isPosInMarkdownTable,
   maskContinuationQuotePrefixes,
 } from "./blockquoteContext";
+import { isPosInMarkdownTable } from "./markdownTable";
 import { findMathRegion, isExcludedMarkdownRegion, MathRegion } from "./mathRegion";
 
 export interface BlockMathPreviewConfig

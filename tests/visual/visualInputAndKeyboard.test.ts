@@ -13,11 +13,13 @@ import {
   PROXY_SENTINEL,
 } from "../../src/editor/visual/proxyInputProtocol";
 import {
-  nextCodePointPos,
-  prevCodePointPos,
   VisualBridgeConfig,
   VisualEditSession,
 } from "../../src/editor/visual/visualEditSession";
+import {
+  nextCodePointPos,
+  prevCodePointPos,
+} from "../../src/editor/visual/visualSelectionActions";
 import {
   classifyUnhandledModifierKey,
   shouldBypassObsidianRootScope,

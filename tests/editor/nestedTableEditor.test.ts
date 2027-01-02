@@ -5,12 +5,13 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { editorLivePreviewField } from "obsidian";
 import { createBlockMathPreviewExtension } from "../../src/editor/blockMathPreview";
+import { resolveBlockMathPreviewTarget } from "../../src/editor/blockMathPreviewState";
+import { isPosInMarkdownTable } from "../../src/editor/markdownTable";
 import {
   isTopLevelBlockEligibleLine,
+  mustStaySingleLine,
   resolveBlockMathNormalizationIndent,
-} from "../../src/editor/blockMathContainer";
-import { resolveBlockMathPreviewTarget } from "../../src/editor/blockMathPreviewState";
-import { isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
+} from "../../src/editor/mathLinePolicy";
 import {
   createEditorHostContextExtension,
   findOwnedElementBySelector,
@@ -39,7 +40,6 @@ import {
   planEditorMathNormalization,
 } from "../../src/editor/mathNormalization";
 import { analyzeMathRegion, findMathRegion } from "../../src/editor/mathRegion";
-import { mustStaySingleLine } from "../../src/editor/smartInput";
 import {
   attachVisualViewFocusBridge,
   isVisualProxyFocusedInEditor,

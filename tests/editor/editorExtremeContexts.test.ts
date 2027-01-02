@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
-import { isPosInBlockquote, isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
+import { isPosInBlockquote } from "../../src/editor/blockquoteContext";
+import { isPosInMarkdownTable } from "../../src/editor/markdownTable";
 import {
   analyzeMathRegion,
   collectVisibleMathRegions,

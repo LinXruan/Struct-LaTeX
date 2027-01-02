@@ -12,10 +12,10 @@ import {
   PROXY_SENTINEL,
 } from "../../src/editor/visual/proxyInputProtocol";
 import {
-  executeVisualDeleteSelectionIfInsideMath,
   VisualBridgeConfig,
   VisualEditSession,
 } from "../../src/editor/visual/visualEditSession";
+import { executeVisualDeleteSelectionIfInsideMath } from "../../src/editor/visual/visualSelectionActions";
 import { VISUAL_PROXY_CLASS } from "../../src/editor/visual/visualEditorFocusBridge";
 import {
   shouldBypassObsidianRootScope,

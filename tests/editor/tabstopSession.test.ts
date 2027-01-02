@@ -5,8 +5,8 @@ import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorState, StateEffect, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
-import { adaptTopLevelBlockMathInsert } from "../../src/editor/blockMathContainer";
-import { flattenMultilineInsert } from "../../src/editor/blockquoteContext";
+import { adaptTopLevelBlockMathInsert } from "../../src/editor/mathLinePolicy";
+import { flattenMultilineInsert } from "../../src/editor/textLineSanitizer";
 import {
   SmartInputProvider,
   tryExecuteSmartInputText,

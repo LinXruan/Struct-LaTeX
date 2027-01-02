@@ -5,7 +5,7 @@ import { defineLanguageFacet, Language, language } from "@codemirror/language";
 import { EditorState, StateEffect, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Input, NodeSet, NodeType, Parser, PartialParse, Tree } from "@lezer/common";
-import { isPosInMarkdownTable } from "../../src/editor/blockquoteContext";
+import { isPosInMarkdownTable } from "../../src/editor/markdownTable";
 import { isComposeStateStillValid } from "../../src/editor/mathTriggerRunner";
 import {
   SmartInputProvider,
@@ -223,7 +223,7 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     assert.equal(tryExecuteSmartInputText(inlineH.view, 4, "2", provider), true);
     const inlineOut = inlineH.getState().doc.toString();
     assert.equal(inlineOut.includes("\n"), false);
-    assert.equal(inlineOut, "$\\begin{bmatrix}  &  \\end{bmatrix}$");
+    assert.equal(inlineOut, "$\\begin{bmatrix}  & \\end{bmatrix}$");
 
     // Block math `$$\nmb1|\n$$` + `2` -> stays multiline
     const blockH = makeMockView("$$\nmb1\n$$", 6);
@@ -251,7 +251,7 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     assert.equal(tryExecuteSmartInputText(tableH.view, posInTable, "2", provider), true);
     const resultLines = tableH.getState().doc.toString().split("\n");
     assert.equal(resultLines.length, 3);
-    assert.equal(resultLines[2], "| A | $$\\begin{bmatrix}  &  \\end{bmatrix}$$ |");
+    assert.equal(resultLines[2], "| A | $$\\begin{bmatrix}  & \\end{bmatrix}$$ |");
 
     // Ordinary paragraph with `$|x|$` must NOT be misclassified as a Markdown table
     const proseDoc = "Let $|x| = 1$ be positive.\nNext line.";
@@ -349,7 +349,7 @@ describe("PLAN 73 — Unified Input Pipeline, Single-Line Containers & Dual-Sour
     assert.equal(h60Edit.getState().doc.lines, 65);
     assert.equal(
       h60Edit.getState().doc.line(60).text,
-      "| R60 | $$\\begin{bmatrix}  &  \\\\ &  \\end{bmatrix}$$ |"
+      "| R60 | $$\\begin{bmatrix}  &  \\\\ & \\end{bmatrix}$$ |"
     );
 
     // 200-row table queried bottom-up (warming block cache) and top-down

@@ -6,10 +6,10 @@ import { resolveShiftHomeEnd, stepStructuralSelection } from "../../visual/selec
 import { resolveStructuralSelection } from "../../visual/selectionModel";
 import { analyzeMathRegion, MathRegion } from "../mathRegion";
 import {
-  dispatchJumpAction,
   resolveMathBlockExit,
   resolveMathBlockLeftExit,
-} from "../smartJump";
+} from "../mathBlockExit";
+import { dispatchJumpAction } from "../smartJump";
 import { findVerticalCaretStop } from "./caretGeometry";
 import { MeasuredGeometry } from "./geometryMap";
 import { VisualActiveContext } from "./visualEditSession";
